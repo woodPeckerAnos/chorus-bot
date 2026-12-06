@@ -2,3 +2,10 @@ packages:
   - "apps/*"
   - "packages/*"
   - "plugins/*"
+
+# 安装依赖是显式操作；执行 build/test 时不得悄悄改写 node_modules。
+verifyDepsBeforeRun: false
+
+# tsx/Vitest 依赖的 esbuild 是仓库唯一允许执行安装脚本的依赖。
+allowBuilds:
+  esbuild: true

@@ -307,7 +307,10 @@ export class DefaultSilentKernel implements SilentKernel {
           if (Object.keys(patch).length === 0) return;
           await this.mindStates.update(params.sessionId, (current) => ({
             ...current,
-            emotionalState: { ...current.emotionalState, [sidecar.sidecarId]: patch },
+            emotionalState: {
+              ...current.emotionalState,
+              [sidecar.sidecarId]: this.sidecarNamespacePatch(sidecar.sidecarId, patch),
+            },
           }));
         }).catch(this.onBackgroundError);
       }
@@ -434,11 +437,34 @@ export class DefaultSilentKernel implements SilentKernel {
     return result;
   }
 
+  /**
+   * 兼容两类侧车返回值：{ memory: patch } / { emotionalState: { emotion: patch } }
+   * 以及直接的 patch 对象。最终都只写自己的 emotionalState[sidecarId]，既避免
+   * memory.memory 之类的重复嵌套，也确保侧车无法覆盖其他命名空间或事实字段。
+   */
+  private sidecarNamespacePatch(
+    sidecarId: string,
+    patch: Readonly<Record<string, unknown>>,
+  ): unknown {
+    const direct = patch[sidecarId];
+    if (isRecord(direct)) return direct;
+    const emotionalState = patch["emotionalState"];
+    if (isRecord(emotionalState)) {
+      const namespaced = emotionalState[sidecarId];
+      if (isRecord(namespaced)) return namespaced;
+    }
+    return patch;
+  }
+
   private turnKey(sessionId: string, turnId: string): string {
-    return `${sessionId} ${turnId}`;
+    return `${sessionId}\u0000${turnId}`;
   }
 }
 
 function deduplicate(values: readonly string[]): string[] {
   return [...new Set(values)];
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

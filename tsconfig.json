@@ -2,7 +2,21 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "composite": false
+    "composite": false,
+    "baseUrl": ".",
+    "paths": {
+      "@chorus-bot/contracts": ["packages/contracts/src/index.ts"],
+      "@chorus-bot/llm": ["packages/llm/src/index.ts"],
+      "@chorus-bot/store": ["packages/store/src/index.ts"],
+      "@chorus-bot/capabilities": ["packages/capabilities/src/index.ts"],
+      "@chorus-bot/capabilities/testing": ["packages/capabilities/src/testing.ts"],
+      "@chorus-bot/kernel": ["packages/kernel/src/index.ts"],
+      "@chorus-bot/speech": ["packages/speech/src/index.ts"],
+      "@chorus-bot/speech/testing": ["packages/speech/src/testing.ts"],
+      "@chorus-bot/plugin-memory": ["plugins/sidecar-memory/src/index.ts"],
+      "@chorus-bot/plugin-emotion": ["plugins/sidecar-emotion/src/index.ts"],
+      "@chorus-bot/plugin-trigger": ["plugins/trigger-scheduler/src/index.ts"]
+    }
   },
   "include": ["vitest.shared.ts", "vitest.workspace.ts", "scripts/**/*.ts", "tests/**/*.ts"]
 }
