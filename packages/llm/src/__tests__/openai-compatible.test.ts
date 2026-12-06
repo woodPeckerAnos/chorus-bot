@@ -1,0 +1,237 @@
+import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { OpenAICompatibleClient } from "../providers/openai-compatible.js";
+import type { LlmCompletionStreamEvent, StreamChatRequest } from "../types.js";
+
+function jsonResponse(payload: unknown): Response {
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function streamResponse(chunks: readonly Uint8Array[]): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) {
+          controller.enqueue(chunk);
+        }
+        controller.close();
+      },
+    }),
+    { status: 200, headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+const streamRequest: StreamChatRequest = {
+  profile: "talker_chat",
+  cacheableSystemPrefix: "static instructions",
+  dynamicSystemContext: "current context",
+  cacheableSystemPrefixMetadata: { cache_control: { type: "ephemeral" } },
+  dynamicSystemContextMetadata: { "x-cache-scope": "turn" },
+  messages: [{ role: "user", content: "hello" }],
+  temperature: 0.2,
+  maxOutputTokens: 128,
+};
+
+describe("OpenAICompatibleClient", () => {
+  it("generates validated structured output and maps request options", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        choices: [
+          {
+            message: {
+              content: '```json\n{"city":"Paris","days":2}\n```',
+              tool_calls: [],
+            },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+      }),
+    );
+    const client = new OpenAICompatibleClient({
+      model: "test-model",
+      baseUrl: "https://llm.example/v1/",
+      apiKey: "secret",
+      fetch: fetchMock as typeof fetch,
+    });
+
+    const result = await client.generateStructured({
+      profile: "sidecar_extract",
+      systemPrompt: "Extract a trip",
+      messages: [{ role: "user", content: "Paris for two days" }],
+      schema: z.object({ city: z.string(), days: z.number() }),
+      schemaName: "Trip",
+      maxOutputTokens: 64,
+      disableReasoning: true,
+    });
+    expect(result).toEqual({ city: "Paris", days: 2 });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://llm.example/v1/chat/completions");
+    expect(init.headers).toMatchObject({ authorization: "Bearer secret" });
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      model: "test-model",
+      max_tokens: 64,
+      response_format: { type: "json_object" },
+      reasoning_effort: "none",
+    });
+  });
+
+  it("maps tool definitions and parses non-streaming tool calls", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        choices: [
+          {
+            message: {
+              content: "Checking weather",
+              tool_calls: [
+                {
+                  id: "call-weather",
+                  type: "function",
+                  function: { name: "weather", arguments: '{"city":"Paris","days":2}' },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+      }),
+    );
+    const client = new OpenAICompatibleClient({ model: "planner", fetch: fetchMock as typeof fetch });
+    const response = await client.planToolCalls({
+      profile: "slow_planner",
+      systemPrompt: "Plan tools",
+      messages: [{ role: "user", content: "Weather?" }],
+      tools: [
+        {
+          name: "weather",
+          description: "Read weather",
+          inputSchema: { type: "object", properties: { city: { type: "string" } } },
+        },
+      ],
+    });
+    expect(response).toEqual({
+      finalSummary: "Checking weather",
+      toolCalls: [
+        { id: "call-weather", name: "weather", arguments: { city: "Paris", days: 2 } },
+      ],
+    });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(init.body as string) as {
+      tools: Array<{ function: { parameters: unknown } }>;
+      tool_choice: string;
+    };
+    expect(body.tool_choice).toBe("auto");
+    expect(body.tools[0]?.function.parameters).toMatchObject({ type: "object" });
+  });
+
+  it("decodes split SSE chunks, assembles fragmented tool calls and preserves cache metadata", async () => {
+    const encoder = new TextEncoder();
+    const wire = [
+      'data: {"choices":[{"delta":{"content":"hel"},"finish_reason":null}]}\r\n\r\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"weather","arguments":"{\\"city\\":\\"Par"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"lo","tool_calls":[{"index":0,"function":{"arguments":"is\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+      'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":5,"total_tokens":12}}\n\n',
+      "data: [DONE]\n\n",
+    ].join("");
+    const bytes = encoder.encode(wire);
+    // 非协议边界切分，覆盖跨 chunk 的 JSON、CRLF 和 SSE 空行。
+    const chunks = [bytes.slice(0, 17), bytes.slice(17, 83), bytes.slice(83, 181), bytes.slice(181)];
+    const fetchMock = vi.fn(async () => streamResponse(chunks));
+    const client = new OpenAICompatibleClient({ model: "streamer", fetch: fetchMock as typeof fetch });
+    const events: LlmCompletionStreamEvent[] = [];
+    for await (const event of client.streamCompletion(streamRequest)) {
+      events.push(event);
+    }
+
+    expect(events.slice(0, 2)).toEqual([
+      { type: "text", text: "hel" },
+      { type: "text", text: "lo" },
+    ]);
+    expect(events[2]).toEqual({
+      type: "tool_call",
+      toolCall: { id: "call-1", name: "weather", arguments: { city: "Paris" } },
+    });
+    expect(events[3]).toMatchObject({
+      type: "done",
+      response: {
+        content: "hello",
+        finishReason: "tool_calls",
+        usage: { inputTokens: 7, outputTokens: 5, totalTokens: 12 },
+      },
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(init.body as string) as {
+      messages: Array<Record<string, unknown>>;
+      stream: boolean;
+    };
+    expect(body.stream).toBe(true);
+    expect(body.messages).toEqual([
+      {
+        cache_control: { type: "ephemeral" },
+        role: "system",
+        content: "static instructions",
+      },
+      { "x-cache-scope": "turn", role: "system", content: "current context" },
+      { role: "user", content: "hello" },
+    ]);
+  });
+
+  it("projects a completion stream to public text chunks", async () => {
+    const encoder = new TextEncoder();
+    const fetchMock = vi.fn(async () =>
+      streamResponse([
+        encoder.encode(
+          'data: {"choices":[{"delta":{"content":"one"}}]}\n\ndata: {"choices":[{"delta":{"content":" two"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        ),
+      ]),
+    );
+    const client = new OpenAICompatibleClient({ model: "streamer", fetch: fetchMock as typeof fetch });
+    const chunks: string[] = [];
+    for await (const chunk of client.streamChat(streamRequest)) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual(["one", " two"]);
+  });
+
+  it("aborts a pending stream read and cancels the body reader", async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"first"}}]}\n\n'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const client = new OpenAICompatibleClient({
+      model: "streamer",
+      fetch: (async () => new Response(body)) as typeof fetch,
+    });
+    const controller = new AbortController();
+    const iterator = client.streamChat({ ...streamRequest, signal: controller.signal })[
+      Symbol.asyncIterator
+    ]();
+    expect(await iterator.next()).toEqual({ done: false, value: "first" });
+    const pending = iterator.next();
+    controller.abort(new Error("stop streaming"));
+    await expect(pending).rejects.toThrow("stop streaming");
+    expect(cancelled).toBe(true);
+  });
+
+  it("includes HTTP status and response body in provider errors", async () => {
+    const client = new OpenAICompatibleClient({
+      model: "broken",
+      fetch: (async () => new Response("upstream detail", { status: 429, statusText: "Too Many" })) as typeof fetch,
+    });
+    await expect(
+      client.planToolCalls({ profile: "slow_planner", systemPrompt: "plan", messages: [], tools: [] }),
+    ).rejects.toMatchObject({ status: 429, responseBody: "upstream detail" });
+  });
+});

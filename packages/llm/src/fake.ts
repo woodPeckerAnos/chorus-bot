@@ -1,0 +1,192 @@
+import type { z } from "zod";
+import { abortableDelay, throwIfAborted } from "./abort.js";
+import { LlmError } from "./errors.js";
+import type {
+  LlmClient,
+  StreamChatRequest,
+  StructuredRequest,
+  ToolPlanRequest,
+  ToolPlanResponse,
+} from "./types.js";
+
+export type AnyStructuredRequest = StructuredRequest<z.ZodTypeAny>;
+export type FakeStructuredHandler = (request: AnyStructuredRequest) => unknown | Promise<unknown>;
+export type FakeToolPlanHandler = (
+  request: ToolPlanRequest,
+) => ToolPlanResponse | Promise<ToolPlanResponse>;
+export type FakeStreamValue = string | readonly string[] | AsyncIterable<string>;
+export type FakeStreamHandler = (request: StreamChatRequest) => FakeStreamValue | Promise<FakeStreamValue>;
+export type FakeToolPlanEntry = ToolPlanResponse | FakeToolPlanHandler;
+export type FakeStreamEntry = FakeStreamValue | FakeStreamHandler;
+
+export interface FakeLlmClientOptions {
+  /** 元素可以是固定结构化值，或根据请求返回值的回调。 */
+  readonly structured?: readonly unknown[];
+  readonly toolPlan?: readonly FakeToolPlanEntry[];
+  readonly streamChat?: readonly FakeStreamEntry[];
+  /** 队列耗尽后的可选默认回调。 */
+  readonly onStructured?: FakeStructuredHandler;
+  readonly onToolPlan?: FakeToolPlanHandler;
+  readonly onStreamChat?: FakeStreamHandler;
+  /** 每次异步响应/文本片段前的延时，用于真实测试中止行为。 */
+  readonly delayMs?: number;
+}
+
+async function nextWithAbort<T>(
+  iterator: AsyncIterator<T>,
+  signal: AbortSignal | undefined,
+): Promise<IteratorResult<T>> {
+  throwIfAborted(signal);
+  if (signal === undefined) {
+    return await iterator.next();
+  }
+
+  return await new Promise<IteratorResult<T>>((resolve, reject) => {
+    const cleanup = (): void => signal.removeEventListener("abort", onAbort);
+    const onAbort = (): void => {
+      cleanup();
+      if (iterator.return !== undefined) {
+        void iterator.return().catch(() => undefined);
+      }
+      try {
+        throwIfAborted(signal);
+        reject(new DOMException("The operation was aborted.", "AbortError"));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    iterator.next().then(
+      (result) => {
+        cleanup();
+        resolve(result);
+      },
+      (error: unknown) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
+/** 确定性测试替身：每类响应拥有独立 FIFO 队列，不会隐式调用网络。 */
+export class FakeLlmClient implements LlmClient {
+  private readonly structuredQueue: unknown[];
+  private readonly toolPlanQueue: FakeToolPlanEntry[];
+  private readonly streamQueue: FakeStreamEntry[];
+  private readonly delayMs: number;
+  private readonly onStructured: FakeStructuredHandler | undefined;
+  private readonly onToolPlan: FakeToolPlanHandler | undefined;
+  private readonly onStreamChat: FakeStreamHandler | undefined;
+
+  readonly structuredRequests: AnyStructuredRequest[] = [];
+  readonly toolPlanRequests: ToolPlanRequest[] = [];
+  readonly streamChatRequests: StreamChatRequest[] = [];
+
+  public constructor(options: FakeLlmClientOptions = {}) {
+    this.structuredQueue = [...(options.structured ?? [])];
+    this.toolPlanQueue = [...(options.toolPlan ?? [])];
+    this.streamQueue = [...(options.streamChat ?? [])];
+    this.delayMs = options.delayMs ?? 0;
+    if (!Number.isFinite(this.delayMs) || this.delayMs < 0) {
+      throw new LlmError("FakeLlmClient delayMs must be a non-negative finite number.");
+    }
+    this.onStructured = options.onStructured;
+    this.onToolPlan = options.onToolPlan;
+    this.onStreamChat = options.onStreamChat;
+  }
+
+  public enqueueStructured(response: unknown | FakeStructuredHandler): void {
+    this.structuredQueue.push(response);
+  }
+
+  public enqueueToolPlan(response: FakeToolPlanEntry): void {
+    this.toolPlanQueue.push(response);
+  }
+
+  public enqueueStreamChat(response: FakeStreamEntry): void {
+    this.streamQueue.push(response);
+  }
+
+  public async generateStructured<T extends z.ZodTypeAny>(
+    request: StructuredRequest<T>,
+  ): Promise<z.infer<T>> {
+    throwIfAborted(request.signal);
+    this.structuredRequests.push(request);
+    await abortableDelay(this.delayMs, request.signal);
+
+    let entry: unknown;
+    if (this.structuredQueue.length > 0) {
+      entry = this.structuredQueue.shift();
+    } else if (this.onStructured !== undefined) {
+      entry = this.onStructured;
+    } else {
+      throw new LlmError("FakeLlmClient has no queued structured response.");
+    }
+    const value = typeof entry === "function"
+      ? await (entry as FakeStructuredHandler)(request)
+      : entry;
+    throwIfAborted(request.signal);
+    // Fake 同样走 Zod，避免 E2E 因未校验的夹具而与真实 client 产生不同契约。
+    return await request.schema.parseAsync(value) as z.infer<T>;
+  }
+
+  public async planToolCalls(request: ToolPlanRequest): Promise<ToolPlanResponse> {
+    throwIfAborted(request.signal);
+    this.toolPlanRequests.push(request);
+    await abortableDelay(this.delayMs, request.signal);
+
+    let entry: FakeToolPlanEntry;
+    if (this.toolPlanQueue.length > 0) {
+      entry = this.toolPlanQueue.shift() as FakeToolPlanEntry;
+    } else if (this.onToolPlan !== undefined) {
+      entry = this.onToolPlan;
+    } else {
+      throw new LlmError("FakeLlmClient has no queued tool plan response.");
+    }
+    const response = typeof entry === "function" ? await entry(request) : entry;
+    throwIfAborted(request.signal);
+    return response;
+  }
+
+  public async *streamChat(request: StreamChatRequest): AsyncIterable<string> {
+    throwIfAborted(request.signal);
+    this.streamChatRequests.push(request);
+    await abortableDelay(this.delayMs, request.signal);
+
+    let entry: FakeStreamEntry;
+    if (this.streamQueue.length > 0) {
+      entry = this.streamQueue.shift() as FakeStreamEntry;
+    } else if (this.onStreamChat !== undefined) {
+      entry = this.onStreamChat;
+    } else {
+      throw new LlmError("FakeLlmClient has no queued stream response.");
+    }
+    const response = typeof entry === "function" ? await entry(request) : entry;
+    throwIfAborted(request.signal);
+
+    if (typeof response === "string") {
+      yield response;
+      return;
+    }
+    if (Array.isArray(response)) {
+      for (const chunk of response) {
+        throwIfAborted(request.signal);
+        await abortableDelay(this.delayMs, request.signal);
+        yield chunk;
+      }
+      return;
+    }
+
+    const iterator = (response as AsyncIterable<string>)[Symbol.asyncIterator]();
+    while (true) {
+      const result = await nextWithAbort(iterator, request.signal);
+      if (result.done === true) {
+        return;
+      }
+      throwIfAborted(request.signal);
+      await abortableDelay(this.delayMs, request.signal);
+      yield result.value;
+    }
+  }
+}
