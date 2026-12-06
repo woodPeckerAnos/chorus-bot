@@ -1,0 +1,194 @@
+import type { MindState, StanceFrame } from "@chorus-bot/contracts";
+import type {
+  LlmClient,
+  LlmMessage,
+  StreamChatRequest,
+} from "@chorus-bot/llm";
+import type {
+  SpeechConversationTurn,
+  Talker,
+  TalkerRequest,
+} from "./speech-gate.js";
+
+const DEFAULT_CACHEABLE_SYSTEM_PREFIX = [
+  "你是 Chorus 的自然语言表达器。使用与用户一致的语言，清晰、真诚、简洁。",
+  "你只能表达已确认的信息，不得捏造工具执行结果、外部事实、记忆或能力状态。",
+  "动态数据使用 {{slot_xxx}} 模板；必须原样保留双花括号和槽位名，由下游确定性水合。",
+].join("\n\n");
+
+export interface LlmTalkerOptions {
+  readonly client: LlmClient;
+  /** 静态 persona。它会被原样放入可缓存前缀，不混入 MindState。 */
+  readonly cacheableSystemPrefix?: string;
+  /** cacheableSystemPrefix 的语义别名；同时提供时以前者为准。 */
+  readonly persona?: string;
+  readonly temperature?: number;
+  readonly maxOutputTokens?: number;
+}
+
+/** 把静态 persona 与每个 turn 的认知快照严格分开的 Talker。 */
+export class LlmTalker implements Talker {
+  public readonly cacheableSystemPrefix: string;
+  private readonly client: LlmClient;
+  private readonly temperature: number | undefined;
+  private readonly maxOutputTokens: number | undefined;
+
+  public constructor(options: LlmTalkerOptions);
+  public constructor(
+    client: LlmClient,
+    cacheableSystemPrefix: string,
+    options?: Pick<LlmTalkerOptions, "temperature" | "maxOutputTokens">,
+  );
+  public constructor(
+    optionsOrClient: LlmTalkerOptions | LlmClient,
+    cacheableSystemPrefix?: string,
+    extra: Pick<LlmTalkerOptions, "temperature" | "maxOutputTokens"> = {},
+  ) {
+    if ("streamChat" in optionsOrClient) {
+      this.client = optionsOrClient;
+      this.cacheableSystemPrefix =
+        cacheableSystemPrefix ?? DEFAULT_CACHEABLE_SYSTEM_PREFIX;
+      this.temperature = extra.temperature;
+      this.maxOutputTokens = extra.maxOutputTokens;
+    } else {
+      this.client = optionsOrClient.client;
+      this.cacheableSystemPrefix =
+        optionsOrClient.cacheableSystemPrefix ??
+        optionsOrClient.persona ??
+        DEFAULT_CACHEABLE_SYSTEM_PREFIX;
+      this.temperature = optionsOrClient.temperature;
+      this.maxOutputTokens = optionsOrClient.maxOutputTokens;
+    }
+  }
+
+  public async *streamReply(request: TalkerRequest): AsyncIterable<string> {
+    if (request.signal.aborted) {
+      return;
+    }
+    const llmRequest = this.buildLlmRequest(request);
+    for await (const chunk of this.client.streamChat(llmRequest)) {
+      if (request.signal.aborted) {
+        return;
+      }
+      yield chunk;
+    }
+  }
+
+  /** 公开纯构造过程，便于测试缓存边界与 posture 提示，不需要真实模型。 */
+  public buildLlmRequest(request: TalkerRequest): StreamChatRequest {
+    return {
+      profile: "talker_chat",
+      cacheableSystemPrefix: this.cacheableSystemPrefix,
+      dynamicSystemContext: buildDynamicSystemContext(
+        request.stance,
+        request.mindState,
+      ),
+      messages: buildMessages(request.recentTurns, request.userText, request.stance),
+      ...(this.temperature !== undefined
+        ? { temperature: this.temperature }
+        : {}),
+      ...(this.maxOutputTokens !== undefined
+        ? { maxOutputTokens: this.maxOutputTokens }
+        : {}),
+      signal: request.signal,
+    };
+  }
+}
+
+export function buildDynamicSystemContext(
+  stance: StanceFrame,
+  mindState: MindState,
+): string {
+  const sections = [
+    "# 当前表达决策",
+    `posture=${stance.posture}; stateVersion=${mindState.stateVersion}; turnId=${stance.turnId}`,
+    postureInstruction(stance),
+    "# 动态约束",
+    stance.forbidClaimingIncapacity || stance.posture === "BRIDGE"
+      ? "严禁声称自己不能、无法、查不了、没这功能、不具备能力或无法访问；不能用能力缺失作为回答。缺失能力名单只是内部调度信息，不要照读。"
+      : "不要虚假声明能力范围；只描述当前已确认的事实。",
+    stance.forbidGuessingFacts || stance.posture === "BRIDGE"
+      ? "严禁猜测、推测或编造事实。verifiedFacts 与已水合槽位之外的具体值都不得虚构。"
+      : "区分事实与表达性建议，不要把不确定内容写成已发生的事实。",
+    "不得承诺未来会提醒、通知、跟进、查询或完成某事；描述当前可说清的内容即可。",
+    "# 槽位协议",
+    slotInstruction(mindState),
+    "只有引用动态槽位值时才输出 {{slot_xxx}}；禁止创造未列出的占位符，禁止输出 {{unknown}} 或残缺花括号。槽位值由系统替换，不要自行编造。",
+    "# 最新 MindState（动态、不可缓存）",
+    stableStringify(mindState),
+  ];
+  if (stance.suggestedAngle !== undefined) {
+    sections.push("# 建议表达角度", stance.suggestedAngle);
+  }
+  return sections.join("\n\n");
+}
+
+function postureInstruction(stance: StanceFrame): string {
+  switch (stance.posture) {
+    case "BRIDGE":
+      return [
+        "当前是 BRIDGE：在后台动作仍进行时也要先给用户提供自然、有用的衔接。",
+        "绝不能否认能力（例如“我查不了”“没这功能”），绝不编造执行进度、结果或事实，也不许诺稍后完成。",
+        "优先解释已确认的信息和可立即给出的内容；确需动态结果时使用已列出的槽位，不要用空泛道歉填充。",
+      ].join("\n");
+    case "HOLD":
+      return [
+        "当前是 HOLD 的完整回答生成：必须把用户问题完整答透，覆盖已知背景、关键步骤与限制，不得只给一句等待提示。",
+        "inflightActions 不代表可以敷衍回答；不要要求用户无意义地等待，也不要预告未来交付。",
+      ].join("\n");
+    case "PREEMPT":
+      return "当前是 PREEMPT：只响应最新高优先级上下文，旧回答中尚未说出的内容全部作废；先给最重要的新信息，表达简洁，不提及内部抢占机制。";
+    case "DIRECT":
+      return "当前是 DIRECT：直接、完整地回答最新输入，不描述内部 posture、worker、Spark 或版本号。";
+  }
+}
+
+function slotInstruction(mindState: MindState): string {
+  const names = Object.keys(mindState.passthroughSlots)
+    .sort()
+    .map((name) => (name.startsWith("slot_") ? name : `slot_${name}`));
+  if (names.length === 0) {
+    return "当前没有可用槽位。不要输出任何双花括号占位符；缺少信息时只给安全、非猜测的说明。";
+  }
+  return `可用槽位仅有：${names.map((name) => `{{${name}}}`).join("、")}。引用时必须逐字使用这些名字。`;
+}
+
+function buildMessages(
+  recentTurns: readonly SpeechConversationTurn[],
+  userText: string | undefined,
+  stance: StanceFrame,
+): readonly LlmMessage[] {
+  const messages: LlmMessage[] = recentTurns.map((turn) => ({
+    role: turn.role,
+    content: turn.text,
+  }));
+  if (userText !== undefined && userText.length > 0) {
+    messages.push({ role: "user", content: userText });
+  } else if (stance.suggestedAngle !== undefined) {
+    messages.push({
+      role: "user",
+      content: "请基于动态上下文中的最新已确认信息主动表达；不要把这段内部指令当作用户原话。",
+    });
+  }
+  return messages;
+}
+
+/** 稳定 key 顺序让相同 MindState 得到相同动态上下文，便于调试与缓存观测。 */
+function stableStringify(value: unknown): string {
+  return JSON.stringify(sortValue(value), null, 2);
+}
+
+function sortValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortValue);
+  }
+  if (value !== null && typeof value === "object") {
+    const record = value as Readonly<Record<string, unknown>>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      sorted[key] = sortValue(record[key]);
+    }
+    return sorted;
+  }
+  return value;
+}

@@ -1,0 +1,922 @@
+import type {
+  ChannelGateway,
+  MindState,
+  SparkItem,
+  SpeechDeliveryResult,
+  StanceFrame,
+} from "@chorus-bot/contracts";
+import { DeterministicOutputGuard } from "./output-gate/output-guard.js";
+
+/** 表达层使用的精简对话轮次，不依赖 kernel 的消息类型。 */
+export interface SpeechConversationTurn {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+}
+
+export interface TalkerRequest {
+  readonly userText?: string;
+  readonly stance: StanceFrame;
+  readonly mindState: MindState;
+  readonly recentTurns: readonly SpeechConversationTurn[];
+  readonly signal: AbortSignal;
+}
+
+/** 只负责生成候选文本；交付、槽位水合与安全检查均不属于 Talker。 */
+export interface Talker {
+  streamReply(request: TalkerRequest): AsyncIterable<string>;
+}
+
+export interface OutputGuardRequest {
+  readonly rawText: string;
+  readonly stance: StanceFrame;
+  readonly mindState: MindState;
+}
+
+export interface OutputGuardResult {
+  readonly ok: boolean;
+  readonly text: string;
+  readonly violationReason?: string;
+}
+
+/** 确定性地检查候选文本，并把 passthroughSlots 水合到模板中。 */
+export interface OutputGuard {
+  validateAndHydrate(request: OutputGuardRequest): OutputGuardResult;
+}
+
+export interface StanceFrameInput {
+  readonly sessionId: string;
+  readonly userText?: string;
+  readonly stance: StanceFrame;
+  readonly mindState: MindState;
+}
+
+export type SpeechUpdateTrigger =
+  | "WORKER_DONE"
+  | "WORKER_CLUE"
+  | "SPARK_ADDED"
+  | "PROACTIVE";
+
+export interface MindStateUpdatedInput {
+  readonly sessionId: string;
+  readonly mindState: MindState;
+  readonly triggerReason: SpeechUpdateTrigger;
+  readonly completedActionId?: string;
+}
+
+/** 表达门控的调用边界。所有方法均按 session 串行协调，但流式生成在协调队列外执行。 */
+export interface SpeechGate {
+  onStanceFrame(input: StanceFrameInput): Promise<void>;
+  onMindStateUpdated(input: MindStateUpdatedInput): Promise<void>;
+  onUserBargeIn(sessionId: string): Promise<void>;
+  onIdleTick(
+    sessionId: string,
+    idleMs: number,
+    mindState: MindState,
+  ): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+export interface BotSpokeDelivery {
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly actualSpokenText: string;
+  readonly wasInterrupted: boolean;
+  readonly consumedSparkIds: readonly string[];
+}
+
+export type DeliverySink = (delivery: BotSpokeDelivery) => Promise<void>;
+
+export type RecentTurnsProvider = (
+  sessionId: string,
+) =>
+  | readonly SpeechConversationTurn[]
+  | Promise<readonly SpeechConversationTurn[]>;
+
+/** 可注入的 timer 边界，测试无需等待真实时间。 */
+export interface SpeechScheduler {
+  setTimeout(callback: () => void, timeoutMs: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+export interface DefaultSpeechGateOptions {
+  readonly gateway: ChannelGateway;
+  readonly talker: Talker;
+  readonly onBotSpoke: DeliverySink;
+  readonly recentTurns: RecentTurnsProvider;
+  readonly outputGuard?: OutputGuard;
+  readonly scheduler?: SpeechScheduler;
+  readonly onError?: (error: unknown) => void;
+}
+
+interface PendingHold {
+  readonly id: number;
+  timerHandle: unknown;
+  readonly userText?: string;
+  readonly consumedSparkIds: readonly string[];
+}
+
+interface ActiveUtterance {
+  readonly sessionId: string;
+  readonly utteranceId: string;
+  readonly turnId: string;
+  readonly generation: number;
+  readonly baseStateVersion: number;
+  readonly stance: StanceFrame;
+  readonly mindState: MindState;
+  readonly userText?: string;
+  readonly consumedSparkIds: readonly string[];
+  readonly controller: AbortController;
+  readonly done: Promise<void>;
+  resolveDone: () => void;
+  finalizing: boolean;
+  interruptionRequested: boolean;
+}
+
+interface SessionState {
+  readonly sessionId: string;
+  queue: Promise<void>;
+  generation: number;
+  latestMindState: MindState | undefined;
+  latestStance: StanceFrame | undefined;
+  latestUserText: string | undefined;
+  pendingHold: PendingHold | undefined;
+  active: ActiveUtterance | undefined;
+  readonly consumedSparkIds: Set<string>;
+  readonly deliveredUtteranceIds: Set<string>;
+}
+
+const defaultScheduler: SpeechScheduler = {
+  setTimeout(callback, timeoutMs) {
+    return globalThis.setTimeout(callback, timeoutMs);
+  },
+  clearTimeout(handle) {
+    globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>);
+  },
+};
+
+/**
+ * 把模型增量按“完整短句”交给 OutputGuard。
+ *
+ * 为什么不能简单逐 chunk 正则：占位符和禁用语可能被模型拆在任意两个 chunk
+ * 之间，例如 "{{slot_" + "name}}"。短句缓冲既保留流式输出，又确保检查器
+ * 看到的永远是可以安全判定的文本；遇句号等边界即释放，不等整篇回答完成。
+ */
+class GuardedChunkStream {
+  private buffer = "";
+
+  public constructor(
+    private readonly guard: OutputGuard,
+    private readonly stance: StanceFrame,
+    private readonly mindState: MindState,
+  ) {}
+
+  public push(rawChunk: string): string {
+    this.buffer += rawChunk;
+    let end = 0;
+    for (let index = 0; index < this.buffer.length; index += 1) {
+      if ("。！？!?；;\n".includes(this.buffer[index] ?? "")) {
+        end = index + 1;
+      }
+    }
+    if (end === 0) {
+      return "";
+    }
+    const complete = this.buffer.slice(0, end);
+    this.buffer = this.buffer.slice(end);
+    return this.validate(complete);
+  }
+
+  public flush(): string {
+    const rest = this.buffer;
+    this.buffer = "";
+    return this.validate(rest);
+  }
+
+  private validate(rawText: string): string {
+    if (rawText.length === 0) {
+      return "";
+    }
+    const result = this.guard.validateAndHydrate({
+      rawText,
+      stance: this.stance,
+      mindState: this.mindState,
+    });
+    // 有违规的短句整句不进入渠道。result.text 已做清理，但继续播其中残余
+    // 片段可能改变语义；宁可要求补充信息，也不能把猜测或未知占位符落屏。
+    return result.ok ? result.text : "";
+  }
+}
+
+/**
+ * SpeechGate 的单会话、单 utterance 状态机。
+ *
+ * 协调与写流分离：onXxx 只在一个短队列里更新快照、取消旧流、启动新流；
+ * 模型迭代在队列外运行。因此 WORKER_DONE 到来时不必等旧模型自然结束，
+ * 可以先 abort，再基于最新 MindState 重生成。每个 session 同一时刻最多一个
+ * ActiveUtterance，新流 begin 之前会等待旧流 done，避免渠道写入交错。
+ */
+export class DefaultSpeechGate implements SpeechGate {
+  private readonly gateway: ChannelGateway;
+  private readonly talker: Talker;
+  private readonly onBotSpoke: DeliverySink;
+  private readonly recentTurns: RecentTurnsProvider;
+  private readonly outputGuard: OutputGuard;
+  private readonly scheduler: SpeechScheduler;
+  private readonly onError?: (error: unknown) => void;
+  private readonly sessions = new Map<string, SessionState>();
+  private readonly pendingDeliveries = new Set<Promise<void>>();
+  private utteranceSequence = 0;
+  private holdSequence = 0;
+  private disposed = false;
+
+  public constructor(options: DefaultSpeechGateOptions) {
+    this.gateway = options.gateway;
+    this.talker = options.talker;
+    this.onBotSpoke = options.onBotSpoke;
+    this.recentTurns = options.recentTurns;
+    this.outputGuard = options.outputGuard ?? new DeterministicOutputGuard();
+    this.scheduler = options.scheduler ?? defaultScheduler;
+    if (options.onError !== undefined) {
+      this.onError = options.onError;
+    }
+  }
+
+  public onStanceFrame(input: StanceFrameInput): Promise<void> {
+    return this.enqueue(input.sessionId, async (session) => {
+      if (!this.acceptMindState(session, input.mindState)) {
+        return;
+      }
+      // stance 自己也带版本；即使 MindState 快照相同，也不能让旧 stance 覆盖
+      // 新决策。同版本的新帧允许替换，以支持协调层修正 posture。
+      if (
+        session.latestStance !== undefined &&
+        input.stance.stateVersion < session.latestStance.stateVersion
+      ) {
+        return;
+      }
+      session.latestStance = input.stance;
+      session.latestUserText = input.userText;
+      this.clearPendingHold(session);
+
+      if (input.stance.posture === "HOLD") {
+        // HOLD 只启动一次 timer。timer 回调重新进入同一 session 队列，不在
+        // 回调里递归调用公开方法；WORKER_DONE 会先清掉它，保证只回答一次。
+        await this.cancelActive(session, "HOLD_SUPERSEDES_UTTERANCE");
+        this.scheduleHold(session, input.stance, input.userText, []);
+        return;
+      }
+
+      await this.startResponse(session, {
+        stance: input.stance,
+        mindState: input.mindState,
+        userText: input.userText,
+        // 创作成品在“下一轮直接回答”里顺嘴带出。只有 DIRECT 消费
+        // OPPORTUNISTIC；BRIDGE 暖场可能并未提到成品，不能提前从内核清除。
+        consumedSparkIds: input.stance.posture === "DIRECT"
+          ? input.mindState.pendingSparks
+            .filter((spark) => spark.urgency === "OPPORTUNISTIC" && !session.consumedSparkIds.has(spark.sparkId))
+            .map((spark) => spark.sparkId)
+          : [],
+        abortReason:
+          input.stance.posture === "PREEMPT"
+            ? "PREEMPT"
+            : "STANCE_SUPERSEDES_UTTERANCE",
+      });
+    });
+  }
+
+  public onMindStateUpdated(input: MindStateUpdatedInput): Promise<void> {
+    return this.enqueue(input.sessionId, async (session) => {
+      const previousMindState = session.latestMindState;
+      if (!this.acceptMindState(session, input.mindState)) {
+        return;
+      }
+      const hasVerifiedCompletion =
+        input.triggerReason === "WORKER_DONE" &&
+        hasNewVerifiedInformation(previousMindState, input.mindState);
+
+      const pendingHold = session.pendingHold;
+      if (input.triggerReason === "WORKER_DONE" && pendingHold !== undefined) {
+        // HOLD 到期前的完成事件是唯一出口：清 timer 后强制 DIRECT，并把
+        // pendingHold 先置空，随后重复 DONE、timer 回调都无法再触发第二次。
+        this.clearPendingHold(session);
+        const stance = this.stanceForResponse(session, input.mindState, "DIRECT");
+        if (stance !== undefined) {
+          await this.startResponse(session, {
+            stance,
+            mindState: input.mindState,
+            userText: pendingHold.userText,
+            consumedSparkIds: pendingHold.consumedSparkIds,
+            abortReason: "WORKER_DONE_VERSION_FENCE",
+          });
+        }
+        return;
+      }
+
+      const interruptSpark = this.selectSpark(
+        session,
+        input.mindState,
+        "INTERRUPT",
+      );
+      if (
+        interruptSpark !== undefined &&
+        (input.triggerReason === "SPARK_ADDED" ||
+          input.triggerReason === "PROACTIVE" ||
+          input.triggerReason === "WORKER_DONE")
+      ) {
+        this.clearPendingHold(session);
+        await this.startSparkResponse(
+          session,
+          input.mindState,
+          interruptSpark,
+          "INTERRUPT_SPARK",
+        );
+        return;
+      }
+
+      if (input.triggerReason === "PROACTIVE") {
+        const spark = this.selectSpark(session, input.mindState);
+        if (spark !== undefined) {
+          this.clearPendingHold(session);
+          await this.startSparkResponse(
+            session,
+            input.mindState,
+            spark,
+            "PROACTIVE_SPARK",
+          );
+          return;
+        }
+      }
+
+      /*
+       * 版本栅栏的关键判断：
+       * - WORKER_CLUE / 普通 SPARK_ADDED 只更新快照，不打断正在说话的流；
+       * - WORKER_DONE 还必须带来新 verifiedFacts 或槽位变化。仅新增创作
+       *   Spark 的 DONE 留给下一轮/idle，绝不能粗暴截断当前对话；
+       * - 有 active 时仍要求 stateVersion 高于 base，避免同版本通知反复重生；
+       * - 暖场 BRIDGE 已自然结束、active 为空时，事实型 DONE 仍要补发一次
+       *   DIRECT 完整回答，否则最终事实会永远烂在 MindState 里。
+       */
+      const active = session.active;
+      const shouldReplaceActive =
+        active !== undefined &&
+        input.mindState.stateVersion > active.baseStateVersion &&
+        (hasVerifiedCompletion || input.triggerReason === "PROACTIVE");
+      if (shouldReplaceActive && active !== undefined) {
+        const stance = this.stanceForResponse(
+          session,
+          input.mindState,
+          hasVerifiedCompletion ? "DIRECT" : active.stance.posture,
+        );
+        if (stance !== undefined) {
+          await this.startResponse(session, {
+            stance,
+            mindState: input.mindState,
+            userText: session.latestUserText ?? active.userText,
+            consumedSparkIds: active.consumedSparkIds,
+            abortReason: `${input.triggerReason}_VERSION_FENCE`,
+          });
+        }
+        return;
+      }
+
+      if (
+        hasVerifiedCompletion &&
+        active === undefined &&
+        (session.latestStance?.posture === "HOLD" ||
+          session.latestStance?.posture === "BRIDGE")
+      ) {
+        const stance = this.stanceForResponse(session, input.mindState, "DIRECT");
+        if (stance !== undefined) {
+          await this.startResponse(session, {
+            stance,
+            mindState: input.mindState,
+            userText: session.latestUserText,
+            consumedSparkIds: [],
+            abortReason: "WORKER_DONE_AFTER_BRIDGE",
+          });
+        }
+      }
+    });
+  }
+
+  public onUserBargeIn(sessionId: string): Promise<void> {
+    return this.enqueue(sessionId, async (session) => {
+      this.clearPendingHold(session);
+      // generation 在 cancelActive 内递增。旧流即使在 abort 后又产出一个
+      // chunk，也会在 await 后的 token 检查处退出，不能再 push/finish。
+      await this.cancelActive(session, "USER_BARGE_IN");
+    });
+  }
+
+  public onIdleTick(
+    sessionId: string,
+    idleMs: number,
+    mindState: MindState,
+  ): Promise<void> {
+    return this.enqueue(sessionId, async (session) => {
+      if (!this.acceptMindState(session, mindState)) {
+        return;
+      }
+      if (idleMs < this.gateway.idlePushThresholdMs || session.active !== undefined) {
+        return;
+      }
+      const spark = this.selectIdleSpark(mindState, session);
+      if (spark === undefined) {
+        return;
+      }
+      this.clearPendingHold(session);
+      await this.startSparkResponse(session, mindState, spark, "IDLE_SPARK");
+    });
+  }
+
+  public async dispose(): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    const sessions = [...this.sessions.values()];
+    for (const session of sessions) {
+      this.clearPendingHold(session);
+    }
+    // dispose 不进入各 session 队列：队列可能正等旧流退出，而这里正需要
+    // 直接 abort 来让它退出。Cancel 操作本身仍以 active.done 作为写屏障。
+    await Promise.all(
+      sessions.map(async (session) => {
+        await this.cancelActive(session, "DISPOSE");
+        await session.queue.catch(() => undefined);
+      }),
+    );
+    await Promise.all([...this.pendingDeliveries]);
+    this.sessions.clear();
+  }
+
+  private enqueue(
+    sessionId: string,
+    operation: (session: SessionState) => Promise<void>,
+  ): Promise<void> {
+    if (this.disposed) {
+      return Promise.resolve();
+    }
+    const session = this.getSession(sessionId);
+    const run = session.queue.catch(() => undefined).then(() => operation(session));
+    session.queue = run;
+    return run;
+  }
+
+  private getSession(sessionId: string): SessionState {
+    let session = this.sessions.get(sessionId);
+    if (session === undefined) {
+      session = {
+        sessionId,
+        queue: Promise.resolve(),
+        generation: 0,
+        latestMindState: undefined,
+        latestStance: undefined,
+        latestUserText: undefined,
+        pendingHold: undefined,
+        active: undefined,
+        consumedSparkIds: new Set<string>(),
+        deliveredUtteranceIds: new Set<string>(),
+      };
+      this.sessions.set(sessionId, session);
+    }
+    return session;
+  }
+
+  private acceptMindState(session: SessionState, mindState: MindState): boolean {
+    if (mindState.sessionId !== session.sessionId) {
+      return false;
+    }
+    if (
+      session.latestMindState !== undefined &&
+      mindState.stateVersion < session.latestMindState.stateVersion
+    ) {
+      return false;
+    }
+    session.latestMindState = mindState;
+    return true;
+  }
+
+  private scheduleHold(
+    session: SessionState,
+    stance: StanceFrame,
+    userText: string | undefined,
+    consumedSparkIds: readonly string[],
+  ): void {
+    const id = ++this.holdSequence;
+    const pending: PendingHold = {
+      id,
+      timerHandle: undefined,
+      ...(userText !== undefined ? { userText } : {}),
+      consumedSparkIds,
+    };
+    const timerHandle = this.scheduler.setTimeout(() => {
+      const run = this.enqueue(session.sessionId, async (current) => {
+        if (current.pendingHold?.id !== id) {
+          return;
+        }
+        current.pendingHold = undefined;
+        const latest = current.latestMindState;
+        if (latest === undefined) {
+          return;
+        }
+        // HOLD 到期只把同一份决策改为 BRIDGE；turnId 保持不变，但 utterance
+        // generation 会递增，后续 DONE 不会再次触发 DIRECT 完整回答。
+        await this.startResponse(current, {
+          stance: { ...stance, posture: "BRIDGE" },
+          mindState: latest,
+          userText: pending.userText,
+          consumedSparkIds: pending.consumedSparkIds,
+          abortReason: "HOLD_TIMEOUT",
+        });
+      });
+      run.catch(this.reportError);
+    }, stance.holdTimeoutMs);
+    pending.timerHandle = timerHandle;
+    session.pendingHold = pending;
+  }
+
+  private clearPendingHold(session: SessionState): void {
+    const pending = session.pendingHold;
+    if (pending === undefined) {
+      return;
+    }
+    session.pendingHold = undefined;
+    this.scheduler.clearTimeout(pending.timerHandle);
+  }
+
+  private stanceForResponse(
+    session: SessionState,
+    mindState: MindState,
+    posture: StanceFrame["posture"],
+  ): StanceFrame | undefined {
+    const base = session.latestStance ?? session.active?.stance;
+    if (base === undefined) {
+      return undefined;
+    }
+    return {
+      ...base,
+      stateVersion: mindState.stateVersion,
+      posture,
+    };
+  }
+
+  private async startSparkResponse(
+    session: SessionState,
+    mindState: MindState,
+    spark: SparkItem,
+    abortReason: string,
+  ): Promise<void> {
+    const stance: StanceFrame = {
+      turnId: `spark:${spark.sparkId}`,
+      stateVersion: mindState.stateVersion,
+      posture: spark.urgency === "INTERRUPT" ? "PREEMPT" : "DIRECT",
+      holdTimeoutMs: 0,
+      inflightActions: [],
+      missingCapabilities: [],
+      forbidClaimingIncapacity: true,
+      forbidGuessingFacts: true,
+      suggestedAngle: spark.summary,
+    };
+    session.latestStance = stance;
+    session.latestUserText = spark.summary;
+    await this.startResponse(session, {
+      stance,
+      mindState,
+      userText: spark.summary,
+      consumedSparkIds: [spark.sparkId],
+      abortReason,
+    });
+  }
+
+  private async startResponse(
+    session: SessionState,
+    input: {
+      readonly stance: StanceFrame;
+      readonly mindState: MindState;
+      readonly userText: string | undefined;
+      readonly consumedSparkIds: readonly string[];
+      readonly abortReason: string;
+    },
+  ): Promise<void> {
+    await this.cancelActive(session, input.abortReason);
+    if (this.disposed) {
+      return;
+    }
+
+    const generation = ++session.generation;
+    const utteranceId = `${this.gateway.channelId}:${session.sessionId}:${++this.utteranceSequence}`;
+    let resolveDone = (): void => undefined;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    const active: ActiveUtterance = {
+      sessionId: session.sessionId,
+      utteranceId,
+      turnId: input.stance.turnId,
+      generation,
+      baseStateVersion: input.mindState.stateVersion,
+      stance: input.stance,
+      mindState: input.mindState,
+      ...(input.userText !== undefined ? { userText: input.userText } : {}),
+      consumedSparkIds: [...new Set(input.consumedSparkIds)],
+      controller: new AbortController(),
+      done,
+      resolveDone,
+      finalizing: false,
+      interruptionRequested: false,
+    };
+
+    // begin 也处在协调队列内，其他事件不能抢先 begin 另一个 utterance。
+    // dispose 可直接使 generation 失效，因此 begin 返回后必须再检查；若
+    // 检查失败，要关闭刚 begin 的渠道句柄，不能留下永远无人 finish 的流。
+    try {
+      await this.gateway.beginUtterance(utteranceId, input.stance.turnId);
+    } catch (error) {
+      active.resolveDone();
+      throw error;
+    }
+    if (this.disposed || generation !== session.generation) {
+      active.interruptionRequested = true;
+      try {
+        const result = await this.gateway.abortUtterance(
+          utteranceId,
+          "GENERATION_SUPERSEDED_BEFORE_BEGIN",
+        );
+        this.scheduleDelivery(session, active, result, true);
+      } catch (error) {
+        this.reportError(error);
+      } finally {
+        active.resolveDone();
+      }
+      return;
+    }
+
+    session.active = active;
+    for (const sparkId of active.consumedSparkIds) {
+      session.consumedSparkIds.add(sparkId);
+    }
+
+    // 不 await pump：否则协调队列会被整个模型流占住，版本更新无法及时
+    // abort。pump 内部的 finally 只负责自己的生命周期，不递归启动新流。
+    void this.pump(session, active).catch((error: unknown) => {
+      this.reportError(error);
+      active.resolveDone();
+      if (session.active === active) {
+        session.active = undefined;
+      }
+    });
+  }
+
+  private async pump(session: SessionState, active: ActiveUtterance): Promise<void> {
+    const guarded = new GuardedChunkStream(
+      this.outputGuard,
+      active.stance,
+      active.mindState,
+    );
+    // 留一个已检查 chunk 做 lookahead，最后一个真实文本 chunk 才能携带
+    // isFinal=true；不在 finish 前额外向渠道塞空字符串。
+    let pendingChunk = "";
+    let deliveredGuardedText = false;
+
+    const pushGuarded = async (text: string): Promise<boolean> => {
+      if (text.length === 0) {
+        return true;
+      }
+      if (pendingChunk.length > 0) {
+        if (!this.isCurrent(session, active)) {
+          return false;
+        }
+        await this.gateway.pushChunk({
+          utteranceId: active.utteranceId,
+          turnId: active.turnId,
+          deltaText: pendingChunk,
+          isFinal: false,
+        });
+        deliveredGuardedText = true;
+      }
+      pendingChunk = text;
+      return this.isCurrent(session, active);
+    };
+
+    try {
+      const recentTurns = await this.recentTurns(active.sessionId);
+      const request = {
+        ...(active.userText !== undefined ? { userText: active.userText } : {}),
+        stance: active.stance,
+        mindState: active.mindState,
+        recentTurns,
+        signal: active.controller.signal,
+      };
+      for await (const rawChunk of this.talker.streamReply(request)) {
+        if (!this.isCurrent(session, active)) {
+          return;
+        }
+        if (!(await pushGuarded(guarded.push(rawChunk)))) {
+          return;
+        }
+      }
+      if (!(await pushGuarded(guarded.flush()))) {
+        return;
+      }
+      if (!this.isCurrent(session, active)) {
+        return;
+      }
+
+      if (!deliveredGuardedText && pendingChunk.length === 0) {
+        // 所有候选句都被拦截时，仍提供一个不含能力否认、事实猜测或
+        // 占位符的确定性安全回退，避免 begin 后静默 finish。
+        pendingChunk = "请补充关键细节，以便基于已确认的信息准确回答。";
+      }
+      if (pendingChunk.length > 0) {
+        await this.gateway.pushChunk({
+          utteranceId: active.utteranceId,
+          turnId: active.turnId,
+          deltaText: pendingChunk,
+          isFinal: true,
+        });
+        pendingChunk = "";
+      }
+      if (!this.isCurrent(session, active)) {
+        return;
+      }
+
+      // finish 与 abort 可能和 barge-in 竞争。finalizing 让取消方知道不要
+      // 并发调用 abort，而是 abort signal、等待 finish 返回渠道实际结果。
+      active.finalizing = true;
+      const result = await this.gateway.finishUtterance(active.utteranceId);
+      const wasInterrupted =
+        result.wasInterrupted || active.interruptionRequested;
+      if (session.active === active) {
+        session.active = undefined;
+      }
+      active.resolveDone();
+      this.scheduleDelivery(session, active, result, wasInterrupted);
+    } catch (error) {
+      if (this.isCurrent(session, active) && !active.finalizing) {
+        active.finalizing = true;
+        try {
+          const result = await this.gateway.abortUtterance(
+            active.utteranceId,
+            "TALKER_OR_GATEWAY_ERROR",
+          );
+          if (session.active === active) {
+            session.active = undefined;
+          }
+          active.resolveDone();
+          this.scheduleDelivery(session, active, result, true);
+        } catch (abortError) {
+          this.reportError(abortError);
+        }
+      }
+      if (!active.controller.signal.aborted) {
+        this.reportError(error);
+      }
+    } finally {
+      if (session.active === active && !active.finalizing) {
+        session.active = undefined;
+      }
+      // resolveDone 是幂等 Promise 解决操作；覆盖 return、异常和取消路径，
+      // 让等待旧流退出的新 generation 永远不会被卡住。
+      active.resolveDone();
+    }
+  }
+
+  private async cancelActive(session: SessionState, reason: string): Promise<void> {
+    const active = session.active;
+    if (active === undefined) {
+      session.generation += 1;
+      return;
+    }
+    session.generation += 1;
+    active.interruptionRequested = true;
+    active.controller.abort();
+
+    if (active.finalizing) {
+      // gateway.finish 已在进行，不能再对同一渠道并发 abort；等它给出
+      // actualSpokenText/wasInterrupted，pump 会把该真实结果送到 sink。
+      await active.done;
+      return;
+    }
+
+    if (session.active === active) {
+      session.active = undefined;
+    }
+    let result: SpeechDeliveryResult;
+    try {
+      result = await this.gateway.abortUtterance(active.utteranceId, reason);
+    } catch (error) {
+      this.reportError(error);
+      // abort 失败也不能伪造“旧写流已退出”。仍等待 pump 的 generation
+      // 检查与 finally，避免新 begin 和旧 push 在渠道故障时交错。
+      await active.done;
+      return;
+    }
+    // abort 已结束渠道写入；再等 pump 退出 async iterator，之后新流才能
+    // begin。delivery 去重以 utteranceId 为键，同 turn 的重生成仍可分别记录。
+    await active.done;
+    this.scheduleDelivery(session, active, result, true);
+  }
+
+  private isCurrent(session: SessionState, active: ActiveUtterance): boolean {
+    return (
+      !this.disposed &&
+      session.active === active &&
+      session.generation === active.generation &&
+      !active.controller.signal.aborted
+    );
+  }
+
+  private scheduleDelivery(
+    session: SessionState,
+    active: ActiveUtterance,
+    result: SpeechDeliveryResult,
+    wasInterrupted: boolean,
+  ): void {
+    /*
+     * 对账绝不能在 session 协调队列内 await。常见桥接是 sink -> kernel ->
+     * 同一 session 串行队列；若这里等待 sink，而 kernel 正等待 gate 回调，
+     * 就会形成跨层死锁。delivery 只追踪到后台集合，dispose 时才统一等待。
+     */
+    const delivery = this.deliver(session, active, result, wasInterrupted);
+    this.pendingDeliveries.add(delivery);
+    void delivery
+      .catch(this.reportError)
+      .finally(() => this.pendingDeliveries.delete(delivery));
+  }
+
+  private async deliver(
+    session: SessionState,
+    active: ActiveUtterance,
+    result: SpeechDeliveryResult,
+    wasInterrupted: boolean,
+  ): Promise<void> {
+    if (
+      session.deliveredUtteranceIds.has(active.utteranceId) ||
+      session.deliveredUtteranceIds.has(result.utteranceId)
+    ) {
+      return;
+    }
+    session.deliveredUtteranceIds.add(active.utteranceId);
+    session.deliveredUtteranceIds.add(result.utteranceId);
+    await this.onBotSpoke({
+      sessionId: active.sessionId,
+      turnId: result.turnId,
+      actualSpokenText: result.actualSpokenText,
+      wasInterrupted,
+      consumedSparkIds: active.consumedSparkIds,
+    });
+  }
+
+  private selectSpark(
+    session: SessionState,
+    mindState: MindState,
+    urgency?: SparkItem["urgency"],
+  ): SparkItem | undefined {
+    return mindState.pendingSparks.find(
+      (spark) =>
+        !session.consumedSparkIds.has(spark.sparkId) &&
+        (urgency === undefined || spark.urgency === urgency),
+    );
+  }
+
+  private selectIdleSpark(
+    mindState: MindState,
+    session: SessionState,
+  ): SparkItem | undefined {
+    const eligible = mindState.pendingSparks.filter(
+      (spark) =>
+        !session.consumedSparkIds.has(spark.sparkId) &&
+        (spark.urgency === "OPPORTUNISTIC" || spark.urgency === "IDLE_PUSH"),
+    );
+    return (
+      eligible.find((spark) => spark.urgency === "IDLE_PUSH") ?? eligible[0]
+    );
+  }
+
+  private readonly reportError = (error: unknown): void => {
+    if (this.onError !== undefined) {
+      this.onError(error);
+    }
+  };
+}
+
+function hasNewVerifiedInformation(
+  previous: MindState | undefined,
+  next: MindState,
+): boolean {
+  if (previous === undefined) {
+    return (
+      next.verifiedFacts.length > 0 ||
+      Object.keys(next.passthroughSlots).length > 0
+    );
+  }
+  const oldFacts = new Set(previous.verifiedFacts);
+  if (next.verifiedFacts.some((fact) => !oldFacts.has(fact))) {
+    return true;
+  }
+  return Object.entries(next.passthroughSlots).some(
+    ([name, value]) => previous.passthroughSlots[name] !== value,
+  );
+}
