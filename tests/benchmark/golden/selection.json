@@ -1,0 +1,175 @@
+{
+  "selectionVersion": 1,
+  "benchmarkSchemaVersion": 1,
+  "goldenSha256": "f215ddcaddcd2f32498e8559338101cbc9c54fb810797a7c52ce440a21efb513",
+  "targetDistribution": {
+    "burst": 10,
+    "intent": 12,
+    "preempt": 8,
+    "memory": 7,
+    "idle": 5,
+    "noise": 8
+  },
+  "scenarios": 50,
+  "messages": 442,
+  "targetMessages": 279,
+  "expectations": 279,
+  "byCategory": {
+    "burst": {
+      "qqbot-dsh": 0,
+      "synthetic": 10
+    },
+    "intent": {
+      "qqbot-dsh": 8,
+      "synthetic": 4
+    },
+    "preempt": {
+      "qqbot-dsh": 2,
+      "synthetic": 6
+    },
+    "memory": {
+      "qqbot-dsh": 1,
+      "synthetic": 6
+    },
+    "idle": {
+      "qqbot-dsh": 4,
+      "synthetic": 1
+    },
+    "noise": {
+      "qqbot-dsh": 7,
+      "synthetic": 1
+    }
+  },
+  "byProvenance": {
+    "qqbot-dsh": 22,
+    "synthetic": 28
+  },
+  "sources": [
+    {
+      "name": "live",
+      "kind": "directory",
+      "snapshotSha256": "c1f39ab53331be0120421b28f7bda510b2793a49c4bd3cd3ff447a72992d810c",
+      "files": 5,
+      "bytes": 862496,
+      "lines": 617,
+      "validTurns": 617,
+      "badLines": 0,
+      "emptyLines": 0,
+      "filteredRoles": 0
+    },
+    {
+      "name": "backup",
+      "kind": "directory",
+      "snapshotSha256": "3c9d33506eba257e1ca846334ab2f92cb6189b99675df37ad68c8fedd0b31129",
+      "files": 9,
+      "bytes": 3086727,
+      "lines": 4265,
+      "validTurns": 4265,
+      "badLines": 0,
+      "emptyLines": 0,
+      "filteredRoles": 0
+    }
+  ],
+  "originalTargetUserIntervalsMs": {
+    "realP50": 99000,
+    "realP80": 463800.00000000006,
+    "allP50": 17000,
+    "allP80": 109400,
+    "sampleCountReal": 88,
+    "scope": "selected golden scenarios only; use rawTargetUserIntervalsMs for debounce decisions"
+  },
+  "rawTargetUserIntervalsMs": {
+    "allConversations": {
+      "sampleCount": 2140,
+      "p50": 345500,
+      "p80": 27396800,
+      "p95": 178803800,
+      "le3sCount": 1,
+      "le10sCount": 10,
+      "gt30sCount": 2040,
+      "fiveTurnWindowsWith2xLe3s": 0,
+      "fiveTurnWindowsWith2xLe10s": 4
+    },
+    "groupConversationsOnly": {
+      "sampleCount": 2003,
+      "p50": 333000,
+      "p80": 24849200.00000002,
+      "p95": 167797799.9999998,
+      "le3sCount": 0,
+      "le10sCount": 5,
+      "gt30sCount": 1921,
+      "fiveTurnWindowsWith2xLe3s": 0,
+      "fiveTurnWindowsWith2xLe10s": 0
+    },
+    "definition": "same conversation, same speaker, adjacent user turns after de-duplication; includes gaps across days",
+    "conclusion": "this source persists only bot-addressed turns, so it cannot validate a 600-1000ms input debounce window"
+  },
+  "estimatedTimelineReplayMs": {
+    "total": 4390028,
+    "maxScenario": 304921,
+    "byCategory": {
+      "burst": 48800,
+      "intent": 1870353,
+      "preempt": 602276,
+      "memory": 382918,
+      "idle": 633718,
+      "noise": 851963
+    },
+    "definition": "sum of replayDelay(deltaMs) plus replayDelay(tailIdleMs); excludes worker waits, quiescence and idle ticks"
+  },
+  "sourceOverlap": {
+    "identicalTurnsAcrossSources": 0,
+    "definition": "turns sharing conversationKey/role/speaker/ts/text in more than one source"
+  },
+  "realCaps": {
+    "preempt": 6,
+    "idle": 4,
+    "noise": 7,
+    "intentNeed": 4,
+    "intentFalsePositive": 6
+  },
+  "intentStrata": {
+    "needWanted": 6,
+    "falsePositiveWanted": 6,
+    "needReal": 2,
+    "falsePositiveReal": 6,
+    "eligibleNeed": 6,
+    "eligibleFalsePositive": 163,
+    "note": "need = 至少一个目标回合带创作/实时检索线索；falsePositive = 只有领域词没有请求线索"
+  },
+  "timestampPrecision": {
+    "storedUnit": "milliseconds",
+    "serializedAs": "ISO-8601 with original millisecond value; deltaMs recomputed after stable timestamp/line-order sort",
+    "oneBotUserSourcePrecision": "seconds: raw OneBot time is multiplied by 1000; millisecond serialization does not add precision",
+    "selectedRealTargetUsersAtWholeSeconds": 110,
+    "selectedRealTargetUsersWithSubsecondValues": 0
+  },
+  "candidateSelection": {
+    "conversations": 11,
+    "privateConversationsFiltered": 6,
+    "candidates": 1396,
+    "sensitiveCandidatesFiltered": 229,
+    "oversizedWindowsFiltered": 5470,
+    "truncatedMessages": 5,
+    "eligibleByCategory": {
+      "burst": 0,
+      "intent": 463,
+      "preempt": 22,
+      "memory": 7,
+      "idle": 1369,
+      "noise": 417
+    },
+    "overlapPolicy": "no source line is reused across selected real scenarios",
+    "balancing": "per-category per-conversation cap increases only after balanced passes are exhausted"
+  },
+  "labelStatus": "heuristic candidates; every expectation note is marked heuristic and requires human review",
+  "limitations": [
+    "Conversation JSONL contains bot-related turns, not complete QQ group history; the passive observation window is not persisted.",
+    "Sender pseudonyms derive from conversation plus display speaker because ConversationTurn omits stable user IDs; renamed users may split identities.",
+    "OneBot user timestamps have second-level source precision although stored and serialized as milliseconds; assistant delivery timestamps may have real millisecond precision.",
+    "Quotes and media are flattened; nicknames, URLs, file IDs and media filenames are removed, limiting multimodal ground truth.",
+    "Synthetic scenarios supplement underrepresented strata and are never counted as qqbot-dsh provenance.",
+    "Category quotas are benchmark design targets, not estimates of real-world prevalence; privacy and quality filters further distort prevalence.",
+    "Automatic labels, especially PREEMPT and memory recall, remain candidates and require lead/human review before semantic acceptance."
+  ]
+}

@@ -16,4 +16,12 @@ export default defineWorkspace([
       testTimeout: 10_000,
     },
   },
+  {
+    extends: "./vitest.shared.ts",
+    test: {
+      name: "benchmark",
+      include: ["tests/benchmark/**/*.test.ts"],
+      testTimeout: 15_000,
+    },
+  },
 ]);

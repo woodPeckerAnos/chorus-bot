@@ -1,0 +1,42 @@
+capabilities:
+  - capId: realtime_search
+    domain: 信息检索
+    summaryForRouter: 查询实时新闻、金价行情、天气、赛果、游戏风评及最新外部客观事实
+    latencyTier: MEDIUM
+    defaultPosture: BRIDGE
+    holdFallbackMs: 1800
+    transport:
+      type: local_ts
+      handlerKey: benchmark_controlled
+      allowedTools: [web_search, get_market_quote]
+    executionPolicy:
+      timeoutMs: 8000
+      cancellable: true
+      maxRetries: 0
+      stepCheckpoint: false
+    projectionRule:
+      targetSlot: verified_facts
+      maxSummaryTokens: 150
+      storeArtifact: false
+      passthroughFields: [price, changePct, sourceTime, result]
+
+  - capId: creative_image_gen
+    domain: 图像创作
+    summaryForRouter: 根据对话氛围绘制插画、封面图或二次改图
+    latencyTier: LONG
+    defaultPosture: BRIDGE
+    holdFallbackMs: 0
+    transport:
+      type: local_ts
+      handlerKey: benchmark_controlled
+      allowedTools: [generate_image, inpaint_image]
+    executionPolicy:
+      timeoutMs: 12000
+      cancellable: true
+      maxRetries: 0
+      stepCheckpoint: true
+    projectionRule:
+      targetSlot: pending_sparks
+      maxSummaryTokens: 80
+      storeArtifact: false
+      passthroughFields: []

@@ -55,6 +55,16 @@ E2E 不需要 API Key，也不会访问真实 MCP：
 3. `voice-truncate.e2e.test.ts`：只把实际播出的前 15 字写入 EventLog 和记忆侧车。
 4. `spark-queue.e2e.test.ts`：创作完成不粗暴插话，下一轮 DIRECT 带出并在送达后清除。
 
+真实 QQ 会话的时间轴 Benchmark 位于 [tests/benchmark](tests/benchmark/README.md)：包含 50 段六类场景切片、真实 `deltaMs` 回放、受控 Worker、完整事件轨迹和第一层确定性红线。默认运行不需要 API Key，也不访问真实 MCP：
+
+```bash
+pnpm benchmark:replay -- --report-dir tests/benchmark/reports/v0
+pnpm benchmark:replay -- --coalesce-ms 800  # 同一黄金集的输入聚合对照
+pnpm test:benchmark                         # Benchmark 自有单元/冒烟测试
+```
+
+默认 `annotated` 模式只建立架构基线，不伪造模型路由准确率；真实模型与 Mode B 全真验收的启用方式见 Benchmark 文档。
+
 ## 包边界
 
 | 包 | 职责 | 允许的内部依赖 |

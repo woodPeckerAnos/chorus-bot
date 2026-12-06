@@ -1,0 +1,14 @@
+{"role":"user","speaker":"合成用户甲","text":"帮我查一下","ts":1700000000000,"conversationKey":"ob11:g900001"}
+{"role":"user","speaker":"合成用户甲","text":"今天杭州天气，详情见 https://example.test/weather?token=secret","ts":1700000001000,"conversationKey":"ob11:g900001"}
+{"role":"assistant","speaker":"bot","text":"我先保留时间与地点。","ts":1700000002125,"conversationKey":"ob11:g900001","replyToMsgId":"90000001"}
+{"role":"user","speaker":"合成用户甲","text":"同一时间戳的第一行","ts":1700000003000,"conversationKey":"ob11:g900001"}
+{"role":"user","speaker":"合成用户甲","text":"同一时间戳的第二行","ts":1700000003000,"conversationKey":"ob11:g900001"}
+{"role":"user","speaker":"合成用户甲","text":"[引用 合成用户乙] 联系方式是13800138000，QQ 123456，mail test@example.test [图片: private-name.jpg]","ts":1700000004000,"conversationKey":"ob11:g900001"}
+{"role":"user","speaker":"合成用户乙","text":"[表情]","ts":1700000005000,"conversationKey":"ob11:g900001"}
+{"role":"assistant","speaker":"bot","text":"[图片: generated.png]","ts":1700000005125,"conversationKey":"ob11:g900001","replyToMsgId":"90000002","reference":{"messageId":"90000001","senderId":"123456","senderName":"合成用户甲","excerpt":"不应进入输出的合成摘录","ts":1700000000000}}
+这不是合法 JSON
+{"role":"notice","speaker":"合成系统","text":"不计入对话","ts":1700000006000,"conversationKey":"ob11:g900001"}
+{"role":"user","speaker":"legacy-user","text":"legacy 第一行","ts":1700000010000,"groupOpenid":"LEGACY-SYNTHETIC-GROUP"}
+{"role":"assistant","speaker":"bot","text":"legacy 第二行","ts":1700000011000,"groupOpenid":"LEGACY-SYNTHETIC-GROUP"}
+
+{"role":"user","speaker":"缺少正文的坏行","ts":1700000012000,"conversationKey":"ob11:g900001"}

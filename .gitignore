@@ -13,3 +13,6 @@ artifacts/
 *.db-shm
 *.db-wal
 .DS_Store
+tests/benchmark/runs/
+tests/benchmark/raw/
+tests/benchmark/.cache/
