@@ -1,0 +1,118 @@
+import type { DomainEvent } from "@chorus-bot/contracts";
+
+function invalid(reason: string): never {
+  throw new TypeError(`Invalid domain event: ${reason}`);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function requireString(record: Record<string, unknown>, key: string): void {
+  if (typeof record[key] !== "string") {
+    invalid(`${key} must be a string`);
+  }
+}
+
+function requireBoolean(record: Record<string, unknown>, key: string): void {
+  if (typeof record[key] !== "boolean") {
+    invalid(`${key} must be a boolean`);
+  }
+}
+
+function requireStringArray(record: Record<string, unknown>, key: string): void {
+  const value = record[key];
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    invalid(`${key} must be a string array`);
+  }
+}
+
+function requireOneOf(
+  record: Record<string, unknown>,
+  key: string,
+  allowed: readonly string[],
+): void {
+  if (typeof record[key] !== "string" || !allowed.includes(record[key])) {
+    invalid(`${key} has an unsupported value`);
+  }
+}
+
+function validateBaseEvent(event: Record<string, unknown>): void {
+  requireString(event, "eventId");
+  requireString(event, "sessionId");
+  requireString(event, "timestamp");
+
+  if (
+    event.seqId !== undefined
+    && (typeof event.seqId !== "number"
+      || !Number.isSafeInteger(event.seqId)
+      || event.seqId < 1)
+  ) {
+    invalid("seqId must be a positive safe integer when present");
+  }
+}
+
+/**
+ * 校验未知数据并深拷贝为 DomainEvent。
+ * contracts 的事件是纯 interface，因此持久化边界必须自行做运行时校验。
+ */
+export function parseDomainEvent(value: unknown): DomainEvent {
+  if (!isRecord(value)) {
+    invalid("event must be an object");
+  }
+  validateBaseEvent(value);
+
+  switch (value.type) {
+    case "USER_SPOKE":
+      requireString(value, "turnId");
+      requireString(value, "text");
+      requireOneOf(value, "modality", ["text", "voice"]);
+      break;
+    case "BOT_SPOKE":
+      requireString(value, "turnId");
+      requireString(value, "actualSpokenText");
+      requireBoolean(value, "wasInterrupted");
+      requireStringArray(value, "consumedSparkIds");
+      break;
+    case "STANCE_ISSUED":
+      requireString(value, "turnId");
+      requireOneOf(value, "posture", ["DIRECT", "HOLD", "BRIDGE", "PREEMPT"]);
+      requireStringArray(value, "spawnedActionIds");
+      requireStringArray(value, "cancelledActionIds");
+      break;
+    case "WORKER_UPDATE":
+      requireString(value, "actionId");
+      requireString(value, "capId");
+      requireOneOf(value, "status", [
+        "STEP_CLUE",
+        "DONE",
+        "FAILED",
+        "CANCELLED",
+      ]);
+      requireString(value, "summary");
+      if (value.errorCode !== undefined) {
+        requireString(value, "errorCode");
+      }
+      break;
+    case "PROACTIVE_TRIGGER":
+      requireString(value, "source");
+      if (!isRecord(value.payload)) {
+        invalid("payload must be an object");
+      }
+      break;
+    default:
+      invalid("type has an unsupported value");
+  }
+
+  return structuredClone(value) as unknown as DomainEvent;
+}
+
+/** 校验后序列化；BigInt、循环引用等非法 JSON 数据会在此被拒绝。 */
+export function serializeDomainEvent(event: DomainEvent): string {
+  return JSON.stringify(parseDomainEvent(event));
+}
+
+/** JSON.parse 之后再做完整领域事件校验，不能直接信任数据库内容。 */
+export function deserializeDomainEvent(serialized: string): DomainEvent {
+  return parseDomainEvent(JSON.parse(serialized) as unknown);
+}
