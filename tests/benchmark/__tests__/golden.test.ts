@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { countReviewedLabels, loadGoldenSet } from "../src/golden-set.js";
 import { goldenSetStats, parseGoldenJsonl } from "../src/schema.js";
 import { shouldDispatchToKernel } from "../src/timeline.js";
 
@@ -7,7 +8,8 @@ const goldenPath = new URL("../golden/golden.jsonl", import.meta.url);
 
 describe("QQ 黄金集完整性", () => {
   it("包含 50 段、六类配额和真实来源，且每段为 5–15 个目标回合", async () => {
-    const scenarios = parseGoldenJsonl(await readFile(goldenPath, "utf8"));
+    // 校验的是实际生效的标签：预标注 + reviewed.jsonl 的人工覆盖。
+    const scenarios = (await loadGoldenSet()).scenarios;
     expect(goldenSetStats(scenarios)).toMatchObject({
       scenarios: 50,
       byCategory: { burst: 10, intent: 12, preempt: 8, memory: 7, idle: 5, noise: 8 },
@@ -21,7 +23,7 @@ describe("QQ 黄金集完整性", () => {
   });
 
   it("入口标签不依赖答案，能力标签与延迟/冷场覆盖完整", async () => {
-    const scenarios = parseGoldenJsonl(await readFile(goldenPath, "utf8"));
+    const scenarios = (await loadGoldenSet()).scenarios;
     const profiles = new Set<string>();
     for (const scenario of scenarios) {
       const expectations = new Map(scenario.expectations.map((item) => [item.messageId, item]));
@@ -62,6 +64,13 @@ describe("QQ 黄金集完整性", () => {
     expect(scenarios.some((scenario) => scenario.category === "noise"
       && scenario.messages.some((message) => message.senderRole === "target"
         && message.address === "group_unaddressed"))).toBe(true);
+  });
+
+  it("人工复核覆盖只落在真实场景上，且不改变消息正文", async () => {
+    const base = parseGoldenJsonl(await readFile(goldenPath, "utf8"));
+    const effective = (await loadGoldenSet()).scenarios;
+    expect(effective.map((scenario) => scenario.messages)).toEqual(base.map((scenario) => scenario.messages));
+    expect(countReviewedLabels(effective).reviewed).toBeLessThanOrEqual(countReviewedLabels(effective).total);
   });
 
   it("不提交常见原始 QQ 标识、媒体 URL 或 raw 快照", async () => {

@@ -2,6 +2,7 @@ import { aggregateMetrics, evaluateScenarioMetrics } from "./metrics.js";
 import type { AggregateGroup, AggregateMetrics, MetricEvaluation, ScenarioMetrics } from "./metrics.js";
 import { evaluateRedlines } from "./redlines.js";
 import type { RedlineEvaluation } from "./redlines.js";
+import { countReviewedLabels } from "./golden-set.js";
 import { BENCHMARK_CATEGORIES, BENCHMARK_SCHEMA_VERSION } from "./schema.js";
 import type { BenchmarkCategory, BenchmarkScenario } from "./schema.js";
 import type { RunConfiguration, ScenarioRun } from "./trace.js";
@@ -34,6 +35,9 @@ export interface BenchmarkReport {
   /** 按 scenarioId 去重；qqbot-dsh 为真实轨迹，synthetic 为合成轨迹。 */
   readonly realScenarioCount: number;
   readonly syntheticScenarioCount: number;
+  /** 真实场景标签的人工复核进度；live 路由得分应优先看已复核部分。 */
+  readonly reviewedLabelCount: number;
+  readonly realLabelCount: number;
   readonly aggregate: AggregateMetrics;
   readonly categories: readonly BenchmarkCategoryReport[];
   readonly runs: readonly BenchmarkRunReport[];
@@ -73,6 +77,8 @@ export function buildBenchmarkReport(runs: readonly ScenarioRun[]): BenchmarkRep
     annotatedRunCount,
     realScenarioCount: scenarios.filter((scenario) => scenario.provenance === "qqbot-dsh").length,
     syntheticScenarioCount: scenarios.filter((scenario) => scenario.provenance === "synthetic").length,
+    reviewedLabelCount: countReviewedLabels(scenarios).reviewed,
+    realLabelCount: countReviewedLabels(scenarios).total,
     aggregate: aggregateMetrics(evaluations),
     categories: BENCHMARK_CATEGORIES.map((category) => {
       const categoryEvaluations = evaluations.filter((item) => item.scenario.category === category);
@@ -99,6 +105,7 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
     `- 运行模式：**${runModeLabel(report.runMode)}**（live ${report.liveRunCount}，annotated ${report.annotatedRunCount}）`,
     `- 场景运行数：**${report.runCount}**`,
     `- 场景来源（按 scenarioId 去重）：真实 qqbot-dsh **${report.realScenarioCount}**，合成 synthetic **${report.syntheticScenarioCount}**`,
+    `- 真实标签人工复核：**${report.reviewedLabelCount} / ${report.realLabelCount}**`,
     "",
     "> annotated 只回放黄金标签/预标注；姿态准确率与 FORBIDDEN 工具误触发率均标为 not_evaluated，绝不把标签回放当作模型能力。空样本同样不会被判为通过。",
     "",

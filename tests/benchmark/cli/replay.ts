@@ -7,7 +7,8 @@ import { createModelRouter } from "../../../apps/bot-cli/src/model-router.js";
 import { replayScenario } from "../src/replay.js";
 import { buildBenchmarkReport, renderMarkdownReport } from "../src/report.js";
 import { evaluateRedlines } from "../src/redlines.js";
-import { BENCHMARK_CATEGORIES, goldenSetStats, parseGoldenJsonl, type BenchmarkCategory } from "../src/schema.js";
+import { countReviewedLabels, loadGoldenSet } from "../src/golden-set.js";
+import { BENCHMARK_CATEGORIES, goldenSetStats, type BenchmarkCategory } from "../src/schema.js";
 import { COMPRESSED_GAP_MS, LONG_GAP_THRESHOLD_MS } from "../src/timeline.js";
 import type { RunConfiguration, ScenarioRun } from "../src/trace.js";
 
@@ -27,6 +28,7 @@ const options = parseArgs({
     limit: { type: "string" },
     "settle-timeout-ms": { type: "string" },
     concurrency: { type: "string" },
+    reviewed: { type: "string" },
     "fail-on-redline": { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },
   },
@@ -47,7 +49,13 @@ const configuration: RunConfiguration = {
   idlePushThresholdMs: 15_000,
   idleTickIntervalMs: 1_000,
 };
-const allScenarios = parseGoldenJsonl(await readFile(resolve(options.golden), "utf8"));
+// 人工复核结论（reviewed.jsonl）在加载时覆盖预标注；缺失时直接使用预标注。
+const golden = await loadGoldenSet({
+  goldenPath: resolve(options.golden),
+  ...(options.reviewed === undefined ? {} : { reviewedPath: resolve(options.reviewed) }),
+});
+const allScenarios = golden.scenarios;
+for (const warning of golden.warnings) console.warn(`warning: ${warning}`);
 const categories = options.category === undefined
   ? undefined
   : new Set(options.category.split(",").map((value) => enumValue(value, BENCHMARK_CATEGORIES, "--category")) as BenchmarkCategory[]);
@@ -66,7 +74,13 @@ const concurrency = options.concurrency === undefined
   : positiveInteger(options.concurrency, "--concurrency");
 
 if (options["dry-run"]) {
-  console.log(JSON.stringify({ configuration, concurrency, selected: goldenSetStats(scenarios), fullGoldenSet: goldenSetStats(allScenarios) }, null, 2));
+  console.log(JSON.stringify({
+    configuration,
+    concurrency,
+    reviewedLabels: countReviewedLabels(allScenarios),
+    selected: goldenSetStats(scenarios),
+    fullGoldenSet: goldenSetStats(allScenarios),
+  }, null, 2));
 } else {
   const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
   const outDirectory = resolve(options.out ?? `tests/benchmark/runs/${stamp}`);

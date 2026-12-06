@@ -17,6 +17,7 @@
     "test:all": "vitest run",
     "benchmark:prepare": "tsx tests/benchmark/cli/prepare.ts",
     "benchmark:replay": "tsx tests/benchmark/cli/replay.ts",
+    "benchmark:review": "tsx tests/benchmark/cli/review.ts",
     "check:deps": "tsx scripts/check-dependencies.ts",
     "clean": "turbo run clean"
   },

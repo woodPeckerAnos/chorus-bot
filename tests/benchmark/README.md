@@ -104,6 +104,22 @@ pnpm benchmark:prepare -- --input live=tests/benchmark/raw/live/conversations --
 - OneBot 用户消息原始时间只有秒级精度，虽然归一化字段单位是毫秒；同一秒的消息使用文件行序。
 - 所有 `expectations` 都是 **heuristic 预标注**（`note` 中带 `heuristic`）。已对全部真实 REQUIRED/PREEMPT/记忆标签做过一轮抽查，并据此收紧规则（否定/抱怨式表达不算请求；`还是不好看`、`好还是不好`、`就算了`、`换个…`、角色扮演里的 `改成` 不算 PREEMPT）。在人工复核前，`live` 路由得分只能视为“与预标注的一致率”，不是人工黄金集准确率。
 
+## 标签人工复核
+
+预标注只是 heuristic；`live` 路由得分要可信，必须先人工复核真实场景的标签。
+
+```bash
+pnpm benchmark:review                # 生成/刷新 tests/benchmark/golden/review-sheet.csv
+# 用表格软件打开，先看“优先级=高”的行；“复核结论”填 confirm 或 change
+pnpm benchmark:review -- --apply     # 校验后写入 tests/benchmark/golden/reviewed.jsonl
+```
+
+- 只导出真实场景（当前 110 行，其中 19 行高优先级：工具触发 3、取消/改口 3、记忆召回 1、入口忽略 12）；合成模板的标签由构造决定，不需要复核。
+- `confirm` 只标记已看过；`change` 时填写对应的“新*”列，留空表示保持原值。入口是否派发由网关协议决定，不在可改列里。
+- 回写后，回放与黄金集测试自动使用 `reviewed.jsonl`，报告头部显示复核进度。
+- 一致性校验：HOLD 必须搭配 REQUIRED（否则内核会确定性降级为 DIRECT）；REQUIRED 必须给能力和受控延迟档；能力只能是 `realtime_search` / `creative_image_gen`。校验失败不会写文件。
+- `golden.jsonl` 仍可由 `benchmark:prepare` 确定性重建；重新抽样后失效的复核记录会告警而不是静默丢失。
+
 ## 时间轴与落盘
 
 每段输出：

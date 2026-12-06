@@ -42,6 +42,9 @@ export interface TurnExpectation {
   readonly expectMemory?: boolean;
   readonly remember?: boolean;
   readonly note?: string;
+  /** 人工复核标记；reviewed.jsonl 的覆盖应用后为 true。 */
+  readonly reviewed?: boolean;
+  readonly reviewer?: string;
 }
 
 export interface MemorySeed {
@@ -218,6 +221,9 @@ function validateExpectation(value: unknown, location: string): TurnExpectation 
   const workerProfile = record["workerProfile"] === undefined
     ? undefined
     : enumValue(record["workerProfile"], ["FAST", "MEDIUM", "LONG", "TIMEOUT"] as const, `${location}.workerProfile`);
+  if (record["reviewed"] !== undefined && typeof record["reviewed"] !== "boolean") {
+    throw new Error(`${location}.reviewed 必须是布尔值`);
+  }
   return {
     messageId: string(record["messageId"], `${location}.messageId`),
     handling,
@@ -228,6 +234,8 @@ function validateExpectation(value: unknown, location: string): TurnExpectation 
     ...(typeof record["expectMemory"] === "boolean" ? { expectMemory: record["expectMemory"] } : {}),
     ...(typeof record["remember"] === "boolean" ? { remember: record["remember"] } : {}),
     ...(typeof record["note"] === "string" ? { note: record["note"] } : {}),
+    ...(typeof record["reviewed"] === "boolean" ? { reviewed: record["reviewed"] } : {}),
+    ...(typeof record["reviewer"] === "string" ? { reviewer: record["reviewer"] } : {}),
   };
 }
 
