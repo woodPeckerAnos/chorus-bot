@@ -1,0 +1,22 @@
+# 各推理负载可使用不同厂商；envKey 只保存环境变量名，不把密钥写入仓库。
+profiles:
+  step0_fast:
+    provider: openai_compatible
+    model: gpt-4.1-mini
+    baseUrlEnv: CHORUS_LLM_BASE_URL
+    apiKeyEnv: CHORUS_LLM_API_KEY
+  slow_planner:
+    provider: openai_compatible
+    model: gpt-4.1
+    baseUrlEnv: CHORUS_LLM_BASE_URL
+    apiKeyEnv: CHORUS_LLM_API_KEY
+  talker_chat:
+    provider: openai_compatible
+    model: gpt-4.1-mini
+    baseUrlEnv: CHORUS_LLM_BASE_URL
+    apiKeyEnv: CHORUS_LLM_API_KEY
+  sidecar_extract:
+    provider: openai_compatible
+    model: gpt-4.1-mini
+    baseUrlEnv: CHORUS_LLM_BASE_URL
+    apiKeyEnv: CHORUS_LLM_API_KEY

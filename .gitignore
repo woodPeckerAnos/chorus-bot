@@ -1,0 +1,14 @@
+node_modules/
+.pnpm-store/
+dist/
+.turbo/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+artifacts/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store

@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false
+  },
+  "include": ["vitest.shared.ts", "vitest.workspace.ts", "scripts/**/*.ts", "tests/**/*.ts"]
+}

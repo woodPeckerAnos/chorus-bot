@@ -1,0 +1,19 @@
+import { defineWorkspace } from "vitest/config";
+
+export default defineWorkspace([
+  {
+    extends: "./vitest.shared.ts",
+    test: {
+      name: "unit",
+      include: ["packages/*/src/__tests__/**/*.test.ts", "plugins/*/src/__tests__/**/*.test.ts"],
+    },
+  },
+  {
+    extends: "./vitest.shared.ts",
+    test: {
+      name: "e2e",
+      include: ["tests/e2e/**/*.test.ts"],
+      testTimeout: 10_000,
+    },
+  },
+]);

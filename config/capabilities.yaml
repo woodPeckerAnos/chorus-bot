@@ -1,0 +1,47 @@
+capabilities:
+  - capId: realtime_search
+    domain: 信息检索
+    summaryForRouter: 查询实时新闻、金价行情、天气及最新外部客观事实
+    latencyTier: MEDIUM
+    defaultPosture: BRIDGE
+    holdFallbackMs: 1800
+    transport:
+      type: mcp_streamable_http
+      endpoint: http://127.0.0.1:8080/mcp
+      allowedTools:
+        - web_search
+        - get_market_quote
+    executionPolicy:
+      timeoutMs: 10000
+      cancellable: true
+      maxRetries: 1
+      stepCheckpoint: false
+    projectionRule:
+      targetSlot: verified_facts
+      maxSummaryTokens: 150
+      storeArtifact: false
+      passthroughFields: [price, changePct, sourceTime]
+
+  - capId: creative_image_gen
+    domain: 图像创作
+    summaryForRouter: 根据对话氛围绘制插画、封面图或二次改图
+    latencyTier: LONG
+    defaultPosture: BRIDGE
+    holdFallbackMs: 0
+    transport:
+      type: mcp_stdio
+      command: npx
+      args: ["-y", "@mcp/image-studio"]
+      allowedTools:
+        - generate_image
+        - inpaint_image
+    executionPolicy:
+      timeoutMs: 45000
+      cancellable: true
+      maxRetries: 0
+      stepCheckpoint: true
+    projectionRule:
+      targetSlot: pending_sparks
+      maxSummaryTokens: 80
+      storeArtifact: true
+      passthroughFields: []
