@@ -1,0 +1,444 @@
+import { randomUUID } from "node:crypto";
+import {
+  SparkUrgencySchema,
+  type CognitiveSidecar,
+  type DomainEvent,
+  type MindState,
+  type SparkItem,
+  type StanceFrame,
+  type WorkerStepUpdate,
+} from "@chorus-bot/contracts";
+import type { CapabilityRegistry } from "@chorus-bot/capabilities";
+import type { EventLogStore, MindStateStore } from "@chorus-bot/store";
+import type {
+  KernelEventSink,
+  PlannedAction,
+  SilentKernel,
+  SlowOrchestrator,
+  Step0Decision,
+  Step0Router,
+} from "./silent-kernel.js";
+
+export interface SilentKernelOptions {
+  readonly eventLog: EventLogStore;
+  readonly mindStates: MindStateStore;
+  readonly step0: Step0Router;
+  readonly orchestrator: SlowOrchestrator;
+  readonly registry: CapabilityRegistry;
+  readonly sink: KernelEventSink;
+  readonly prefetchTimeoutMs?: number;
+  readonly now?: () => Date;
+  readonly createId?: () => string;
+  readonly onBackgroundError?: (error: unknown) => void;
+}
+
+interface ActiveAction extends PlannedAction {
+  readonly etaTier: "FAST" | "MEDIUM" | "LONG";
+}
+
+/**
+ * 全局唯一权威写者。
+ *
+ * 所有会改变 EventLog / MindState 的公开入口都进入同一个 session 串行队列。
+ * 这不是为了限制 Worker 并行度（Worker 仍在队列外并行执行），而是给“用户新输入、
+ * Worker 回执、实际播报对账”建立确定顺序，防止 CAS 重试把较新的用户意图覆盖掉。
+ */
+export class DefaultSilentKernel implements SilentKernel {
+  private readonly eventLog: EventLogStore;
+  private readonly mindStates: MindStateStore;
+  private readonly step0: Step0Router;
+  private readonly orchestrator: SlowOrchestrator;
+  private readonly registry: CapabilityRegistry;
+  private readonly sink: KernelEventSink;
+  private readonly prefetchTimeoutMs: number;
+  private readonly now: () => Date;
+  private readonly createId: () => string;
+  private readonly onBackgroundError: (error: unknown) => void;
+
+  private readonly sessionTails = new Map<string, Promise<void>>();
+  private readonly activeActions = new Map<string, Map<string, ActiveAction>>();
+  private readonly settledActions = new Set<string>();
+  private readonly turnUserText = new Map<string, string>();
+
+  public constructor(options: SilentKernelOptions) {
+    this.eventLog = options.eventLog;
+    this.mindStates = options.mindStates;
+    this.step0 = options.step0;
+    this.orchestrator = options.orchestrator;
+    this.registry = options.registry;
+    this.sink = options.sink;
+    this.prefetchTimeoutMs = options.prefetchTimeoutMs ?? 80;
+    this.now = options.now ?? (() => new Date());
+    this.createId = options.createId ?? (() => randomUUID());
+    this.onBackgroundError = options.onBackgroundError ?? ((error) => console.error(error));
+  }
+
+  public handleUserInput(params: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly userText: string;
+    readonly modality: "text" | "voice";
+  }): Promise<StanceFrame> {
+    return this.serialize(params.sessionId, async () => {
+      this.turnUserText.set(this.turnKey(params.sessionId, params.turnId), params.userText);
+      await this.append({
+        type: "USER_SPOKE",
+        eventId: this.createId(),
+        sessionId: params.sessionId,
+        timestamp: this.now().toISOString(),
+        turnId: params.turnId,
+        text: params.userText,
+        modality: params.modality,
+      });
+
+      const recentTurns = await this.eventLog.listRecentTurns(params.sessionId, 3);
+      const activeBefore = [...(this.activeActions.get(params.sessionId)?.values() ?? [])];
+
+      // Step 0 与全部侧车同时起跑。侧车 80ms 强限时只影响热预取；慢侧车可以在
+      // 后台继续自己的维护，但其本次返回值会被忽略，绝不拖住姿态帧。
+      const [rawDecision, recalledMemories] = await Promise.all([
+        this.step0.decide({
+          userText: params.userText,
+          recentTurns,
+          activeActions: activeBefore.map(({ actionId, capId, intent }) => ({ actionId, capId, intent })),
+          routerCards: this.registry.listRouterCards(),
+        }),
+        this.prefetchAll(params.sessionId, params.userText),
+      ]);
+      const decision = this.validateDecision(rawDecision);
+
+      const requestedCancels = new Set(decision.actionsToCancel);
+      if (decision.posture === "PREEMPT") {
+        // PREEMPT 的语义是“旧上下文已失效”，不能只取消模型恰好记得的 id；
+        // 因而将该 session 的所有旧动作并入取消集，新动作稍后再立项。
+        for (const action of activeBefore) requestedCancels.add(action.actionId);
+      }
+      const cancelledActionIds = [...requestedCancels].filter((actionId) => {
+        const active = this.activeActions.get(params.sessionId)?.has(actionId) ?? false;
+        return active || !this.settledActions.has(actionId);
+      });
+      for (const actionId of cancelledActionIds) this.settledActions.add(actionId);
+      await this.orchestrator.cancelActions(cancelledActionIds, `turn ${params.turnId}: ${decision.posture}`);
+      for (const actionId of cancelledActionIds) {
+        this.activeActions.get(params.sessionId)?.delete(actionId);
+      }
+
+      const sessionActions = this.getSessionActions(params.sessionId);
+      const spawnedActionIds: string[] = [];
+      for (const action of decision.actionsToSpawn) {
+        const spec = this.registry.getSpec(action.capId);
+        const active: ActiveAction = { ...action, etaTier: spec.latencyTier };
+        sessionActions.set(action.actionId, active);
+        this.settledActions.delete(action.actionId);
+        spawnedActionIds.push(action.actionId);
+      }
+
+      const mindState = await this.mindStates.update(params.sessionId, (current) => ({
+        ...current,
+        recalledMemories: deduplicate([...recalledMemories, ...current.recalledMemories]).slice(0, 20),
+      }));
+      const posture = decision.posture === "HOLD" && spawnedActionIds.length === 0
+        ? "DIRECT"
+        : decision.posture;
+      const stance: StanceFrame = {
+        turnId: params.turnId,
+        stateVersion: mindState.stateVersion,
+        posture,
+        holdTimeoutMs: posture === "HOLD" ? this.resolveHoldTimeout(decision) : 0,
+        inflightActions: [...sessionActions.values()].map((action) => ({
+          actionId: action.actionId,
+          capId: action.capId,
+          intent: action.intent,
+          etaTier: action.etaTier,
+        })),
+        missingCapabilities: decision.missingCapabilities,
+        forbidClaimingIncapacity: true,
+        forbidGuessingFacts: posture === "BRIDGE" || posture === "HOLD",
+        ...(decision.suggestedAngle === undefined ? {} : { suggestedAngle: decision.suggestedAngle }),
+      };
+      await this.append({
+        type: "STANCE_ISSUED",
+        eventId: this.createId(),
+        sessionId: params.sessionId,
+        timestamp: this.now().toISOString(),
+        turnId: params.turnId,
+        posture: stance.posture,
+        spawnedActionIds,
+        cancelledActionIds,
+      });
+
+      // 先同步姿态，再异步启动慢核。即使 Tier 2 MCP 连接很慢，也绝不会拖延
+      // handleUserInput 返回或前台 BRIDGE 的第一个字。
+      await this.sink.onStanceReady({
+        sessionId: params.sessionId,
+        userText: params.userText,
+        stance,
+        mindState,
+      });
+      for (const action of decision.actionsToSpawn) {
+        void this.orchestrator.spawnAction({
+          sessionId: params.sessionId,
+          action,
+          recentTurns,
+          onWorkerUpdate: async (update) => {
+            await this.handleWorkerUpdate(params.sessionId, update);
+          },
+        }).catch(this.onBackgroundError);
+      }
+      return stance;
+    });
+  }
+
+  public handleWorkerUpdate(sessionId: string, update: WorkerStepUpdate): Promise<MindState | null> {
+    return this.serialize(sessionId, async () => {
+      // 取消墓碑与终态去重是内核的最后一道防线。即便某个第三方 MCP 完全忽略
+      // AbortSignal，旧任务晚到的 DONE 也无法污染新一轮 verifiedFacts/pendingSparks。
+      if (this.settledActions.has(update.actionId)) return null;
+
+      await this.append({
+        type: "WORKER_UPDATE",
+        eventId: this.createId(),
+        sessionId,
+        timestamp: this.now().toISOString(),
+        actionId: update.actionId,
+        capId: update.capId,
+        status: update.status,
+        summary: update.summary,
+        ...(update.errorCode === undefined ? {} : { errorCode: update.errorCode }),
+      });
+      if (update.status === "CANCELLED") {
+        this.activeActions.get(sessionId)?.delete(update.actionId);
+        this.settledActions.add(update.actionId);
+        return null;
+      }
+
+      const isTerminal = update.status === "DONE" || update.status === "FAILED";
+      if (isTerminal) {
+        this.activeActions.get(sessionId)?.delete(update.actionId);
+        this.settledActions.add(update.actionId);
+      }
+
+      const spec = this.registry.getSpec(update.capId);
+      const projector = this.registry.getProjector(update.capId);
+      const artifactUrl = typeof update.rawPayload?.["artifactUrl"] === "string"
+        ? update.rawPayload["artifactUrl"]
+        : undefined;
+      const projectedFacts = projector.projectToFacts(update);
+      const spark = spec.projectionRule.targetSlot === "pending_sparks"
+        ? projector.projectToSpark(update, artifactUrl)
+        : null;
+
+      const mindState = await this.mindStates.update(sessionId, (current) => {
+        let verifiedFacts = current.verifiedFacts;
+        let pendingSparks = current.pendingSparks;
+        if (update.status === "FAILED") {
+          verifiedFacts = deduplicate([
+            ...verifiedFacts,
+            `能力 ${update.capId} 执行失败：${update.summary}`,
+          ]).slice(-50);
+        } else if (spec.projectionRule.targetSlot === "verified_facts") {
+          verifiedFacts = deduplicate([
+            ...verifiedFacts,
+            ...projectedFacts.facts,
+          ]).slice(-50);
+        }
+        if (spark !== null && update.status !== "FAILED") {
+          pendingSparks = [...pendingSparks.filter((item) => item.sparkId !== spark.sparkId), spark];
+        }
+        return {
+          ...current,
+          verifiedFacts,
+          pendingSparks,
+          passthroughSlots: {
+            ...current.passthroughSlots,
+            ...projectedFacts.passthroughSlots,
+            ...(update.errorCode === undefined ? {} : { slot_errorCode: update.errorCode }),
+          },
+        };
+      });
+
+      await this.sink.onMindStateUpdated({
+        sessionId,
+        mindState,
+        triggerReason: update.status === "STEP_CLUE" ? "WORKER_CLUE" : "WORKER_DONE",
+        ...(isTerminal ? { completedActionId: update.actionId } : {}),
+      });
+      return mindState;
+    });
+  }
+
+  public handleBotSpoke(params: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly actualSpokenText: string;
+    readonly wasInterrupted: boolean;
+    readonly consumedSparkIds: readonly string[];
+  }): Promise<void> {
+    return this.serialize(params.sessionId, async () => {
+      // 只接收 ChannelGateway 确认的实际文本。Talker 的 raw draft 从不调用此入口，
+      // 语音 barge-in 时此处拿到的是截断后的 actualSpokenText，保证记忆与事实源一致。
+      await this.append({
+        type: "BOT_SPOKE",
+        eventId: this.createId(),
+        sessionId: params.sessionId,
+        timestamp: this.now().toISOString(),
+        turnId: params.turnId,
+        actualSpokenText: params.actualSpokenText,
+        wasInterrupted: params.wasInterrupted,
+        consumedSparkIds: params.consumedSparkIds,
+      });
+      const consumed = new Set(params.consumedSparkIds);
+      if (consumed.size > 0) {
+        await this.mindStates.update(params.sessionId, (current) => ({
+          ...current,
+          pendingSparks: current.pendingSparks.filter((spark) => !consumed.has(spark.sparkId)),
+        }));
+      }
+
+      const userText = await this.findUserText(params.sessionId, params.turnId);
+      // 长期记忆提取属于事后侧车，不阻塞下一拍。其补丁写入自己的 emotionalState
+      // 命名空间，侧车不能修改 verifiedFacts、pendingSparks 等内核权威字段。
+      for (const sidecar of this.registry.listSidecars()) {
+        void sidecar.onTurnCommitted({
+          sessionId: params.sessionId,
+          userText,
+          actualBotSpokenText: params.actualSpokenText,
+        }).then(async (patch) => {
+          if (Object.keys(patch).length === 0) return;
+          await this.mindStates.update(params.sessionId, (current) => ({
+            ...current,
+            emotionalState: { ...current.emotionalState, [sidecar.sidecarId]: patch },
+          }));
+        }).catch(this.onBackgroundError);
+      }
+    });
+  }
+
+  public handleExternalTrigger(params: {
+    readonly sessionId: string;
+    readonly source: string;
+    readonly payload: Readonly<Record<string, unknown>>;
+  }): Promise<void> {
+    return this.serialize(params.sessionId, async () => {
+      await this.append({
+        type: "PROACTIVE_TRIGGER",
+        eventId: this.createId(),
+        sessionId: params.sessionId,
+        timestamp: this.now().toISOString(),
+        source: params.source,
+        payload: params.payload,
+      });
+      const urgency = SparkUrgencySchema.catch("IDLE_PUSH").parse(params.payload["urgency"]);
+      const artifactUrl = typeof params.payload["artifactUrl"] === "string"
+        ? params.payload["artifactUrl"]
+        : undefined;
+      const spark: SparkItem = {
+        sparkId: typeof params.payload["sparkId"] === "string" ? params.payload["sparkId"] : `spark:${this.createId()}`,
+        capId: params.source,
+        summary: typeof params.payload["summary"] === "string"
+          ? params.payload["summary"]
+          : JSON.stringify(params.payload),
+        urgency,
+        createdAt: this.now().toISOString(),
+        ...(artifactUrl === undefined ? {} : { artifactUrl }),
+      };
+      const mindState = await this.mindStates.update(params.sessionId, (current) => ({
+        ...current,
+        pendingSparks: [...current.pendingSparks.filter((item) => item.sparkId !== spark.sparkId), spark],
+      }));
+      await this.sink.onMindStateUpdated({
+        sessionId: params.sessionId,
+        mindState,
+        triggerReason: "PROACTIVE",
+      });
+    });
+  }
+
+  private validateDecision(decision: Step0Decision): Step0Decision {
+    const missing = new Set(decision.missingCapabilities);
+    const actionsToSpawn = decision.actionsToSpawn.filter((action) => {
+      if (this.registry.hasCapability(action.capId)) return true;
+      missing.add(action.capId);
+      return false;
+    });
+    return { ...decision, actionsToSpawn, missingCapabilities: [...missing] };
+  }
+
+  private resolveHoldTimeout(decision: Step0Decision): number {
+    if (decision.holdTimeoutMs > 0) return decision.holdTimeoutMs;
+    const first = decision.actionsToSpawn[0];
+    if (first === undefined) return 1800;
+    return this.registry.getSpec(first.capId).holdFallbackMs || 1800;
+  }
+
+  private async prefetchAll(sessionId: string, userText: string): Promise<readonly string[]> {
+    const groups = await Promise.all(this.registry.listSidecars().map((sidecar) =>
+      this.prefetchOne(sidecar, sessionId, userText)
+    ));
+    return groups.flat();
+  }
+
+  private prefetchOne(
+    sidecar: CognitiveSidecar,
+    sessionId: string,
+    userText: string,
+  ): Promise<readonly string[]> {
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<readonly string[]>((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort(`sidecar ${sidecar.sidecarId} prefetch exceeded ${this.prefetchTimeoutMs}ms`);
+        resolve([]);
+      }, this.prefetchTimeoutMs);
+    });
+    const prefetch = sidecar.prefetch({ sessionId, userText, signal: controller.signal })
+      .catch(() => [] as readonly string[]);
+    return Promise.race([prefetch, timeout]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  }
+
+  private async findUserText(sessionId: string, turnId: string): Promise<string> {
+    const key = this.turnKey(sessionId, turnId);
+    const cached = this.turnUserText.get(key);
+    if (cached !== undefined) {
+      this.turnUserText.delete(key);
+      return cached;
+    }
+    const events = await this.eventLog.replay(sessionId);
+    const event = events.find((candidate) => candidate.type === "USER_SPOKE" && candidate.turnId === turnId);
+    return event?.type === "USER_SPOKE" ? event.text : "";
+  }
+
+  private getSessionActions(sessionId: string): Map<string, ActiveAction> {
+    let actions = this.activeActions.get(sessionId);
+    if (actions === undefined) {
+      actions = new Map();
+      this.activeActions.set(sessionId, actions);
+    }
+    return actions;
+  }
+
+  private append(event: DomainEvent): Promise<number> {
+    return this.eventLog.append(event);
+  }
+
+  private serialize<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.sessionTails.get(sessionId) ?? Promise.resolve();
+    const result = previous.catch(() => undefined).then(operation);
+    const tail = result.then(() => undefined, () => undefined);
+    this.sessionTails.set(sessionId, tail);
+    void tail.then(() => {
+      if (this.sessionTails.get(sessionId) === tail) this.sessionTails.delete(sessionId);
+    });
+    return result;
+  }
+
+  private turnKey(sessionId: string, turnId: string): string {
+    return `${sessionId} ${turnId}`;
+  }
+}
+
+function deduplicate(values: readonly string[]): string[] {
+  return [...new Set(values)];
+}

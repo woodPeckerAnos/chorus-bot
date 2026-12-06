@@ -91,24 +91,24 @@ export interface WorkerStepUpdate {
 }
 
 export interface ToolJsonSchema {
-  name: string;
-  description: string;
-  inputSchema: Readonly<Record<string, unknown>>;
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
 }
 
-/** 不同 transport 的共同执行边界。 */
+/** MCP 与本地工具共用的执行边界；完整 spec 仅供 Tier 2 慢核与 WorkerPool 使用。 */
 export interface CapabilityExecutor {
   listToolSchemas(
-    spec: TransportConfig,
+    spec: CapabilityManifestItem,
     signal?: AbortSignal,
   ): Promise<readonly ToolJsonSchema[]>;
   execute(input: {
-    actionId: string;
-    spec: TransportConfig;
-    toolName: string;
-    args: Readonly<Record<string, unknown>>;
-    signal: AbortSignal;
-    onStepClue?: (update: WorkerStepUpdate) => void | Promise<void>;
+    readonly actionId: string;
+    readonly spec: CapabilityManifestItem;
+    readonly toolName: string;
+    readonly args: Readonly<Record<string, unknown>>;
+    readonly signal: AbortSignal;
+    readonly onStepClue?: (update: WorkerStepUpdate) => Promise<void>;
   }): Promise<WorkerStepUpdate>;
 }
 

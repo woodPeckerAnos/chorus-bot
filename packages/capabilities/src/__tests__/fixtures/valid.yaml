@@ -1,0 +1,35 @@
+capabilities:
+  - capId: weather
+    domain: environment
+    summaryForRouter: Read verified weather
+    latencyTier: FAST
+    defaultPosture: DIRECT
+    transport:
+      type: local_ts
+      handlerKey: weather-handler
+      allowedTools: [forecast]
+    executionPolicy:
+      timeoutMs: 1000
+      maxRetries: 1
+    projectionRule:
+      targetSlot: verified_facts
+      passthroughFields: [location.name]
+  - capId: research
+    domain: knowledge
+    summaryForRouter: Research a topic
+    latencyTier: LONG
+    defaultPosture: HOLD
+    holdFallbackMs: 2500
+    transport:
+      type: mcp_sse
+      endpoint: https://example.test/sse
+      allowedTools: [search]
+    executionPolicy:
+      timeoutMs: 5000
+      cancellable: true
+      maxRetries: 0
+      stepCheckpoint: true
+    projectionRule:
+      targetSlot: pending_sparks
+      maxSummaryTokens: 80
+      storeArtifact: true

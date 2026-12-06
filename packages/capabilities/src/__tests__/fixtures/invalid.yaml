@@ -1,0 +1,14 @@
+capabilities:
+  - capId: broken
+    domain: testing
+    summaryForRouter: Invalid timeout
+    latencyTier: FAST
+    defaultPosture: DIRECT
+    transport:
+      type: local_ts
+      handlerKey: broken-handler
+      allowedTools: [echo]
+    executionPolicy:
+      timeoutMs: -1
+    projectionRule:
+      targetSlot: verified_facts

@@ -139,7 +139,10 @@ function postureInstruction(stance: StanceFrame): string {
     case "PREEMPT":
       return "当前是 PREEMPT：只响应最新高优先级上下文，旧回答中尚未说出的内容全部作废；先给最重要的新信息，表达简洁，不提及内部抢占机制。";
     case "DIRECT":
-      return "当前是 DIRECT：直接、完整地回答最新输入，不描述内部 posture、worker、Spark 或版本号。";
+      return [
+        "当前是 DIRECT：直接、完整地回答最新输入，不描述内部 posture、worker、Spark 或版本号。",
+        "若 pendingSparks 中有 OPPORTUNISTIC 项，可在不打断主线的前提下自然顺嘴带出 summary 中的已确认进展；不要朗读 sparkId/capId，不要把它改成未来承诺。",
+      ].join("\n");
   }
 }
 

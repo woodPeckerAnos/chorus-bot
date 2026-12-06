@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+import { createHarness, decision, waitUntil } from "./helpers/harness.js";
+
+describe("PREEMPT 抢占取消", () => {
+  it("立即 abort 旧 Worker，并静默丢弃同一动作的迟到 DONE", async () => {
+    const harness = await createHarness({
+      workerDelayMs: 4000,
+      decisions: [
+        decision("BRIDGE", {
+          actionsToSpawn: [{ actionId: "stale-search", capId: "quick_search", intent: "旧价格查询" }],
+        }),
+        decision("PREEMPT"),
+      ],
+      talkerReplies: [
+        async function* (request) {
+          yield "旧回答已经说出一部分。";
+          // 保持 utterance 活跃，覆盖 abort→截断对账→重入 kernel 的完整竞态。
+          await new Promise<void>((resolve) => {
+            if (request.signal.aborted) resolve();
+            else request.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        },
+      ],
+    });
+    try {
+      await harness.kernel.handleUserInput({
+        sessionId: "preempt-session",
+        turnId: "preempt-turn-1",
+        userText: "帮我查旧价格。",
+        modality: "text",
+      });
+      await waitUntil(() => harness.executor.lastSignalFor("stale-search") !== undefined);
+      const workerSignal = harness.executor.lastSignalFor("stale-search");
+      expect(workerSignal?.aborted).toBe(false);
+
+      // handleUserInput 只有在取消、状态刷新与新姿态启动全部协调完成后才返回；
+      // 若 SpeechGate 等待对账重入同一内核锁，这里会在测试超时处直接暴露死锁。
+      const stance = await harness.kernel.handleUserInput({
+        sessionId: "preempt-session",
+        turnId: "preempt-turn-2",
+        userText: "别查了，换个话题。",
+        modality: "text",
+      });
+      expect(stance.posture).toBe("PREEMPT");
+      expect(workerSignal?.aborted).toBe(true);
+      expect(harness.executor.hasObservedAbort("stale-search")).toBe(true);
+      expect(harness.workers.isCancelled("stale-search")).toBe(true);
+
+      const before = await harness.mindStates.get("preempt-session");
+      const late = await harness.kernel.handleWorkerUpdate("preempt-session", {
+        actionId: "stale-search",
+        capId: "quick_search",
+        status: "DONE",
+        summary: "旧任务迟到结果，绝不允许污染新对话。",
+        rawPayload: { price: "999" },
+      });
+      expect(late).toBeNull();
+      const after = await harness.mindStates.get("preempt-session");
+      expect(after.verifiedFacts).toEqual(before.verifiedFacts);
+      expect(after.passthroughSlots).toEqual(before.passthroughSlots);
+      expect(after.pendingSparks).toEqual(before.pendingSparks);
+      expect(after.verifiedFacts).not.toContain("旧任务迟到结果，绝不允许污染新对话。");
+
+      const events = await harness.eventLog.replay("preempt-session");
+      expect(events.some((event) => event.type === "WORKER_UPDATE" && event.summary.includes("迟到结果"))).toBe(false);
+      expect(harness.errors).toEqual([]);
+    } finally {
+      await harness.dispose();
+    }
+  });
+});

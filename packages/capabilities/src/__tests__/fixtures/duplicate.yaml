@@ -1,0 +1,27 @@
+capabilities:
+  - capId: weather
+    domain: duplicate
+    summaryForRouter: Duplicate capability
+    latencyTier: FAST
+    defaultPosture: DIRECT
+    transport:
+      type: local_ts
+      handlerKey: duplicate-handler
+      allowedTools: [forecast]
+    executionPolicy:
+      timeoutMs: 1000
+    projectionRule:
+      targetSlot: verified_facts
+  - capId: weather
+    domain: duplicate
+    summaryForRouter: Same id again
+    latencyTier: FAST
+    defaultPosture: DIRECT
+    transport:
+      type: local_ts
+      handlerKey: duplicate-handler
+      allowedTools: [forecast]
+    executionPolicy:
+      timeoutMs: 1000
+    projectionRule:
+      targetSlot: verified_facts

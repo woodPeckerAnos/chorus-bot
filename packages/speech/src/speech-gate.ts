@@ -272,11 +272,16 @@ export class DefaultSpeechGate implements SpeechGate {
         userText: input.userText,
         // 创作成品在“下一轮直接回答”里顺嘴带出。只有 DIRECT 消费
         // OPPORTUNISTIC；BRIDGE 暖场可能并未提到成品，不能提前从内核清除。
-        consumedSparkIds: input.stance.posture === "DIRECT"
-          ? input.mindState.pendingSparks
-            .filter((spark) => spark.urgency === "OPPORTUNISTIC" && !session.consumedSparkIds.has(spark.sparkId))
-            .map((spark) => spark.sparkId)
-          : [],
+        consumedSparkIds:
+          input.stance.posture === "DIRECT"
+            ? input.mindState.pendingSparks
+                .filter(
+                  (spark) =>
+                    spark.urgency === "OPPORTUNISTIC" &&
+                    !session.consumedSparkIds.has(spark.sparkId),
+                )
+                .map((spark) => spark.sparkId)
+            : [],
         abortReason:
           input.stance.posture === "PREEMPT"
             ? "PREEMPT"
@@ -295,6 +300,29 @@ export class DefaultSpeechGate implements SpeechGate {
         input.triggerReason === "WORKER_DONE" &&
         hasNewVerifiedInformation(previousMindState, input.mindState);
 
+      const interruptSpark = this.selectSpark(
+        session,
+        input.mindState,
+        "INTERRUPT",
+      );
+      if (
+        interruptSpark !== undefined &&
+        (input.triggerReason === "SPARK_ADDED" ||
+          input.triggerReason === "PROACTIVE" ||
+          input.triggerReason === "WORKER_DONE")
+      ) {
+        // 自定义 projector 可能在 DONE 才产出高优告警。INTERRUPT 的优先级
+        // 高于 HOLD 的普通完成释放：取消 timer/旧流，立即按最新状态播报。
+        this.clearPendingHold(session);
+        await this.startSparkResponse(
+          session,
+          input.mindState,
+          interruptSpark,
+          "INTERRUPT_SPARK",
+        );
+        return;
+      }
+
       const pendingHold = session.pendingHold;
       if (input.triggerReason === "WORKER_DONE" && pendingHold !== undefined) {
         // HOLD 到期前的完成事件是唯一出口：清 timer 后强制 DIRECT，并把
@@ -310,27 +338,6 @@ export class DefaultSpeechGate implements SpeechGate {
             abortReason: "WORKER_DONE_VERSION_FENCE",
           });
         }
-        return;
-      }
-
-      const interruptSpark = this.selectSpark(
-        session,
-        input.mindState,
-        "INTERRUPT",
-      );
-      if (
-        interruptSpark !== undefined &&
-        (input.triggerReason === "SPARK_ADDED" ||
-          input.triggerReason === "PROACTIVE" ||
-          input.triggerReason === "WORKER_DONE")
-      ) {
-        this.clearPendingHold(session);
-        await this.startSparkResponse(
-          session,
-          input.mindState,
-          interruptSpark,
-          "INTERRUPT_SPARK",
-        );
         return;
       }
 

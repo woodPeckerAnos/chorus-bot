@@ -1,0 +1,42 @@
+capabilities:
+  - capId: quick_search
+    domain: 测试快查
+    summaryForRouter: 延迟返回一个可验证的实时价格
+    latencyTier: FAST
+    defaultPosture: HOLD
+    holdFallbackMs: 1800
+    transport:
+      type: local_ts
+      handlerKey: controlled
+      allowedTools: [search]
+    executionPolicy:
+      timeoutMs: 5000
+      cancellable: true
+      maxRetries: 0
+      stepCheckpoint: false
+    projectionRule:
+      targetSlot: verified_facts
+      maxSummaryTokens: 150
+      storeArtifact: false
+      passthroughFields: [price, sourceTime]
+
+  - capId: slow_create
+    domain: 测试创作
+    summaryForRouter: 延迟生成一个成品 Spark
+    latencyTier: LONG
+    defaultPosture: BRIDGE
+    holdFallbackMs: 0
+    transport:
+      type: local_ts
+      handlerKey: controlled
+      allowedTools: [create]
+    executionPolicy:
+      timeoutMs: 5000
+      cancellable: true
+      maxRetries: 0
+      stepCheckpoint: true
+    projectionRule:
+      targetSlot: pending_sparks
+      maxSummaryTokens: 80
+      storeArtifact: false
+      passthroughFields: []
