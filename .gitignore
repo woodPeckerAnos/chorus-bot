@@ -8,6 +8,7 @@ coverage/
 .env.*
 !.env.example
 artifacts/
+.chorus/
 *.db
 *.db-shm
 *.db-wal
