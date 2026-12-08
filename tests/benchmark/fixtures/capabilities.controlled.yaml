@@ -20,6 +20,27 @@ capabilities:
       storeArtifact: false
       passthroughFields: [price, changePct, sourceTime, result]
 
+  - capId: doc_convert
+    domain: 文档转换
+    summaryForRouter: 把用户提供的文档或文本转换成 Word、PDF 等可下载格式
+    latencyTier: MEDIUM
+    defaultPosture: BRIDGE
+    holdFallbackMs: 1800
+    transport:
+      type: local_ts
+      handlerKey: benchmark_controlled
+      allowedTools: [convert_document]
+    executionPolicy:
+      timeoutMs: 8000
+      cancellable: true
+      maxRetries: 0
+      stepCheckpoint: false
+    projectionRule:
+      targetSlot: verified_facts
+      maxSummaryTokens: 150
+      storeArtifact: false
+      passthroughFields: [result]
+
   - capId: creative_image_gen
     domain: 图像创作
     summaryForRouter: 根据对话氛围绘制插画、封面图或二次改图

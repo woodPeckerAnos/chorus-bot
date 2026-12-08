@@ -28,7 +28,7 @@ export interface ReviewApplication {
   readonly staleCount: number;
 }
 
-export const ALLOWED_REVIEW_CAPABILITIES = ["realtime_search", "creative_image_gen"] as const;
+export const ALLOWED_REVIEW_CAPABILITIES = ["realtime_search", "creative_image_gen", "doc_convert"] as const;
 const POSTURES: readonly Posture[] = ["DIRECT", "HOLD", "BRIDGE", "PREEMPT"];
 const TOOLS: readonly ToolExpectation[] = ["REQUIRED", "FORBIDDEN", "OPTIONAL"];
 const PROFILES: readonly WorkerProfile[] = ["FAST", "MEDIUM", "LONG", "TIMEOUT"];

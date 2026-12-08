@@ -83,6 +83,7 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
         tool("get_market_quote"),
         tool("generate_image"),
         tool("inpaint_image"),
+        tool("convert_document"),
       ],
       receipt: ({ spec, actionId, args }) => {
         const profile = args["benchmarkProfile"];
@@ -101,8 +102,8 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
         return {
           summary: "已确认：{{slot_result}}。",
           rawPayload: {
-            // 每次检索必须可区分：完全相同的结果会被 SpeechGate 判为“没有新增信息”而静默。
-            result: `受控检索结果 #${receiptSequence}（非真实外部事实）`,
+            // 每次结果必须可区分：完全相同的结果会被 SpeechGate 判为“没有新增信息”而静默。
+            result: `受控${spec.capId === "doc_convert" ? "转换" : "检索"}结果 #${receiptSequence}（非真实外部事实）`,
             price: "584.20 CNY",
             changePct: "+0.00%",
             sourceTime: "2026-01-01T00:00:00+08:00",
@@ -119,6 +120,11 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
     registry.registerExecutor("mcp_streamable_http", mcp);
     registry.registerExecutor("mcp_sse", mcp);
   }
+
+  // 记录本次运行实际登记的能力：live 评分时，要求未登记能力的标签行会被跳过而不是算成模型错误。
+  recorder.record("CAPABILITIES", {
+    payload: { capIds: registry.listRouterCards().map((card) => card.capId) },
+  });
 
   const memory = new MemorySidecar({
     databasePath: ":memory:",

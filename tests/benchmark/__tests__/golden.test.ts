@@ -35,7 +35,7 @@ describe("QQ 黄金集完整性", () => {
       }
       for (const expectation of scenario.expectations) {
         if (expectation.tool === "REQUIRED") {
-          expect(expectation.capabilityIds?.[0], expectation.messageId).toMatch(/^(realtime_search|creative_image_gen)$/u);
+          expect(expectation.capabilityIds?.[0], expectation.messageId).toMatch(/^(realtime_search|creative_image_gen|doc_convert)$/u);
           expect(expectation.workerProfile, expectation.messageId).toBeDefined();
           profiles.add(expectation.workerProfile ?? "");
         }

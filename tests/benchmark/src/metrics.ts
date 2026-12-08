@@ -41,6 +41,8 @@ export interface ScenarioMetrics {
   readonly coalesceWaitSamplesMs: readonly number[];
   readonly postureAccuracy: RatioMetric;
   readonly forbiddenToolTriggerRate: RatioMetric;
+  /** 要求本次运行未登记能力的 live 标签行数；这些行不计入姿态准确率。 */
+  readonly unsatisfiableLabelCount: number;
   readonly unexpectedDispatchCount: number;
   readonly missedDispatchCount: number;
   readonly entryRouteDecisionCount: number;
@@ -144,6 +146,8 @@ export interface AggregateMetrics {
   readonly burstDelta: BurstDeltaMetric;
   readonly postureAccuracy: RatioMetric;
   readonly forbiddenToolTriggerRate: RatioMetric;
+  /** 要求本次运行未登记能力的 live 标签行数；这些行不计入姿态准确率。 */
+  readonly unsatisfiableLabelCount: number;
   readonly unexpectedDispatchCount: number;
   readonly missedDispatchCount: number;
   readonly entryRouteDecisionCount: number;
@@ -206,9 +210,11 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
   }
 
   const labeledTurns = observedLabeledTurns(run.timeline, expectations);
-  const postureAccuracy = run.configuration.llmMode === "annotated"
-    ? notEvaluatedRatio(ANNOTATED_REASON)
-    : evaluatePostureAccuracy(labeledTurns, stances);
+  const registered = registeredCapabilities(run);
+  const posture = run.configuration.llmMode === "annotated"
+    ? { ratio: notEvaluatedRatio(ANNOTATED_REASON), skipped: 0 }
+    : evaluatePostureAccuracy(labeledTurns, stances, registered);
+  const postureAccuracy = posture.ratio;
   const forbiddenToolTriggerRate = run.configuration.llmMode === "annotated"
     ? notEvaluatedRatio(ANNOTATED_REASON)
     : evaluateForbiddenTools(run, labeledTurns);
@@ -226,6 +232,7 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
     coalesceWaitSamplesMs,
     postureAccuracy,
     forbiddenToolTriggerRate,
+    unsatisfiableLabelCount: posture.skipped,
     unexpectedDispatchCount: redlines.unexpectedDispatchCount,
     missedDispatchCount: redlines.missedDispatchCount,
     entryRouteDecisionCount: redlines.entryRouteDecisionCount,
@@ -287,6 +294,7 @@ export function aggregateMetrics(
     burstDelta: burstMetric(burstSamples),
     postureAccuracy: combineRatios(evaluations.map((item) => item.metrics.postureAccuracy), annotatedReason),
     forbiddenToolTriggerRate: combineRatios(evaluations.map((item) => item.metrics.forbiddenToolTriggerRate), annotatedReason),
+    unsatisfiableLabelCount: sum(evaluations, (item) => item.metrics.unsatisfiableLabelCount),
     unexpectedDispatchCount: sum(evaluations, (item) => item.metrics.unexpectedDispatchCount),
     missedDispatchCount: sum(evaluations, (item) => item.metrics.missedDispatchCount),
     entryRouteDecisionCount: sum(evaluations, (item) => item.metrics.entryRouteDecisionCount),
@@ -345,6 +353,7 @@ export function aggregateMetrics(
     name: "控制面精度",
     checks: [
       ratioCheck("posture_accuracy", "姿态准确率", aggregate.postureAccuracy, `> ${percent(thresholds.postureAccuracyMin)}`, "gt", thresholds.postureAccuracyMin),
+      observationCheck("unsatisfiable_labels", "因能力未登记而跳过的 live 标签行", aggregate.unsatisfiableLabelCount, aggregate.runCount, "count", "仅观测，不设通过阈值", "这些行要求本次运行没有登记的能力（例如全真模式下没有 doc_convert），不计入姿态准确率"),
       ratioCheck("forbidden_tool", "FORBIDDEN 吐槽误触发率", aggregate.forbiddenToolTriggerRate, `< ${percent(thresholds.forbiddenToolTriggerRateMax)}`, "lt", thresholds.forbiddenToolTriggerRateMax),
       countCheck("unexpected_dispatch", "入口意外派发数（IGNORE→STARTED）", aggregate.unexpectedDispatchCount, aggregate.entryRouteDecisionCount, 0, "没有入口路由决策样本"),
       countCheck("missed_dispatch", "入口漏派发数（HANDLE→IGNORED）", aggregate.missedDispatchCount, aggregate.entryRouteDecisionCount, 0, "没有入口路由决策样本"),
@@ -381,15 +390,30 @@ export function aggregateMetrics(
 function evaluatePostureAccuracy(
   labeledTurns: ReadonlyMap<string, TurnExpectation>,
   stances: ReadonlyMap<string, { readonly stance: StanceFrame }>,
-): RatioMetric {
+  registered: ReadonlySet<string> | undefined,
+): { readonly ratio: RatioMetric; readonly skipped: number } {
   let numerator = 0;
   let denominator = 0;
+  let skipped = 0;
   for (const [turnId, expectation] of labeledTurns) {
     if (expectation.handling !== "HANDLE" || expectation.posture === undefined) continue;
+    // 标签要求的能力本次没有登记时，模型无从满足；算成错误会不公平，跳过并单独计数。
+    if (registered !== undefined && (expectation.capabilityIds ?? []).some((capId) => !registered.has(capId))) {
+      skipped += 1;
+      continue;
+    }
     denominator += 1;
     if (stances.get(turnId)?.stance.posture === expectation.posture) numerator += 1;
   }
-  return ratioMetric(numerator, denominator, "没有带 HANDLE/posture 标签的 live 输入样本");
+  return { ratio: ratioMetric(numerator, denominator, "没有带 HANDLE/posture 标签的 live 输入样本"), skipped };
+}
+
+/** 本次运行登记的能力；轨迹里没有记录时返回 undefined（不做跳过）。 */
+function registeredCapabilities(run: ScenarioRun): ReadonlySet<string> | undefined {
+  const event = run.timeline.find((item) => item.type === "CAPABILITIES");
+  const capIds = event?.payload?.["capIds"];
+  if (!Array.isArray(capIds)) return undefined;
+  return new Set(capIds.filter((capId): capId is string => typeof capId === "string"));
 }
 
 function evaluateForbiddenTools(

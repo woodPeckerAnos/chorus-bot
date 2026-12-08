@@ -30,7 +30,7 @@ export const DEFAULT_CATEGORY_QUOTAS: Readonly<Record<BenchmarkCategory, number>
   noise: 8,
 };
 
-export const ALLOWED_REQUIRED_CAPABILITIES = new Set(["realtime_search", "creative_image_gen"]);
+export const ALLOWED_REQUIRED_CAPABILITIES = new Set(["realtime_search", "creative_image_gen", "doc_convert"]);
 const MIN_TARGET_MESSAGES = 5;
 const MAX_TARGET_MESSAGES = 15;
 const MAX_MESSAGES = 30;

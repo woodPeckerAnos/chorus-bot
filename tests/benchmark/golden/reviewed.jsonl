@@ -64,6 +64,7 @@
 {"scenarioId":"qq-memory-01","messageId":"m_cb818c3dccdcaafb10e8","verdict":"changed","remember":false,"textSha256":"eb45ec2892c75e1f"}
 {"scenarioId":"qq-memory-01","messageId":"m_e3b4f44bad726165fd8b","verdict":"changed","remember":false,"textSha256":"dc9348adc7c677ab"}
 {"scenarioId":"qq-noise-01","messageId":"m_177cd48ff546778eb227","verdict":"confirmed","textSha256":"62dd2095b61f479c"}
+{"scenarioId":"qq-noise-01","messageId":"m_1e30f67db46bd39b995e","verdict":"confirmed","textSha256":"a71f445d35779ede"}
 {"scenarioId":"qq-noise-01","messageId":"m_b89278f0fadcb6778c70","verdict":"confirmed","textSha256":"685db88e869d8020"}
 {"scenarioId":"qq-noise-01","messageId":"m_d3fde09cb662d78c21a5","verdict":"confirmed","textSha256":"3dd17bfe469b7277"}
 {"scenarioId":"qq-noise-01","messageId":"m_f3da9fec5e1b38be2b52","verdict":"changed","posture":"BRIDGE","tool":"REQUIRED","capabilityIds":["realtime_search"],"workerProfile":"MEDIUM","remember":true,"textSha256":"7c05daf841e9effa"}
@@ -102,4 +103,8 @@
 {"scenarioId":"qq-preempt-01","messageId":"m_89071b7ae7a9a0e8a4dd","verdict":"changed","remember":false,"textSha256":"6034963cdbad9c43"}
 {"scenarioId":"qq-preempt-01","messageId":"m_8f6d55cded8d6cd31534","verdict":"changed","remember":false,"textSha256":"03f40a01a931baf8"}
 {"scenarioId":"qq-preempt-01","messageId":"m_fbedd2cec9e48302cb9a","verdict":"changed","posture":"BRIDGE","tool":"REQUIRED","capabilityIds":["realtime_search"],"workerProfile":"MEDIUM","remember":true,"textSha256":"ec60f0d0948259cb"}
+{"scenarioId":"qq-preempt-02","messageId":"m_317d93899e2549499672","verdict":"changed","posture":"BRIDGE","tool":"REQUIRED","workerProfile":"MEDIUM","expectMemory":true,"remember":false,"capabilityIds":["doc_convert"],"textSha256":"09a933a344c06d06"}
 {"scenarioId":"qq-preempt-02","messageId":"m_490d0e136cb38417f37b","verdict":"confirmed","textSha256":"d7f27dbf51645b65"}
+{"scenarioId":"qq-preempt-02","messageId":"m_58632a500764bd5511b2","verdict":"changed","posture":"BRIDGE","tool":"REQUIRED","workerProfile":"MEDIUM","remember":false,"capabilityIds":["doc_convert"],"textSha256":"975b95f508b1865f"}
+{"scenarioId":"qq-preempt-02","messageId":"m_798cf9c81e5cb87ea08d","verdict":"changed","posture":"BRIDGE","tool":"REQUIRED","workerProfile":"MEDIUM","remember":false,"capabilityIds":["doc_convert"],"textSha256":"d38cd97073bf1963"}
+{"scenarioId":"qq-preempt-02","messageId":"m_a6234bc5362fd9d57238","verdict":"changed","posture":"BRIDGE","tool":"REQUIRED","workerProfile":"MEDIUM","remember":false,"capabilityIds":["doc_convert"],"textSha256":"fd316f0c16dd8ba2"}

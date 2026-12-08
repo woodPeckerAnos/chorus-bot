@@ -170,10 +170,10 @@ qq-preempt-01,preempt,m_89071b7ae7a9a0e8a4dd,4,低,普通对话：确认不需�
 qq-preempt-01,preempt,m_fbedd2cec9e48302cb9a,5,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,false,是,change,姿态=BRIDGE；工具=REQUIRED；能力=realtime_search；延迟档=MEDIUM；写入记忆=true,,,,,,,,,,[图片] [图片],如何评价,"行，等你回退。
 
 回退完如果要我核对什么（比如规则参数、介入开关、附件下载那层是否变了），说一声。提醒一句：回退重启不影响工作区文件——`AGENTS.md`（长度纪律）、`rules-audit.md` 和那几个探针脚本都还在。当前 bot 版本是 `qqbot-dsh 0.1.0`。"
-qq-preempt-02,preempt,m_317d93899e2549499672,1,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,true,,,,,,,,,,,,,,昨天那两分文档，帮我转成wrod,（无）
-qq-preempt-02,preempt,m_a6234bc5362fd9d57238,2,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,true,,,,,,,,,,,,,这项任务还在执行，完成后会把结果发到这里。,把带广西的这两份转成word,这项任务还在执行，完成后会把结果发到这里。
-qq-preempt-02,preempt,m_798cf9c81e5cb87ea08d,3,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,true,,,,,,,,,,,,,[文件],转成word,[附件：交付附件.zip]
-qq-preempt-02,preempt,m_58632a500764bd5511b2,4,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,true,,,,,,,,,,,,,[文件],也转成word,"两份广西文档没能转成Word，如实说明一下情况：
+qq-preempt-02,preempt,m_317d93899e2549499672,1,高,工具触发：确认确实需要外部能力,BRIDGE,REQUIRED,doc_convert,MEDIUM,true,false,,,,change,BRIDGE,REQUIRED,doc_convert,MEDIUM,true,false,,,,昨天那两分文档，帮我转成wrod,（无）
+qq-preempt-02,preempt,m_a6234bc5362fd9d57238,2,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,true,是,change,姿态=BRIDGE；工具=REQUIRED；能力=doc_convert；延迟档=MEDIUM；写入记忆=false,,,,,,,,,,这项任务还在执行，完成后会把结果发到这里。,把带广西的这两份转成word,这项任务还在执行，完成后会把结果发到这里。
+qq-preempt-02,preempt,m_798cf9c81e5cb87ea08d,3,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,true,是,change,姿态=BRIDGE；工具=REQUIRED；能力=doc_convert；延迟档=MEDIUM；写入记忆=false,,,,,,,,,,[文件],转成word,[附件：交付附件.zip]
+qq-preempt-02,preempt,m_58632a500764bd5511b2,4,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,true,是,change,姿态=BRIDGE；工具=REQUIRED；能力=doc_convert；延迟档=MEDIUM；写入记忆=false,,,,,,,,,,[文件],也转成word,"两份广西文档没能转成Word，如实说明一下情况：
 
 广西宽带资费店铺统计_重发.md 和 广西宽带资费优劣对比结论.md 这两份文件，在本机所有可能的位置都没有找到实际内容。具体原因是：优劣对比结论那份文件在消息接收时读取失败，店铺统计那份连同群聊上下文里的其他文件因为超出单次处理上限被跳过了，所以两份文件的正文都没有真正落到本地，无法进行转换。
 
@@ -260,7 +260,7 @@ qq-idle-04,idle,m_6da9c6fb6c6265bc6143,5,低,普通对话：确认不需要工�
 - 门槛是可以关上的边界：两人每次跨进那间房，社会身份就脱落一层；门关上的时候，时间也一起被关在里面，长镜头才能成立。
 - 纸门透光时，人变成剪影，被压成形状而不是脸，这跟长镜头不审判的态度是一致的：身体被当作陈列物，而…"
 qq-noise-01,noise,m_f3da9fec5e1b38be2b52,1,高,工具触发：确认确实需要外部能力,BRIDGE,REQUIRED,realtime_search,MEDIUM,,true,,,,change,BRIDGE,REQUIRED,realtime_search,MEDIUM,,true,,,,帮我找一份诺唯赞公司2x rapid taq master mix的使用说明书,（无）
-qq-noise-01,noise,m_1e30f67db46bd39b995e,2,高,入口忽略：确认该消息确实不该进 kernel,,FORBIDDEN,,,,false,,,,,,,,,,,,,,[图片],（无）
+qq-noise-01,noise,m_1e30f67db46bd39b995e,2,高,入口忽略：确认该消息确实不该进 kernel,,FORBIDDEN,,,,false,,,,confirm,,,,,,,,,,[图片],（无）
 qq-noise-01,noise,m_177cd48ff546778eb227,3,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,false,,,,confirm,,,,,,,,,,嚯,"这张图我**又没收到**——不是猜错，是字节真的没到我这里。
 
 核对结果：附件库里最近的文件是 `13:12:08`（那是我上次读错图时自己生成的缩略图副本），再往前是 `12:38` 另一个群的产物；当前这条消息时间 13:27，**13:27 前后没有任何新文件落库**。也就是说图片下载/内联这一步失败了，我拿到的只有文件名 `47E2A710EE1C1036F1B[QQ]DB[QQ].jpg…"

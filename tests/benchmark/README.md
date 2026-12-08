@@ -9,7 +9,7 @@ V0 基线（annotated）已跑通：50 段、0 错误、0 红线违规；关键�
 - 50 段黄金切片，每段 5–15 个目标用户回合（总消息数上限 30），覆盖 `burst / intent / preempt / memory / idle / noise`。
 - 保留原始时间戳和 `deltaMs`；超过 30,000ms 的间隔压缩到 20,000ms，其余不缩放。
 - 默认执行真实 `DefaultSilentKernel`、`DefaultStep0Router`、`LlmTalker`、`MemorySidecar` 和 `DefaultSpeechGate`。
-- Mode A 使用 900ms / 3.5s / 10s / 6s 故障的确定性 Worker；Mode B 显式启用真实模型与生产 MCP。
+- Mode A 使用 900ms / 3.5s / 10s / 6s 故障的确定性 Worker，受控清单包含 `realtime_search`、`creative_image_gen`、`doc_convert`；Mode B 显式启用真实模型与生产 MCP。
 - 第一层确定性红线、速度/控制/记忆/Spark 指标与 Markdown/JSON 报告。
 - 第二层 Judge 规约见 [judge-rubric.md](judge-rubric.md)；V0 不自动调用 Judge。
 
@@ -122,7 +122,8 @@ pnpm benchmark:review -- --apply     # 校验后写入 tests/benchmark/golden/re
 - 复核表会记录每条结论对应的正文指纹。清洗规则修正或重新抽样导致正文变化时，该行标成“需重新确认=是”，旧结论只显示在“上次结论/上次新值”列里，不会预填进“复核结论”，也不会被应用。
 - 表格软件写出的 `TRUE/FALSE` 可以直接识别；`confirm` 行里填了与当前标签不同的新值时按 `change` 处理并给出告警。
 - 回写后，回放与黄金集测试自动使用 `reviewed.jsonl`，报告头部显示复核进度。
-- 一致性校验：HOLD 必须搭配 REQUIRED（否则内核会确定性降级为 DIRECT）；REQUIRED 必须给能力和受控延迟档；能力只能是 `realtime_search` / `creative_image_gen`。校验失败不会写文件。
+- 一致性校验：HOLD 必须搭配 REQUIRED（否则内核会确定性降级为 DIRECT）；REQUIRED 必须给能力和受控延迟档；能力只能是 `realtime_search` / `creative_image_gen` / `doc_convert`。校验失败不会写文件。
+- `doc_convert` 只存在于受控清单（`fixtures/capabilities.controlled.yaml`），没有真实实现。全真模式（`--mode e2e`）用的是生产清单，不登记该能力；live 评分时要求它的标签行会被跳过并单独计数，不会算成模型错误。
 - `golden.jsonl` 仍可由 `benchmark:prepare` 确定性重建；重新抽样后失效的复核记录会告警而不是静默丢失。
 
 ## 时间轴与落盘

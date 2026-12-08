@@ -14,6 +14,8 @@ export type TraceEventType =
   | "CONTEXT_INJECTED"
   /** 历史切片中未 @ Bot 的群聊旁听消息；入口不送入 kernel，仅保留轨迹。 */
   | "CONTEXT_OBSERVED"
+  /** 本次运行登记的能力列表；受控与全真清单不同，live 评分据此跳过无法满足的标签行。 */
+  | "CAPABILITIES"
   | "STEP0_STARTED"
   | "STEP0_FINISHED"
   | "STANCE_READY"
