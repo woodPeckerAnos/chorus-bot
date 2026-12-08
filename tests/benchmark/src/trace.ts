@@ -56,6 +56,9 @@ export interface RunConfiguration {
   readonly idlePushThresholdMs: number;
   /** 周期 idle ticker 间隔；生产 bot-cli 为 1000ms。 */
   readonly idleTickIntervalMs: number;
+  /** live 模型的非敏感配置，用于报告可复现性；绝不包含 API key。 */
+  readonly llmModel?: string;
+  readonly llmBaseUrl?: string;
 }
 
 export interface ScenarioRun {

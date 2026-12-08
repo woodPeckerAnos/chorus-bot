@@ -42,9 +42,10 @@ pnpm benchmark:replay -- --scenario synthetic-burst-01
 pnpm benchmark:replay -- --coalesce-ms 800 --report-dir tests/benchmark/reports/v0-coalesce-800
 
 # 真实 Step 0 + Talker，慢工具规划与 Worker 仍受控（会消耗 API）
-export CHORUS_LLM_API_KEY=...
-export CHORUS_LLM_BASE_URL=...
-pnpm benchmark:replay -- --llm live --report-dir tests/benchmark/reports/live-v0
+# 密钥写入已被 Git 忽略的 .chorus/benchmark/live.env（权限 0600），不要提交：
+# CHORUS_LLM_API_KEY=...
+# CHORUS_LLM_BASE_URL=https://api.deepseek.com/v1
+pnpm benchmark:replay -- --llm live --model deepseek-flash --base-url https://api.deepseek.com/v1   --report-dir tests/benchmark/reports/live-v0
 
 # 全真端到端：真实模型 + config/capabilities.yaml 中的真实 MCP
 pnpm benchmark:replay -- --llm live --mode e2e --settle-timeout-ms 60000

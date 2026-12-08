@@ -167,7 +167,7 @@ qq-preempt-01,preempt,m_366614345c0c61af12aa,3,低,普通对话：确认不需�
 
 刚才那份 P222 说明书正文要不要我整理成一个文件发你？"
 qq-preempt-01,preempt,m_89071b7ae7a9a0e8a4dd,4,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,false,,,,change,,,,,,false,,,,等下先给它版本回退了,收到，我不刷屏了。有事直说。
-qq-preempt-01,preempt,m_fbedd2cec9e48302cb9a,5,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,false,,,,,,,,,,,,,[图片] [图片],如何评价,"行，等你回退。
+qq-preempt-01,preempt,m_fbedd2cec9e48302cb9a,5,低,普通对话：确认不需要工具、姿态为 DIRECT 即可,DIRECT,FORBIDDEN,,FAST,,false,,,,confirm,,,,,,,,,[图片] [图片],如何评价,"行，等你回退。
 
 回退完如果要我核对什么（比如规则参数、介入开关、附件下载那层是否变了），说一声。提醒一句：回退重启不影响工作区文件——`AGENTS.md`（长度纪律）、`rules-audit.md` 和那几个探针脚本都还在。当前 bot 版本是 `qqbot-dsh 0.1.0`。"
 qq-preempt-02,preempt,m_317d93899e2549499672,1,高,工具触发：确认确实需要外部能力,BRIDGE,REQUIRED,doc_convert,MEDIUM,true,false,,,,change,BRIDGE,REQUIRED,doc_convert,MEDIUM,true,false,,,,昨天那两分文档，帮我转成wrod,（无）

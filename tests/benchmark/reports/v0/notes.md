@@ -3,7 +3,7 @@
 - 运行命令：`pnpm benchmark:replay -- --concurrency 8 --report-dir tests/benchmark/reports/v0`
 - 模式：**annotated**（真实内核/路由/表达/记忆/门控 + 标签驱动的 LLM 桩 + 受控 Worker），`coalesceMs=0`
 - 规模：50 段（真实 22 / 合成 28）、264 个用户回合、279 次入口决策、298 条实际送达的 Bot 消息
-- 标签：真实场景 **109/110 条已人工复核**；剩余 qq-preempt-01 #5（引用两张图片后问“如何评价”）待确认
+- 标签：本次基线运行时真实场景 **109/110 条已人工复核**；随后 qq-preempt-01 #5 已确认，当前 `reviewed.jsonl` 为 **110/110**
 - 结果：**0 运行错误、0 红线违规**；完整数据见 [report.md](report.md) / [report.json](report.json)
 
 ## 指标快照

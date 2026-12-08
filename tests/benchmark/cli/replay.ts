@@ -29,6 +29,9 @@ const options = parseArgs({
     "settle-timeout-ms": { type: "string" },
     concurrency: { type: "string" },
     reviewed: { type: "string" },
+    "env-file": { type: "string", default: ".chorus/benchmark/live.env" },
+    model: { type: "string" },
+    "base-url": { type: "string" },
     "fail-on-redline": { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },
   },
@@ -48,7 +51,12 @@ const configuration: RunConfiguration = {
   compressedGapMs: COMPRESSED_GAP_MS,
   idlePushThresholdMs: 15_000,
   idleTickIntervalMs: 1_000,
+  ...(options.model === undefined ? {} : { llmModel: options.model }),
+  ...(options["base-url"] === undefined ? {} : { llmBaseUrl: options["base-url"] }),
 };
+if (options["base-url"] !== undefined && options.model === undefined) {
+  throw new Error("--base-url 需要与 --model 一起使用，避免误把生产模型路由到不兼容服务");
+}
 // 人工复核结论（reviewed.jsonl）在加载时覆盖预标注；缺失时直接使用预标注。
 const golden = await loadGoldenSet({
   goldenPath: resolve(options.golden),
@@ -85,9 +93,28 @@ if (options["dry-run"]) {
   const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
   const outDirectory = resolve(options.out ?? `tests/benchmark/runs/${stamp}`);
   await mkdir(outDirectory, { recursive: true });
-  const liveLlm: LlmClient | undefined = llmMode === "live"
-    ? await createModelRouter(resolve(root, "config/models.yaml"))
-    : undefined;
+  let liveLlm: LlmClient | undefined;
+  if (llmMode === "live") {
+    await loadEnvironmentFile(resolve(options["env-file"] ?? ".chorus/benchmark/live.env"));
+    const apiKey = process.env["CHORUS_LLM_API_KEY"] ?? process.env["OPENAI_API_KEY"];
+    if (apiKey === undefined || apiKey.trim().length === 0) {
+      throw new Error("live 模式缺少 API key：请设置 CHORUS_LLM_API_KEY，或写入 .chorus/benchmark/live.env");
+    }
+    const router = await createModelRouter(resolve(root, "config/models.yaml"));
+    if (options.model !== undefined) {
+      const baseUrl = options["base-url"] ?? process.env["CHORUS_LLM_BASE_URL"];
+      // 只覆盖模型与端点，不改生产 models.yaml；四个 profile 都使用同一指定模型。
+      for (const profile of ["step0_fast", "slow_planner", "talker_chat", "sidecar_extract"] as const) {
+        router.registerProfile(profile, {
+          provider: "openai_compatible",
+          model: options.model,
+          apiKey,
+          ...(baseUrl === undefined ? {} : { baseUrl }),
+        });
+      }
+    }
+    liveLlm = router;
+  }
   const settleTimeoutMs = options["settle-timeout-ms"] === undefined
     ? undefined
     : positiveInteger(options["settle-timeout-ms"], "--settle-timeout-ms");
@@ -140,6 +167,29 @@ async function writeReport(directory: string, report: unknown, markdown: string)
     writeFile(resolve(directory, "report.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8"),
     writeFile(resolve(directory, "report.md"), markdown, "utf8"),
   ]);
+}
+
+/** 读取 KEY=VALUE 环境文件；不覆盖已有环境变量，也绝不把内容写进日志。 */
+async function loadEnvironmentFile(path: string): Promise<void> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  for (const [index, rawLine] of text.split(/\r?\n/u).entries()) {
+    const line = rawLine.trim();
+    if (line.length === 0 || line.startsWith("#")) continue;
+    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/u.exec(line);
+    if (match === null) throw new Error(`${path} 第 ${index + 1} 行不是 KEY=VALUE`);
+    const key = match[1] as string;
+    let value = (match[2] ?? "").trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (process.env[key] === undefined) process.env[key] = value;
+  }
 }
 
 function jsonl(values: readonly unknown[]): string {
