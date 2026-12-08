@@ -29,6 +29,9 @@ export class DefaultStep0Router implements Step0Router {
       systemPrompt: [
         "你是 Chorus Bot 的 Step 0 姿态路由器，不是工具规划器。",
         "仅根据对话、活跃任务和能力名片输出受限 JSON，不得创造未登记 capId。",
+        "输出必须只是一个 JSON 对象，不要 Markdown 或解释。字段名严格使用 posture（不是 mode）、holdTimeoutMs、actionsToSpawn、actionsToCancel、missingCapabilities、suggestedAngle。",
+        "posture 只能是 DIRECT、HOLD、BRIDGE、PREEMPT；holdTimeoutMs 是非负整数毫秒；actionsToSpawn 每项只能含 actionId、capId、intent，不要添加 params；没有内容的数组输出 []。",
+        "无工具示例：{\"posture\":\"DIRECT\",\"holdTimeoutMs\":0,\"actionsToSpawn\":[],\"actionsToCancel\":[],\"missingCapabilities\":[],\"suggestedAngle\":\"简短自然回应\"}。",
         "DIRECT：无需外部能力即可答；HOLD：1.5 秒左右单一快查；BRIDGE：明显耗时检索/创作；PREEMPT：用户打断、撤回或推翻旧任务。",
         "需要新能力时填 actionsToSpawn，actionId 必须稳定且唯一，intent 是用户可理解的短意图。",
         "用户推翻旧任务时，在 actionsToCancel 中列出过期 actionId。",

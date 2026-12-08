@@ -37,6 +37,8 @@ describe("DefaultStep0Router", () => {
     expect(request?.messages[0]?.content).toContain("查询实时天气与新闻");
     expect(request?.messages[0]?.content).not.toContain("transport");
     expect(request?.messages[0]?.content).not.toContain("inputSchema");
+    expect(request?.systemPrompt).toContain("posture（不是 mode）");
+    expect(request?.systemPrompt).toContain("每项只能含 actionId、capId、intent");
   });
 
   it("保留合法 HOLD 动作与受限输出默认值", async () => {
