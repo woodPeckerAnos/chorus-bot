@@ -1,7 +1,7 @@
 {
   "selectionVersion": 1,
   "benchmarkSchemaVersion": 1,
-  "goldenSha256": "f215ddcaddcd2f32498e8559338101cbc9c54fb810797a7c52ce440a21efb513",
+  "goldenSha256": "c4fb884357952ba249532b80f8e08a08d23039ce3731abade56688a963a4bf9a",
   "targetDistribution": {
     "burst": 10,
     "intent": 12,
@@ -167,7 +167,8 @@
     "Conversation JSONL contains bot-related turns, not complete QQ group history; the passive observation window is not persisted.",
     "Sender pseudonyms derive from conversation plus display speaker because ConversationTurn omits stable user IDs; renamed users may split identities.",
     "OneBot user timestamps have second-level source precision although stored and serialized as milliseconds; assistant delivery timestamps may have real millisecond precision.",
-    "Quotes and media are flattened; nicknames, URLs, file IDs and media filenames are removed, limiting multimodal ground truth.",
+    "Quoted bodies are kept with the author masked because the bot sees them in production; media inside quotes stays a placeholder because the export only carried file metadata.",
+    "Speaker and quoted-author nicknames are masked (emoji variants included), but other third-party names mentioned inside message bodies are not detected automatically and need a manual pass.",
     "Synthetic scenarios supplement underrepresented strata and are never counted as qqbot-dsh provenance.",
     "Category quotas are benchmark design targets, not estimates of real-world prevalence; privacy and quality filters further distort prevalence.",
     "Automatic labels, especially PREEMPT and memory recall, remain candidates and require lead/human review before semantic acceptance."

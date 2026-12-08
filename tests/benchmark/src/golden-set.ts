@@ -12,6 +12,8 @@ export interface GoldenSet {
   readonly overrides: readonly ReviewOverride[];
   /** 覆盖应用过程中的告警，例如失效的复核记录或不会生效的 HOLD 标签。 */
   readonly warnings: readonly string[];
+  /** 因正文变化而未应用的复核记录数；这些行在复核表里会被标成“需重新确认”。 */
+  readonly staleCount: number;
   readonly reviewedExists: boolean;
 }
 
@@ -32,7 +34,7 @@ export async function loadGoldenSet(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   if (reviewedText === undefined) {
-    return { scenarios, overrides: [], warnings: [], reviewedExists: false };
+    return { scenarios, overrides: [], warnings: [], staleCount: 0, reviewedExists: false };
   }
   const parsed = parseReviewedJsonl(reviewedText);
   if (parsed.problems.length > 0) {
@@ -43,6 +45,7 @@ export async function loadGoldenSet(
     scenarios: applied.scenarios,
     overrides: parsed.overrides,
     warnings: applied.warnings,
+    staleCount: applied.staleCount,
     reviewedExists: true,
   };
 }

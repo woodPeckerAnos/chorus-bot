@@ -56,6 +56,9 @@ describe("Benchmark 时间轴", () => {
     expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "mixed" })).toBe(true);
     expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "reply", text: "[引用]" })).toBe(false);
     expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "reply", text: "[引用]\n你怎么看" })).toBe(true);
+    // 只有引用、没有新文本：被引用的正文不是用户自己的话，不派发。
+    expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "reply", text: "[引用] 别人问：今天天气怎么样" })).toBe(false);
+    expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "mixed", text: "[引用] [图片]\n这张图里的字是什么" })).toBe(true);
   });
 
   it("schema 拒绝错误 delta 与缺失标签", () => {

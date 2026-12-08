@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Posture } from "@chorus-bot/contracts";
 import { validateScenario, type BenchmarkScenario, type ToolExpectation, type TurnExpectation, type WorkerProfile } from "./schema.js";
 
@@ -16,11 +17,15 @@ export interface ReviewOverride {
   readonly expectMemory?: boolean;
   readonly remember?: boolean;
   readonly note?: string;
+  /** 复核时看到的消息正文指纹；当前正文不一致时该结论作废，必须重新确认。 */
+  readonly textSha256?: string;
 }
 
 export interface ReviewApplication {
   readonly scenarios: readonly BenchmarkScenario[];
   readonly warnings: readonly string[];
+  /** 正文已变化而未应用的复核记录数。 */
+  readonly staleCount: number;
 }
 
 export const ALLOWED_REVIEW_CAPABILITIES = ["realtime_search", "creative_image_gen"] as const;
@@ -31,12 +36,15 @@ const PROFILES: readonly WorkerProfile[] = ["FAST", "MEDIUM", "LONG", "TIMEOUT"]
 export const REVIEW_HEADERS = [
   "场景ID", "类别", "消息ID", "序号", "优先级", "复核原因",
   "当前姿态", "当前工具", "当前能力", "当前延迟档", "当前记忆召回", "当前写入记忆",
+  "需重新确认", "上次结论", "上次新值",
   "复核结论", "新姿态", "新工具", "新能力", "新延迟档", "新记忆召回", "新写入记忆",
-  "复核人", "备注", "用户原文", "上一条Bot回复",
+  "复核人", "备注", "引用正文", "用户原文", "上一条Bot回复",
 ] as const;
 
-const TEXT_LIMIT = 600;
-const CONTEXT_LIMIT = 160;
+const QUOTE_LINE_LIMIT = 700;
+const TEXT_LIMIT = 700;
+const CONTEXT_LIMIT = 200;
+const NEW_VALUE_COLUMNS = ["新姿态", "新工具", "新能力", "新延迟档", "新记忆召回", "新写入记忆"] as const;
 
 export interface ReviewRow {
   readonly scenarioId: string;
@@ -46,6 +54,9 @@ export interface ReviewRow {
   readonly priority: "高" | "低";
   readonly reason: string;
   readonly current: TurnExpectation;
+  readonly stale: boolean;
+  readonly previousVerdict: string;
+  readonly previousNewValues: string;
   readonly verdict: string;
   readonly posture: string;
   readonly tool: string;
@@ -55,11 +66,20 @@ export interface ReviewRow {
   readonly remember: string;
   readonly reviewer: string;
   readonly note: string;
+  readonly quotedText: string;
   readonly userText: string;
   readonly previousBotText: string;
 }
 
-/** 生成真实场景的复核表（CSV）。当前值来自原始预标注，复核结论/新值来自已有覆盖。 */
+export function messageTextHash(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16);
+}
+
+/**
+ * 生成真实场景的复核表（CSV）。当前值来自原始预标注；复核结论/新值来自已有覆盖。
+ * 正文在复核后发生变化的行（清洗规则修正、重新抽样）会被标成“需重新确认”，
+ * 旧结论只放在“上次*”列里供参考，不会预填进“复核结论”，避免顺手确认掉。
+ */
 export function buildReviewSheet(
   scenarios: readonly BenchmarkScenario[],
   overrides: readonly ReviewOverride[] = [],
@@ -77,10 +97,13 @@ export function buildReviewSheet(
       if (message === undefined) continue;
       const { priority, reason } = reviewPriority(expectation);
       const override = overrideByKey.get(`${scenario.scenarioId}\u0000${expectation.messageId}`);
+      const stale = override?.textSha256 !== undefined && override.textSha256 !== messageTextHash(message.text);
       const previousBot = [...scenario.messages]
         .slice(0, position.get(message.id) ?? 0)
         .reverse()
         .find((candidate) => candidate.senderRole === "bot");
+      const { quoted, own } = splitQuotedText(message.text);
+      const previousNewValues = override === undefined ? "" : describeNewValues(override);
       rows.push([
         scenario.scenarioId,
         scenario.category,
@@ -94,16 +117,20 @@ export function buildReviewSheet(
         expectation.workerProfile ?? "",
         expectation.expectMemory === undefined ? "" : String(expectation.expectMemory),
         expectation.remember === undefined ? "" : String(expectation.remember),
-        override === undefined ? "" : override.verdict === "confirmed" ? "confirm" : "change",
-        override?.posture ?? "",
-        override?.tool ?? "",
-        override?.capabilityIds?.join(";") ?? "",
-        override?.workerProfile ?? "",
-        override?.expectMemory === undefined ? "" : String(override.expectMemory),
-        override?.remember === undefined ? "" : String(override.remember),
-        override?.reviewer ?? "",
-        override?.note ?? "",
-        clip(message.text, TEXT_LIMIT),
+        stale ? "是" : "",
+        stale && override !== undefined ? (override.verdict === "confirmed" ? "confirm" : "change") : "",
+        stale ? previousNewValues : "",
+        override === undefined || stale ? "" : override.verdict === "confirmed" ? "confirm" : "change",
+        stale ? "" : override?.posture ?? "",
+        stale ? "" : override?.tool ?? "",
+        stale ? "" : override?.capabilityIds?.join(";") ?? "",
+        stale ? "" : override?.workerProfile ?? "",
+        stale || override?.expectMemory === undefined ? "" : String(override.expectMemory),
+        stale || override?.remember === undefined ? "" : String(override.remember),
+        stale ? "" : override?.reviewer ?? "",
+        stale ? "" : override?.note ?? "",
+        clip(quoted, QUOTE_LINE_LIMIT),
+        clip(own, TEXT_LIMIT),
         previousBot === undefined ? "（无）" : clip(previousBot.text, CONTEXT_LIMIT),
       ]);
     }
@@ -145,6 +172,9 @@ export function parseReviewSheet(csv: string): readonly ReviewRow[] {
       priority: cell(row, "优先级") === "高" ? "高" : "低",
       reason: cell(row, "复核原因"),
       current,
+      stale: cell(row, "需重新确认") === "是",
+      previousVerdict: cell(row, "上次结论"),
+      previousNewValues: cell(row, "上次新值"),
       verdict: cell(row, "复核结论").toLowerCase(),
       posture: cell(row, "新姿态"),
       tool: cell(row, "新工具"),
@@ -154,6 +184,7 @@ export function parseReviewSheet(csv: string): readonly ReviewRow[] {
       remember: cell(row, "新写入记忆"),
       reviewer: cell(row, "复核人"),
       note: cell(row, "备注"),
+      quotedText: cell(row, "引用正文"),
       userText: cell(row, "用户原文"),
       previousBotText: cell(row, "上一条Bot回复"),
     });
@@ -164,6 +195,7 @@ export function parseReviewSheet(csv: string): readonly ReviewRow[] {
 export interface ReviewConversion {
   readonly overrides: readonly ReviewOverride[];
   readonly problems: readonly string[];
+  readonly warnings: readonly string[];
   readonly unreviewedCount: number;
 }
 
@@ -171,6 +203,7 @@ export interface ReviewConversion {
 export function reviewRowsToOverrides(rows: readonly ReviewRow[]): ReviewConversion {
   const overrides: ReviewOverride[] = [];
   const problems: string[] = [];
+  const warnings: string[] = [];
   let unreviewedCount = 0;
   for (const row of rows) {
     const where = `${row.scenarioId}/${row.messageId}`;
@@ -183,10 +216,9 @@ export function reviewRowsToOverrides(rows: readonly ReviewRow[]): ReviewConvers
       continue;
     }
     const reviewer = row.reviewer.length > 0 ? row.reviewer : undefined;
-    if (row.verdict === "confirm") {
-      const hasNewValues = [row.posture, row.tool, row.capabilities, row.workerProfile, row.expectMemory, row.remember]
-        .some((value) => value.length > 0);
-      if (hasNewValues) problems.push(`${where}: confirm 行不应填写新值；需要修改请用 change`);
+    const filledNewValues = NEW_VALUE_COLUMNS.some((name) => row[nameToField(name)].length > 0);
+    if (row.verdict === "confirm" && !newValuesDiffer(row)) {
+      if (filledNewValues) warnings.push(`${where}: confirm 行的新值与当前标签相同，已忽略`);
       overrides.push({
         scenarioId: row.scenarioId,
         messageId: row.messageId,
@@ -195,6 +227,10 @@ export function reviewRowsToOverrides(rows: readonly ReviewRow[]): ReviewConvers
         ...(row.note.length === 0 ? {} : { note: row.note }),
       });
       continue;
+    }
+    if (row.verdict === "confirm") {
+      // 表格里勾了 confirm 却填了不同的新值：按 change 处理并明确告知，避免静默丢改动。
+      warnings.push(`${where}: confirm 行填写了与当前标签不同的新值，已按 change 处理`);
     }
     const posture = row.posture.length === 0 ? undefined : enumValue(row.posture, POSTURES, where, "新姿态", problems);
     const tool = row.tool.length === 0 ? undefined : enumValue(row.tool, TOOLS, where, "新工具", problems);
@@ -234,7 +270,7 @@ export function reviewRowsToOverrides(rows: readonly ReviewRow[]): ReviewConvers
     }
     overrides.push(override);
   }
-  return { overrides, problems, unreviewedCount };
+  return { overrides, problems, warnings, unreviewedCount };
 }
 
 export function parseReviewedJsonl(text: string): { readonly overrides: readonly ReviewOverride[]; readonly problems: readonly string[] } {
@@ -270,6 +306,7 @@ export function serializeReviewedJsonl(overrides: readonly ReviewOverride[]): st
 /**
  * 把复核结果应用到黄金集。只覆盖填写的字段；HANDLE 回合必须保留 posture，
  * 工具/能力/延迟档之间的一致性在这里统一校验，问题只报告不静默修正。
+ * 记录了正文指纹且与当前正文不一致的结论不会应用——它是在另一段文字上做出的判断。
  */
 export function applyReviewOverrides(
   scenarios: readonly BenchmarkScenario[],
@@ -282,12 +319,22 @@ export function applyReviewOverrides(
     if (byKey.has(key)) warnings.push(`${override.scenarioId}/${override.messageId}: 重复的复核记录，以最后一条为准`);
     byKey.set(key, override);
   }
-  const applied = new Set<string>();
+  const outcome = new Map<string, "applied" | "stale">();
+  let staleCount = 0;
+  let unhashedCount = 0;
   const next = scenarios.map((scenario) => {
     const expectations = scenario.expectations.map((expectation): TurnExpectation => {
       const override = byKey.get(`${scenario.scenarioId}\u0000${expectation.messageId}`);
       if (override === undefined) return expectation;
-      applied.add(`${scenario.scenarioId}\u0000${expectation.messageId}`);
+      const message = scenario.messages.find((candidate) => candidate.id === expectation.messageId);
+      if (override.textSha256 === undefined) {
+        unhashedCount += 1;
+      } else if (message !== undefined && override.textSha256 !== messageTextHash(message.text)) {
+        staleCount += 1;
+        outcome.set(`${scenario.scenarioId}\u0000${expectation.messageId}`, "stale");
+        return expectation;
+      }
+      outcome.set(`${scenario.scenarioId}\u0000${expectation.messageId}`, "applied");
       const { capabilityIds: _previousCapabilities, ...rest } = expectation;
       const tool = override.tool ?? expectation.tool;
       const capabilityIds = override.capabilityIds ?? expectation.capabilityIds;
@@ -329,10 +376,20 @@ export function applyReviewOverrides(
     }
     return validateScenario(candidate, scenario.scenarioId);
   });
-  for (const key of byKey.keys()) {
-    if (!applied.has(key)) warnings.push(`${key.replace("\u0000", "/")}: 黄金集中找不到该消息，复核记录已失效`);
+  for (const [key, override] of byKey) {
+    const label = key.replace("\u0000", "/");
+    const state = outcome.get(key);
+    if (state === "applied") continue;
+    if (state === "stale") {
+      warnings.push(`${label}: 正文在复核后已变化，旧结论未应用，需要重新确认`);
+    } else {
+      warnings.push(`${label}: 黄金集中找不到该消息，复核记录已失效`);
+    }
   }
-  return { scenarios: next, warnings };
+  if (unhashedCount > 0) {
+    warnings.push(`${unhashedCount} 条复核记录没有正文指纹，无法确认复核时看到的正文是否与当前一致`);
+  }
+  return { scenarios: next, warnings, staleCount };
 }
 
 function reviewPriority(expectation: TurnExpectation): { readonly priority: "高" | "低"; readonly reason: string } {
@@ -343,8 +400,54 @@ function reviewPriority(expectation: TurnExpectation): { readonly priority: "高
   return { priority: "低", reason: "普通对话：确认不需要工具、姿态为 DIRECT 即可" };
 }
 
+/** 引用正文占第一行（以 [引用] 开头），发送者自己的话在后续行。 */
+function splitQuotedText(text: string): { readonly quoted: string; readonly own: string } {
+  const lines = text.split(/\r?\n/u);
+  const first = lines[0]?.trim() ?? "";
+  if (!/^\[引用\]/u.test(first)) return { quoted: "", own: text };
+  return { quoted: first.replace(/^\[引用\]\s*/u, ""), own: lines.slice(1).join("\n") };
+}
+
+function describeNewValues(override: ReviewOverride): string {
+  const parts: string[] = [];
+  if (override.posture !== undefined) parts.push(`姿态=${override.posture}`);
+  if (override.tool !== undefined) parts.push(`工具=${override.tool}`);
+  if (override.capabilityIds !== undefined) parts.push(`能力=${override.capabilityIds.join(";")}`);
+  if (override.workerProfile !== undefined) parts.push(`延迟档=${override.workerProfile}`);
+  if (override.expectMemory !== undefined) parts.push(`记忆召回=${override.expectMemory}`);
+  if (override.remember !== undefined) parts.push(`写入记忆=${override.remember}`);
+  if (override.note !== undefined) parts.push(`备注=${override.note}`);
+  return parts.join("；");
+}
+
+function newValuesDiffer(row: ReviewRow): boolean {
+  const current = row.current;
+  if (row.posture.length > 0 && row.posture !== (current.posture ?? "")) return true;
+  if (row.tool.length > 0 && row.tool !== current.tool) return true;
+  if (row.capabilities.length > 0
+    && splitCapabilities(row.capabilities).join(";") !== (current.capabilityIds ?? []).join(";")) return true;
+  if (row.workerProfile.length > 0 && row.workerProfile !== (current.workerProfile ?? "")) return true;
+  if (row.expectMemory.length > 0 && parseBoolean(row.expectMemory) !== (current.expectMemory ?? false)) return true;
+  if (row.remember.length > 0 && parseBoolean(row.remember) !== (current.remember ?? true)) return true;
+  return false;
+}
+
+type NewValueColumn = (typeof NEW_VALUE_COLUMNS)[number];
+type NewValueField = "posture" | "tool" | "capabilities" | "workerProfile" | "expectMemory" | "remember";
+
+function nameToField(name: NewValueColumn): NewValueField {
+  switch (name) {
+    case "新姿态": return "posture";
+    case "新工具": return "tool";
+    case "新能力": return "capabilities";
+    case "新延迟档": return "workerProfile";
+    case "新记忆召回": return "expectMemory";
+    case "新写入记忆": return "remember";
+  }
+}
+
 function clip(text: string, limit: number): string {
-  const normalized = text.replace(/\s+/gu, " ").trim();
+  const normalized = text.replace(/[ \t]+/gu, " ").trim();
   return normalized.length <= limit ? normalized : `${normalized.slice(0, limit)}…`;
 }
 
@@ -410,6 +513,14 @@ function isProfile(value: string): value is WorkerProfile {
   return (PROFILES as readonly string[]).includes(value);
 }
 
+/** 表格软件会把布尔值写成 TRUE/FALSE，大小写都必须接受。 */
+function parseBoolean(value: string): boolean | undefined {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "true") return true;
+  if (normalized === "false") return false;
+  return undefined;
+}
+
 function enumValue<T extends string>(
   value: string,
   allowed: readonly T[],
@@ -423,8 +534,8 @@ function enumValue<T extends string>(
 }
 
 function booleanValue(value: string, where: string, column: string, problems: string[]): boolean | undefined {
-  if (value === "true") return true;
-  if (value === "false") return false;
+  const parsed = parseBoolean(value);
+  if (parsed !== undefined) return parsed;
   problems.push(`${where}: ${column} 必须是 true 或 false，实际为 ${value}`);
   return undefined;
 }

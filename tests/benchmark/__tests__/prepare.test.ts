@@ -11,6 +11,7 @@ import {
   loadOrCreateAnonymizationKey,
   maskQqText,
   prepareGoldenSet,
+  sliceQqConversations,
 } from "../src/prepare.js";
 import {
   groupQqConversations,
@@ -91,22 +92,38 @@ describe("QQ JSONL 流式解析", () => {
 });
 
 describe("脱敏与匿名标识", () => {
-  it("掩码 QQ/手机/email/URL query，媒体与引用不保留昵称或文件名", () => {
+  it("保留被引用正文但掩码作者与其中的敏感信息", () => {
     // renderQuote 的约定：被引用正文占第一行，用户自己的新文本在后续行。
-    // 第一行整行只保留 [引用]，避免旧回复成为意图/抢占线索，也避免泄漏被引用者信息。
+    // 正文要保留（Bot 在生产里看得到），但作者名、媒体文件名和正文里的 PII 都要掩码。
     const masked = maskQqText(
-      "[引用 合成用户甲] 合成用户甲说这是旧回复\n合成用户甲说手机13800138000，QQ 123456，test@example.test，https://example.test/a?token=secret [图片: secret-file.jpg] [表情]",
+      "[引用 合成用户甲] 合成用户甲说这是旧回复，手机13800138000\n合成用户甲说手机13800138000，QQ 123456，test@example.test，https://example.test/a?token=secret [图片: secret-file.jpg] [表情]",
       ["合成用户甲"],
     );
-    expect(masked.text.split("\n")[0]).toBe("[引用]");
-    expect(masked.text).not.toContain("旧回复");
-    expect(masked.text).toContain("[PHONE]");
+    expect(masked.text.split("\n")[0]).toBe("[引用] [USER]说这是旧回复，手机[PHONE]");
+    expect(masked.text.split("\n")[1]).toContain("[PHONE]");
     expect(masked.text).toContain("[QQ]");
     expect(masked.text).toContain("[EMAIL]");
     expect(masked.text).toContain("[URL]");
     expect(masked.text).toContain("[图片]");
     expect(masked.text).toContain("[表情]");
     expect(masked.text).not.toMatch(/合成用户甲|13800138000|123456|example\.test|token=|secret-file|\.jpg/u);
+  });
+
+  it("同一昵称的不同 emoji 写法也会被掩码", () => {
+    const masked = maskQqText("不用了，大🐋阿梁梁已经做好了", ["大🐳阿梁梁"]);
+    expect(masked.text).toBe("不用了，[USER]已经做好了");
+  });
+
+  it("结构化转发折叠为占位，正文里提到转发消息不截断后续内容", () => {
+    const structural = maskQqText(
+      "[引用 合成用户甲] [转发消息 共 2 条] <转发内容 说明=\"第三方内容\"> 1. 某人说隐私细节\n</转发内容>\n我的问题是什么",
+      ["合成用户甲"],
+    );
+    expect(structural.text).toBe("[引用] [转发消息]\n我的问题是什么");
+    expect(structural.text).not.toContain("隐私细节");
+
+    const mention = maskQqText("你发的转发消息在群里显示成「[转发消息]（内容未读入）」，我这边只能读到这个占位。");
+    expect(mention.text).toContain("我这边只能读到这个占位");
   });
 
   it("keyed-HMAC 确定且 sourceRefs 只有匿名 hash 与行号", async () => {
@@ -138,6 +155,45 @@ describe("脱敏与匿名标识", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe("引用正文不参与意图线索", () => {
+  it("被引用的旧回复里有检索/召回/取消线索时，不会污染发送者自己的标签", () => {
+    const turns: QqConversationTurn[] = [];
+    const base = Date.UTC(2026, 1, 1, 8, 0, 0);
+    const texts = [
+      "[引用 合成用户乙] 我之前说过要帮你查一下今天的天气，算了不用了\n我回来了",
+      "今天有点冷",
+      "晚上吃什么",
+      "随便",
+      "那就火锅",
+    ];
+    texts.forEach((text, index) => turns.push({
+      role: "user",
+      speaker: "合成用户甲",
+      text,
+      ts: base + index * 10_000,
+      conversationKey: "ob11:gQUOTE",
+      source: { sourceName: "quote-fixture", fileName: "quote.jsonl", line: index + 1, order: index },
+    }));
+    turns.push({
+      role: "assistant",
+      speaker: "bot",
+      text: "好的。",
+      ts: base + 5_000,
+      conversationKey: "ob11:gQUOTE",
+      source: { sourceName: "quote-fixture", fileName: "quote.jsonl", line: 99, order: 99 },
+    });
+    const [candidate] = sliceQqConversations([{ key: "ob11:gQUOTE", turns: turns.sort((a, b) => a.ts - b.ts) }]).candidates;
+    expect(candidate).toBeDefined();
+    if (candidate === undefined) return;
+    expect(candidate.toolCueCount).toBe(0);
+    expect(candidate.validRecallOrders.size).toBe(0);
+    expect(candidate.scores.preempt).toBe(0);
+    // 引用正文仍然进入消息文本，回放时 Bot 能看到它。
+    expect(candidate.turns[0]?.text).toContain("我之前说过要帮你查一下今天的天气");
+    expect(candidate.turns[0]?.text).not.toContain("合成用户乙");
   });
 });
 

@@ -100,6 +100,9 @@ export interface MaskedQqText {
 /**
  * Conservative text-only de-identification. Display names are never emitted separately;
  * known display names and quote/mention headers are also removed from message bodies.
+ *
+ * 被引用正文会保留（同样经过掩码）：生产环境里 Bot 能看到它，删掉会让回放输入与真实会话不一致，
+ * 也会让“引用了什么”相关的标签失去依据。意图线索仍然只取发送者自己的后续行（见 actionableQqText）。
  */
 export function maskQqText(input: string, knownSpeakers: readonly string[] = [], maxChars = 4_000): MaskedQqText {
   let text = input.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "");
@@ -109,16 +112,17 @@ export function maskQqText(input: string, knownSpeakers: readonly string[] = [],
 
   // Forward nodes can contain arbitrary third-party names and record-like medical/private text.
   // Keep only the fact that a forward existed plus the sender's own text after its closing boundary.
-  const forwardStart = text.search(/\[转发消息/u);
+  // 只有带 <转发内容> 的才是结构化转发；正文里单纯提到“[转发消息]”不能截断后面的内容。
+  const forwardStart = text.search(/\[转发消息[^\]\r\n]*\]\s*<转发内容/u);
   if (forwardStart >= 0) {
     const close = text.indexOf("</转发内容>", forwardStart);
     text = close >= 0
       ? `${text.slice(0, forwardStart)}[转发消息]${text.slice(close + "</转发内容>".length).replace(/^\n（仅展开以上条目，其余未读入）/u, "")}`
       : `${text.slice(0, forwardStart)}[转发消息]`;
   }
-  // renderQuote puts the quoted author/body on the first line and the new user text on later lines.
-  // Dropping that first line prevents quoted bot text from becoming a false intent/preemption cue.
-  text = text.replace(/^\[引用(?:消息| [^\]\r\n]+)?\][^\r\n]*/u, "[引用]");
+  // renderQuote puts the quoted author and body on the first line and the new user text on later lines.
+  // Keep the body (it is masked by the rules below); drop only the author display name.
+  text = text.replace(/^\[引用(?:消息| [^\]\r\n]+)?\]/u, "[引用]");
 
   text = text
     .replace(/\[(?:图片|视频|文件|附件|语音)(?::[^\]\r\n]*)?\]/gu, (marker) => `${marker.slice(0, marker.indexOf(":") > 0 ? marker.indexOf(":") : marker.length - 1)}]`)
@@ -138,11 +142,28 @@ export function maskQqText(input: string, knownSpeakers: readonly string[] = [],
     .replace(/[ \t]+\n/gu, "\n")
     .replace(/\n{4,}/gu, "\n\n\n")
     .trim();
-  for (const speaker of speakers) text = text.split(speaker).join("[USER]");
+  for (const speaker of speakers) text = text.replace(speakerPattern(speaker), "[USER]");
   text = text.replace(/@\[(?:QQ|ID)\]/gu, "@[USER]");
   const truncated = text.length > maxChars;
   if (truncated) text = `${text.slice(0, maxChars)}…`;
   return { text, truncated };
+}
+
+/**
+ * 群昵称常带表情符号，同一个人在不同消息里可能写成不同 emoji（“大🐳阿梁梁”/“大🐋阿梁梁”）。
+ * 匹配时把名字里的 emoji 当成任意 emoji，并允许字符之间夹杂表情或空白。
+ */
+function speakerPattern(speaker: string): RegExp {
+  const parts = Array.from(speaker).map((character) =>
+    /\p{Extended_Pictographic}|\uFE0F/u.test(character)
+      ? "[\\p{Extended_Pictographic}\\uFE0F]*"
+      : escapeRegExp(character)
+  );
+  return new RegExp(parts.join("[\\p{Extended_Pictographic}\\uFE0F\\s]*"), "gu");
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 /** Excludes candidates with obvious credentials or personal records before their text reaches golden. */
@@ -178,8 +199,8 @@ function contentShape(text: string, role: QqConversationTurn["role"]): ContentSh
 /** Only the sender's new text is an intent cue; quote/forward bodies and media placeholders are context. */
 function actionableQqText(text: string): string {
   let lines = text.trim().split(/\r?\n/u);
-  if (lines[0]?.trim() === "[引用]") lines = lines.slice(1);
-  if (lines[0]?.trim() === "[转发消息]") lines = lines.slice(1);
+  // 被引用/被转发的正文占第一行（掩码后仍以 [引用]/[转发消息] 开头），不属于发送者自己的话。
+  if (/^\[(?:引用|转发消息)\]/u.test(lines[0]?.trim() ?? "")) lines = lines.slice(1);
   return lines.join("\n")
     .replace(/\[(?:图片|表情|文件|视频|附件|语音|聊天记录|转发消息|卡片消息)\]/gu, "")
     .replace(/<\/?(?:转发内容|文件)>/gu, "")
@@ -314,7 +335,13 @@ export function sliceQqConversations(conversations: readonly QqConversation[], o
       privateConversationsFiltered += 1;
       continue;
     }
-    const knownSpeakers = [...new Set(conversation.turns.map((turn) => turn.speaker))];
+    // 被引用作者可能从未在本窗口发言，但名字会随引用头出现；一并加入掩码名单。
+    const knownSpeakers = [...new Set([
+      ...conversation.turns.map((turn) => turn.speaker),
+      ...conversation.turns.flatMap((turn) => [...turn.text.matchAll(/\[引用(?:消息| ([^\]\r\n]+))?\]/gu)]
+        .map((match) => match[1])
+        .filter((name): name is string => name !== undefined)),
+    ])];
     const masked = conversation.turns.map((raw) => {
       const result = maskQqText(raw.text, knownSpeakers);
       if (result.truncated) truncatedMessages += 1;
@@ -1096,7 +1123,8 @@ function makeSelectionReport(
       "Conversation JSONL contains bot-related turns, not complete QQ group history; the passive observation window is not persisted.",
       "Sender pseudonyms derive from conversation plus display speaker because ConversationTurn omits stable user IDs; renamed users may split identities.",
       "OneBot user timestamps have second-level source precision although stored and serialized as milliseconds; assistant delivery timestamps may have real millisecond precision.",
-      "Quotes and media are flattened; nicknames, URLs, file IDs and media filenames are removed, limiting multimodal ground truth.",
+      "Quoted bodies are kept with the author masked because the bot sees them in production; media inside quotes stays a placeholder because the export only carried file metadata.",
+      "Speaker and quoted-author nicknames are masked (emoji variants included), but other third-party names mentioned inside message bodies are not detected automatically and need a manual pass.",
       "Synthetic scenarios supplement underrepresented strata and are never counted as qqbot-dsh provenance.",
       "Category quotas are benchmark design targets, not estimates of real-world prevalence; privacy and quality filters further distort prevalence.",
       "Automatic labels, especially PREEMPT and memory recall, remain candidates and require lead/human review before semantic acceptance.",

@@ -1,14 +1,34 @@
 import { describe, expect, it } from "vitest";
 import type { BenchmarkScenario, TurnExpectation } from "../src/schema.js";
+import type { ReviewOverride } from "../src/review.js";
 import {
   applyReviewOverrides,
   buildReviewSheet,
+  messageTextHash,
   parseCsv,
   parseReviewSheet,
   parseReviewedJsonl,
   reviewRowsToOverrides,
   serializeReviewedJsonl,
 } from "../src/review.js";
+
+/** 按列名改写复核表里的单元格，避免测试依赖列顺序。 */
+function editSheet(csv: string, edits: Readonly<Record<string, Readonly<Record<string, string>>>>): string {
+  const rows = parseCsv(csv).map((row) => [...row]);
+  const header = rows[0] ?? [];
+  const column = new Map(header.map((name, index) => [name, index]));
+  for (const [messageId, cells] of Object.entries(edits)) {
+    const row = rows.find((candidate) => candidate[column.get("消息ID") ?? -1] === messageId);
+    if (row === undefined) throw new Error(`复核表里找不到消息 ${messageId}`);
+    for (const [name, value] of Object.entries(cells)) {
+      const index = column.get(name);
+      if (index === undefined) throw new Error(`复核表里没有列 ${name}`);
+      row[index] = value;
+    }
+  }
+  return `${rows.map((row) => row.map((cell) =>
+    /[",\r\n]/u.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell).join(",")).join("\n")}\n`;
+}
 
 function scenario(expectations: readonly TurnExpectation[], provenance: BenchmarkScenario["provenance"] = "qqbot-dsh"): BenchmarkScenario {
   return {
@@ -62,17 +82,30 @@ describe("复核表", () => {
     expect(rows[0]?.current.capabilityIds).toEqual(["realtime_search"]);
   });
 
+  it("引用正文与用户自己的话分列，引用内容可见", () => {
+    const quoted = scenario(baseExpectations);
+    const withQuote: BenchmarkScenario = {
+      ...quoted,
+      messages: quoted.messages.map((message) => message.id === "m2"
+        ? { ...message, text: "[引用] 旧回复里说：别再查了\n那算了" }
+        : message),
+    };
+    const row = parseReviewSheet(buildReviewSheet([withQuote]))[1];
+    expect(row?.quotedText).toBe("旧回复里说：别再查了");
+    expect(row?.userText).toBe("那算了");
+  });
+
   it("CSV 解析支持引号内换行与 BOM", () => {
     const rows = parseCsv("\uFEFFa,\"b\nc\",\"d\"\"e\"\r\n1,2,3\n");
     expect(rows).toEqual([["a", "b\nc", "d\"e"], ["1", "2", "3"]]);
   });
 
   it("confirm 只标记已复核，change 覆盖填写的字段，未填行不产生覆盖", () => {
-    const csv = buildReviewSheet([scenario(baseExpectations)]);
-    const edited = csv
-      .replace(/^(qq-intent-01,intent,m1,1,高,[^,]*,BRIDGE,REQUIRED,realtime_search,MEDIUM,,true),/mu, "$1,confirm,,,,,,,,")
-      .replace(/^(qq-intent-01,intent,m2,2,高,[^,]*,PREEMPT,FORBIDDEN,,FAST,,true),/mu, "$1,change,DIRECT,,,,,,,改口其实是新话题,")
-      .replace(/^(qq-intent-01,intent,m3,3,低,[^,]*,DIRECT,FORBIDDEN,,FAST,,true),/mu, "$1,,,,,,,,,,");
+    const edited = editSheet(buildReviewSheet([scenario(baseExpectations)]), {
+      m1: { 复核结论: "confirm" },
+      m2: { 复核结论: "change", 新姿态: "DIRECT", 备注: "改口其实是新话题" },
+      m3: { 复核结论: "" },
+    });
     const converted = reviewRowsToOverrides(parseReviewSheet(edited));
     expect(converted.problems).toEqual([]);
     expect(converted.unreviewedCount).toBe(1);
@@ -121,6 +154,49 @@ describe("复核表", () => {
     expect(jsonl.split("\n")[0]).toContain('"scenarioId":"a"');
     expect(parseReviewedJsonl(jsonl).overrides).toHaveLength(2);
     expect(parseReviewedJsonl("not json\n").problems).toHaveLength(1);
+  });
+
+  it("表格软件写出的 TRUE/FALSE 可以解析，confirm 行的不同新值按 change 处理", () => {
+    const csv = editSheet(buildReviewSheet([scenario(baseExpectations)]), {
+      m3: { 复核结论: "change", 新写入记忆: "TRUE" },
+      m2: { 复核结论: "confirm", 新写入记忆: "FALSE" },
+      m1: { 复核结论: "confirm" },
+    });
+    const converted = reviewRowsToOverrides(parseReviewSheet(csv));
+    expect(converted.problems).toEqual([]);
+    const byMessage = new Map(converted.overrides.map((item) => [item.messageId, item]));
+    expect(byMessage.get("m3")).toMatchObject({ verdict: "changed", remember: true });
+    expect(byMessage.get("m2")).toMatchObject({ verdict: "changed", remember: false });
+    expect(converted.warnings.filter((item) => item.includes("按 change 处理"))).toHaveLength(1);
+    expect(byMessage.get("m1")?.verdict).toBe("confirmed");
+  });
+
+  it("正文在复核后变化的记录不会应用，并在复核表里标成需重新确认", () => {
+    const previous: ReviewOverride = {
+      scenarioId: "qq-intent-01",
+      messageId: "m2",
+      verdict: "changed",
+      posture: "DIRECT",
+      textSha256: messageTextHash("复核时看到的旧正文"),
+    };
+    const overrides = [previous];
+    const applied = applyReviewOverrides([scenario(baseExpectations)], overrides);
+    expect(applied.staleCount).toBe(1);
+    expect(applied.scenarios[0]?.expectations[1]?.posture).toBe("PREEMPT");
+    expect(applied.scenarios[0]?.expectations[1]?.reviewed).toBeUndefined();
+    expect(applied.warnings.join("\n")).toContain("需要重新确认");
+
+    const row = parseReviewSheet(buildReviewSheet([scenario(baseExpectations)], overrides))[1];
+    expect(row?.stale).toBe(true);
+    expect(row?.previousVerdict).toBe("change");
+    expect(row?.previousNewValues).toContain("姿态=DIRECT");
+    expect(row?.verdict).toBe("");
+
+    const fresh = applyReviewOverrides([scenario(baseExpectations)], [
+      { ...previous, textSha256: messageTextHash("算了，不用查了") },
+    ]);
+    expect(fresh.staleCount).toBe(0);
+    expect(fresh.scenarios[0]?.expectations[1]?.posture).toBe("DIRECT");
   });
 
   it("复核表回填已有结论，重复导出不会丢失进度", () => {

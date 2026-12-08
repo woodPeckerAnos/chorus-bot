@@ -121,15 +121,22 @@ function isString(value: string | undefined): value is string {
   return value !== undefined;
 }
 
-/** Benchmark Gateway 的协议清洗不能读取黄金标签，否则是在用答案决定系统行为。 */
+/**
+ * Benchmark Gateway 的协议清洗不能读取黄金标签，否则是在用答案决定系统行为。
+ * 只有引用、没有新文本的消息不派发：被引用/被转发的正文占第一行，不是用户自己的话。
+ */
 export function shouldDispatchToKernel(message: BenchmarkMessage): boolean {
   if (message.address === "group_unaddressed") return false;
-  const actionableText = message.text
+  if (message.kind === "image" || message.kind === "sticker" || message.kind === "system") return false;
+  const lines = message.text.split(/\r?\n/u);
+  const ownText = /^\[(?:引用|转发消息)\]/u.test(lines[0]?.trim() ?? "")
+    ? lines.slice(1).join("\n")
+    : message.text;
+  const actionableText = ownText
     .replace(/\[(?:引用|图片|表情|文件|视频|附件|语音|聊天记录|转发消息|卡片消息)\]/gu, "")
     .replace(/<\/?(?:转发内容|文件)>/gu, "")
     .trim();
-  if (actionableText.length === 0) return false;
-  return message.kind !== "image" && message.kind !== "sticker" && message.kind !== "system";
+  return actionableText.length > 0;
 }
 
 function canCoalesce(previous: ReplayItem | undefined, next: ReplayItem, coalesceMs: number): boolean {
