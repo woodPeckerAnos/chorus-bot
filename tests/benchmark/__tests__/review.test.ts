@@ -199,6 +199,31 @@ describe("复核表", () => {
     expect(fresh.scenarios[0]?.expectations[1]?.posture).toBe("DIRECT");
   });
 
+  it("keep 沿用上次结论；没有上次结论或同时填了新值时报错", () => {
+    const previous: ReviewOverride[] = [
+      { scenarioId: "qq-intent-01", messageId: "m2", verdict: "changed", posture: "DIRECT", textSha256: "old" },
+      { scenarioId: "qq-intent-01", messageId: "m1", verdict: "confirmed", note: "看过" },
+    ];
+    const csv = editSheet(buildReviewSheet([scenario(baseExpectations)]), {
+      m1: { 复核结论: "keep" },
+      m2: { 复核结论: "keep", 备注: "仍然这样改" },
+      m3: { 复核结论: "keep" },
+    });
+    const converted = reviewRowsToOverrides(parseReviewSheet(csv), previous);
+    expect(converted.problems).toEqual(["qq-intent-01/m3: keep 行没有可沿用的上次结论"]);
+    const byMessage = new Map(converted.overrides.map((item) => [item.messageId, item]));
+    expect(byMessage.get("m1")).toEqual({ scenarioId: "qq-intent-01", messageId: "m1", verdict: "confirmed", note: "看过" });
+    expect(byMessage.get("m2")).toEqual({
+      scenarioId: "qq-intent-01", messageId: "m2", verdict: "changed", posture: "DIRECT", note: "仍然这样改",
+    });
+
+    const withNewValues = editSheet(buildReviewSheet([scenario(baseExpectations)]), {
+      m2: { 复核结论: "keep", 新姿态: "BRIDGE" },
+    });
+    expect(reviewRowsToOverrides(parseReviewSheet(withNewValues), previous).problems.join("\n"))
+      .toContain("keep 行不应填写新值");
+  });
+
   it("复核表回填已有结论，重复导出不会丢失进度", () => {
     const overrides = [
       { scenarioId: "qq-intent-01", messageId: "m1", verdict: "confirmed" as const },

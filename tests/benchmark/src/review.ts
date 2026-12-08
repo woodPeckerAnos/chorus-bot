@@ -199,11 +199,21 @@ export interface ReviewConversion {
   readonly unreviewedCount: number;
 }
 
-/** 把填好的复核表转成覆盖项；未填“复核结论”的行视为未复核，不产生覆盖。 */
-export function reviewRowsToOverrides(rows: readonly ReviewRow[]): ReviewConversion {
+/**
+ * 把填好的复核表转成覆盖项；未填“复核结论”的行视为未复核，不产生覆盖。
+ * 复核结论是对“当前*”列（系统预标注）的重新判断：
+ * - confirm：当前标签正确；
+ * - change：当前标签需要改，填写新*列；
+ * - keep：沿用上次结论（需传入 previousOverrides），用于正文变化后仍然认同上次判断的行。
+ */
+export function reviewRowsToOverrides(
+  rows: readonly ReviewRow[],
+  previousOverrides: readonly ReviewOverride[] = [],
+): ReviewConversion {
   const overrides: ReviewOverride[] = [];
   const problems: string[] = [];
   const warnings: string[] = [];
+  const previousByKey = new Map(previousOverrides.map((item) => [`${item.scenarioId}\u0000${item.messageId}`, item]));
   let unreviewedCount = 0;
   for (const row of rows) {
     const where = `${row.scenarioId}/${row.messageId}`;
@@ -211,12 +221,31 @@ export function reviewRowsToOverrides(rows: readonly ReviewRow[]): ReviewConvers
       unreviewedCount += 1;
       continue;
     }
-    if (row.verdict !== "confirm" && row.verdict !== "change") {
-      problems.push(`${where}: 复核结论必须是 confirm 或 change，实际为 ${row.verdict}`);
+    if (row.verdict !== "confirm" && row.verdict !== "change" && row.verdict !== "keep") {
+      problems.push(`${where}: 复核结论必须是 confirm、change 或 keep，实际为 ${row.verdict}`);
       continue;
     }
     const reviewer = row.reviewer.length > 0 ? row.reviewer : undefined;
     const filledNewValues = NEW_VALUE_COLUMNS.some((name) => row[nameToField(name)].length > 0);
+    if (row.verdict === "keep") {
+      const previous = previousByKey.get(`${row.scenarioId}\u0000${row.messageId}`);
+      if (previous === undefined) {
+        problems.push(`${where}: keep 行没有可沿用的上次结论`);
+        continue;
+      }
+      if (filledNewValues) {
+        problems.push(`${where}: keep 行不应填写新值；需要修改请用 change`);
+        continue;
+      }
+      // 指纹由调用方按当前正文重新计算，这里只沿用判断本身。
+      const { textSha256: _previousHash, ...rest } = previous;
+      overrides.push({
+        ...rest,
+        ...(reviewer === undefined ? {} : { reviewer }),
+        ...(row.note.length === 0 ? {} : { note: row.note }),
+      });
+      continue;
+    }
     if (row.verdict === "confirm" && !newValuesDiffer(row)) {
       if (filledNewValues) warnings.push(`${where}: confirm 行的新值与当前标签相同，已忽略`);
       overrides.push({

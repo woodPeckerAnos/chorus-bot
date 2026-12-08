@@ -11,6 +11,7 @@ import {
   applyReviewOverrides,
   buildReviewSheet,
   messageTextHash,
+  parseReviewedJsonl,
   parseReviewSheet,
   reviewRowsToOverrides,
   serializeReviewedJsonl,
@@ -46,12 +47,19 @@ if (!options.apply) {
     highPriority: rows.filter((row) => row.priority === "高").length,
     alreadyReviewed: rows.filter((row) => row.verdict.length > 0).length,
     needsReconfirmation: rows.filter((row) => row.stale).length,
-    instructions: "复核结论填 confirm 或 change；change 时填写对应的新*列；“需重新确认=是”的行必须重新填，旧结论只在“上次*”列里",
+    instructions: "复核结论是对“当前*”列的重新判断：confirm=当前标签正确，change=改当前标签并填新*列，keep=沿用上次结论；“需重新确认=是”的行必须重新填",
   })}\n`);
   for (const warning of golden.warnings) process.stderr.write(`warning: ${warning}\n`);
 } else {
   const rows = parseReviewSheet(await readFile(sheetPath, "utf8"));
-  const converted = reviewRowsToOverrides(rows);
+  // keep 需要上次结论；reviewed.jsonl 不存在时 keep 行会报错而不是静默变成未复核。
+  let previousOverrides: ReturnType<typeof parseReviewedJsonl>["overrides"] = [];
+  try {
+    previousOverrides = parseReviewedJsonl(await readFile(reviewedPath, "utf8")).overrides;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const converted = reviewRowsToOverrides(rows, previousOverrides);
   for (const warning of converted.warnings) process.stderr.write(`warning: ${warning}\n`);
   if (converted.problems.length > 0) {
     process.stderr.write(`复核表存在问题，未写入：\n${converted.problems.map((item) => `  - ${item}`).join("\n")}\n`);
