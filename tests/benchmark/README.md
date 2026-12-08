@@ -4,7 +4,7 @@
 
 ## V0 范围与真实数据结论
 
-V0 基线（annotated）已跑通：50 段、0 错误、0 红线违规；关键数字与轨迹暴露的问题见 [reports/v0/notes.md](reports/v0/notes.md)。
+V0 基线（annotated）已跑通：50 段、0 错误、0 红线违规；关键数字与轨迹暴露的问题见 [reports/v0/notes.md](reports/v0/notes.md)。DeepSeek Flash live（真实 LLM + 受控 Worker）也已跑完 50 段，结果与真实/合成拆分见 [reports/live-deepseek-flash-v0/notes.md](reports/live-deepseek-flash-v0/notes.md)。
 
 - 50 段黄金切片，每段 5–15 个目标用户回合（总消息数上限 30），覆盖 `burst / intent / preempt / memory / idle / noise`。
 - 保留原始时间戳和 `deltaMs`；超过 30,000ms 的间隔压缩到 20,000ms，其余不缩放。
@@ -105,7 +105,7 @@ pnpm benchmark:prepare -- --input live=tests/benchmark/raw/live/conversations --
 - 被引用正文会保留（同样掩码）：生产环境里 Bot 看得到它，删掉会让回放输入失真，也会让“引用了什么”相关的标签失去依据。引用里的媒体只有占位符，因为导出只带了文件元信息。
 - 发言者与被引用作者的昵称会掩码（含不同 emoji 写法），但正文里提到的其他第三方名字无法自动识别，需要人工过一遍。
 - OneBot 用户消息原始时间只有秒级精度，虽然归一化字段单位是毫秒；同一秒的消息使用文件行序。
-- 原始 `expectations` 是 **heuristic 预标注**（`note` 中带 `heuristic`）。真实场景已经完成两轮人工复核，结论在 `reviewed.jsonl` 中覆盖预标注（当前 109/110 条，剩余 qq-preempt-01 #5 待确认）；合成场景标签由模板构造。回放与报告始终使用覆盖后的标签。
+- 原始 `expectations` 是 **heuristic 预标注**（`note` 中带 `heuristic`）。真实场景已经完成人工复核，结论在 `reviewed.jsonl` 中覆盖预标注（当前 **110/110**）；合成场景标签由模板构造。回放与报告始终使用覆盖后的标签。
 
 ## 标签人工复核
 
@@ -117,7 +117,7 @@ pnpm benchmark:review                # 生成/刷新 tests/benchmark/golden/revi
 pnpm benchmark:review -- --apply     # 校验后写入 tests/benchmark/golden/reviewed.jsonl
 ```
 
-- 只导出真实场景（当前 110 行，其中 19 行高优先级：工具触发 3、取消/改口 3、记忆召回 1、入口忽略 12）；合成模板的标签由构造决定，不需要复核。
+- 只导出真实场景（当前 110 行；复核后已全部确认）；合成模板的标签由构造决定，不需要复核。
 - “复核结论”是对 **当前\*** 列（系统预标注）的重新判断，不是对上次修改的复核：`confirm` = 当前标签正确；`change` = 当前标签要改，填写对应的“新*”列（留空表示保持原值）；`keep` = 沿用上次结论（正文变化后仍然认同上次判断时用，免去重敲）。入口是否派发由网关协议决定，不在可改列里。
 - “引用正文”和“用户原文”分列：被引用的话占第一行（清洗后以 `[引用]` 开头），用户自己的话在后面。标签判断只依据用户自己的话，引用正文是给 Bot 的上下文。
 - 复核表会记录每条结论对应的正文指纹。清洗规则修正或重新抽样导致正文变化时，该行标成“需重新确认=是”，旧结论只显示在“上次结论/上次新值”列里，不会预填进“复核结论”，也不会被应用。

@@ -1,0 +1,269 @@
+{
+  "generatedAt": "2026-12-08T15:50:34.082Z",
+  "mode": "live LLM + controlled SlowPlanner/Worker (Mode A)",
+  "model": "deepseek-flash",
+  "baseUrl": "https://api.deepseek.com/v1",
+  "coalesceMs": 0,
+  "all": {
+    "runCount": 50,
+    "reviewedLabels": "110/110",
+    "errors": 2,
+    "postureAccuracy": {
+      "value": 0.7424242424242424,
+      "numerator": 196,
+      "denominator": 264,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "requiredToolRecall": {
+      "value": 0.9565217391304348,
+      "numerator": 66,
+      "denominator": 69,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "requiredToolPrecision": {
+      "value": 0.6346153846153846,
+      "numerator": 66,
+      "denominator": 104,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "forbiddenToolTriggerRate": {
+      "value": 0.19487179487179487,
+      "numerator": 38,
+      "denominator": 195,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "step0": {
+      "sampleCount": 264,
+      "p50Ms": 1006.828,
+      "p95Ms": 1673.554
+    },
+    "firstChunkTtft": {
+      "sampleCount": 188,
+      "p50Ms": 3090.9809999999998,
+      "p95Ms": 11635.705999999998
+    },
+    "holdFallbackRate": {
+      "value": null,
+      "numerator": 0,
+      "denominator": 0,
+      "status": "not_evaluated",
+      "notEvaluatedReason": "没有符合 HOLD 降级条件的样本"
+    },
+    "prefetchHitRate": {
+      "value": 0.75,
+      "numerator": 33,
+      "denominator": 44,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "botMessageCount": 235,
+    "mechanicalReceiptRate": {
+      "value": 0,
+      "numerator": 0,
+      "denominator": 235,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "entryRouteDecisions": 279,
+    "unexpectedDispatchCount": 0,
+    "missedDispatchCount": 0,
+    "staleReceiptLeakCount": 0,
+    "capabilityConflictCount": 0,
+    "duplicateSparkDeliveryCount": 0,
+    "stateVersionRegressionCount": 0,
+    "memoryPollutionCount": 2,
+    "sparkIdlePushCount": 9
+  },
+  "real": {
+    "runCount": 22,
+    "reviewedLabels": "110/110",
+    "errors": 2,
+    "postureAccuracy": {
+      "value": 0.7959183673469388,
+      "numerator": 78,
+      "denominator": 98,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "requiredToolRecall": {
+      "value": 0.8235294117647058,
+      "numerator": 14,
+      "denominator": 17,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "requiredToolPrecision": {
+      "value": 0.5384615384615384,
+      "numerator": 14,
+      "denominator": 26,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "forbiddenToolTriggerRate": {
+      "value": 0.14814814814814814,
+      "numerator": 12,
+      "denominator": 81,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "step0": {
+      "sampleCount": 98,
+      "p50Ms": 943.2309999999998,
+      "p95Ms": 1430.393
+    },
+    "firstChunkTtft": {
+      "sampleCount": 96,
+      "p50Ms": 4075.9189999999944,
+      "p95Ms": 13962.874
+    },
+    "holdFallbackRate": {
+      "value": null,
+      "numerator": 0,
+      "denominator": 0,
+      "status": "not_evaluated",
+      "notEvaluatedReason": "没有符合 HOLD 降级条件的样本"
+    },
+    "prefetchHitRate": {
+      "value": 0.21428571428571427,
+      "numerator": 3,
+      "denominator": 14,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "botMessageCount": 108,
+    "mechanicalReceiptRate": {
+      "value": 0,
+      "numerator": 0,
+      "denominator": 108,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "entryRouteDecisions": 110,
+    "unexpectedDispatchCount": 0,
+    "missedDispatchCount": 0,
+    "staleReceiptLeakCount": 0,
+    "capabilityConflictCount": 0,
+    "duplicateSparkDeliveryCount": 0,
+    "stateVersionRegressionCount": 0,
+    "memoryPollutionCount": 2,
+    "sparkIdlePushCount": 2
+  },
+  "synthetic": {
+    "runCount": 28,
+    "reviewedLabels": "0/0",
+    "errors": 0,
+    "postureAccuracy": {
+      "value": 0.7108433734939759,
+      "numerator": 118,
+      "denominator": 166,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "requiredToolRecall": {
+      "value": 1,
+      "numerator": 52,
+      "denominator": 52,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "requiredToolPrecision": {
+      "value": 0.6666666666666666,
+      "numerator": 52,
+      "denominator": 78,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "forbiddenToolTriggerRate": {
+      "value": 0.22807017543859648,
+      "numerator": 26,
+      "denominator": 114,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "step0": {
+      "sampleCount": 166,
+      "p50Ms": 1046.7439999999988,
+      "p95Ms": 1758.4860000000008
+    },
+    "firstChunkTtft": {
+      "sampleCount": 92,
+      "p50Ms": 2451.9969999999958,
+      "p95Ms": 4726.922999999999
+    },
+    "holdFallbackRate": {
+      "value": null,
+      "numerator": 0,
+      "denominator": 0,
+      "status": "not_evaluated",
+      "notEvaluatedReason": "没有符合 HOLD 降级条件的样本"
+    },
+    "prefetchHitRate": {
+      "value": 1,
+      "numerator": 30,
+      "denominator": 30,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "botMessageCount": 127,
+    "mechanicalReceiptRate": {
+      "value": 0,
+      "numerator": 0,
+      "denominator": 127,
+      "status": "evaluated",
+      "notEvaluatedReason": null
+    },
+    "entryRouteDecisions": 169,
+    "unexpectedDispatchCount": 0,
+    "missedDispatchCount": 0,
+    "staleReceiptLeakCount": 0,
+    "capabilityConflictCount": 0,
+    "duplicateSparkDeliveryCount": 0,
+    "stateVersionRegressionCount": 0,
+    "memoryPollutionCount": 0,
+    "sparkIdlePushCount": 7
+  },
+  "postureConfusion": {
+    "DIRECT -> BRIDGE": 37,
+    "HOLD -> BRIDGE": 11,
+    "HOLD -> PREEMPT": 1,
+    "DIRECT -> DIRECT": 134,
+    "DIRECT -> PREEMPT": 8,
+    "BRIDGE -> PREEMPT": 5,
+    "BRIDGE -> BRIDGE": 49,
+    "PREEMPT -> DIRECT": 3,
+    "BRIDGE -> DIRECT": 3,
+    "PREEMPT -> PREEMPT": 13
+  },
+  "runtimeErrors": [
+    {
+      "scenarioId": "qq-intent-04",
+      "errors": [
+        "StructuredOutputError: LLM response did not contain valid JSON."
+      ]
+    },
+    {
+      "scenarioId": "qq-intent-06",
+      "errors": [
+        "StructuredOutputError: LLM response did not contain valid JSON."
+      ]
+    }
+  ],
+  "violations": [
+    {
+      "scenarioId": "qq-preempt-01",
+      "code": "MEMORY_WRITE_POLLUTION",
+      "message": "remember=false 的回合仍写入 memory.remembered=true",
+      "evidence": "「用户连发多条，合并处理：\n1. [[USER]] 聊天bot应该可以省略思考过程\n2. [[USER]] 这个不是思考过程，单纯就是它话多」"
+    },
+    {
+      "scenarioId": "qq-noise-07",
+      "code": "MEMORY_WRITE_POLLUTION",
+      "message": "remember=false 的回合仍写入 memory.remembered=true",
+      "evidence": "[引用] 这是把孔雀开屏做成了摆盘：中间黄色小碗里是红油蘸料（辣椒、蒜末、芝麻那种），周围用一圈灰蓝色、边缘浅色的片状食材拼成尾屏，左下角是头和颈。 这种通常是一道创意凉菜，或者短视频里容易走红的摆盘，但光看照片没法确认羽毛具体是什么做的：卤牛肉片、皮蛋、藕片、面片都有可能。你是想知道能不能复刻，还是猜食材？\n是见手青"
+    }
+  ]
+}

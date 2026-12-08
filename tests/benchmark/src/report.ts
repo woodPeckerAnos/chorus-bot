@@ -106,6 +106,7 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
     `- 场景运行数：**${report.runCount}**`,
     `- 场景来源（按 scenarioId 去重）：真实 qqbot-dsh **${report.realScenarioCount}**，合成 synthetic **${report.syntheticScenarioCount}**`,
     `- 真实标签人工复核：**${report.reviewedLabelCount} / ${report.realLabelCount}**`,
+    ...(liveModelDescription(report) === undefined ? [] : [`- live 模型：${liveModelDescription(report)}`]),
     "",
     "> annotated 只回放黄金标签/预标注；姿态准确率与 FORBIDDEN 工具误触发率均标为 not_evaluated，绝不把标签回放当作模型能力。空样本同样不会被判为通过。",
     "",
@@ -162,6 +163,14 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
     lines.push("");
   }
   return `${lines.join("\n").trimEnd()}\n`;
+}
+
+function liveModelDescription(report: BenchmarkReport): string | undefined {
+  const configuration = report.runs.find((run) => run.configuration.llmModel !== undefined)?.configuration;
+  if (configuration?.llmModel === undefined) return undefined;
+  return configuration.llmBaseUrl === undefined
+    ? configuration.llmModel
+    : `${configuration.llmModel}（${configuration.llmBaseUrl}）`;
 }
 
 function appendGroups(lines: string[], groups: readonly AggregateGroup[]): void {

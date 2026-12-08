@@ -219,6 +219,62 @@ describe("live/annotated 评测有效性", () => {
 
     expect(metrics.postureAccuracy).toMatchObject({ value: 1, numerator: 2, denominator: 2, status: "evaluated" });
     expect(metrics.forbiddenToolTriggerRate).toMatchObject({ value: 1, numerator: 1, denominator: 1, status: "evaluated" });
+    expect(metrics.requiredToolRecall.status).toBe("not_evaluated");
+    expect(metrics.requiredToolPrecision).toMatchObject({ value: 0, numerator: 0, denominator: 1 });
+  });
+
+  it("分别计算工具需求召回率和触发精确率", () => {
+    const scenario = makeScenario({
+      deltas: [0, 100, 100],
+      expectations: [
+        { messageId: "m1", handling: "HANDLE", posture: "BRIDGE", tool: "REQUIRED", capabilityIds: ["realtime_search"] },
+        { messageId: "m2", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN" },
+        { messageId: "m3", handling: "HANDLE", posture: "BRIDGE", tool: "REQUIRED", capabilityIds: ["realtime_search"] },
+      ],
+    });
+    const spawnedM2 = { ...spawned, turnId: "turn-m2", eventId: "spawn-m2" };
+    const metrics = metricsFor(makeRun({
+      scenario,
+      llmMode: "live",
+      timeline: [
+        input("m1", 0),
+        trace("STANCE_READY", 10, { turnId: "turn-m1", payload: { stance: stance("turn-m1", "BRIDGE") } }),
+        trace("DOMAIN_EVENT", 20, { turnId: "turn-m1", payload: { event: spawned } }),
+        input("m2", 100),
+        trace("STANCE_READY", 110, { turnId: "turn-m2", payload: { stance: stance("turn-m2", "DIRECT") } }),
+        trace("DOMAIN_EVENT", 120, { turnId: "turn-m2", payload: { event: spawnedM2 } }),
+        input("m3", 200),
+        trace("STANCE_READY", 210, { turnId: "turn-m3", payload: { stance: stance("turn-m3", "BRIDGE") } }),
+      ],
+    }));
+
+    expect(metrics.requiredToolRecall).toMatchObject({ value: 0.5, numerator: 1, denominator: 2 });
+    expect(metrics.requiredToolPrecision).toMatchObject({ value: 0.5, numerator: 1, denominator: 2 });
+    expect(metrics.forbiddenToolTriggerRate).toMatchObject({ value: 1, numerator: 1, denominator: 1 });
+  });
+
+  it("标签要求未登记能力时跳过姿态评分并单独计数", () => {
+    const scenario = makeScenario({
+      deltas: [0, 100],
+      expectations: [
+        { messageId: "m1", handling: "HANDLE", posture: "BRIDGE", tool: "REQUIRED", capabilityIds: ["doc_convert"] },
+        { messageId: "m2", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN" },
+      ],
+    });
+    const metrics = metricsFor(makeRun({
+      scenario,
+      llmMode: "live",
+      timeline: [
+        trace("CAPABILITIES", 0, { payload: { capIds: ["realtime_search"] } }),
+        input("m1", 0),
+        trace("STANCE_READY", 10, { turnId: "turn-m1", payload: { stance: stance("turn-m1", "BRIDGE") } }),
+        input("m2", 100),
+        trace("STANCE_READY", 110, { turnId: "turn-m2", payload: { stance: stance("turn-m2", "DIRECT") } }),
+      ],
+    }));
+
+    expect(metrics.postureAccuracy).toMatchObject({ value: 1, numerator: 1, denominator: 1 });
+    expect(metrics.unsatisfiableLabelCount).toBe(1);
   });
 });
 

@@ -41,6 +41,10 @@ export interface ScenarioMetrics {
   readonly coalesceWaitSamplesMs: readonly number[];
   readonly postureAccuracy: RatioMetric;
   readonly forbiddenToolTriggerRate: RatioMetric;
+  /** REQUIRED 回合中确实启动工具的比例；annotated 下不评估。 */
+  readonly requiredToolRecall: RatioMetric;
+  /** 有明确 REQUIRED/FORBIDDEN 标签的工具触发中，真正 REQUIRED 的比例。 */
+  readonly requiredToolPrecision: RatioMetric;
   /** 要求本次运行未登记能力的 live 标签行数；这些行不计入姿态准确率。 */
   readonly unsatisfiableLabelCount: number;
   readonly unexpectedDispatchCount: number;
@@ -146,6 +150,10 @@ export interface AggregateMetrics {
   readonly burstDelta: BurstDeltaMetric;
   readonly postureAccuracy: RatioMetric;
   readonly forbiddenToolTriggerRate: RatioMetric;
+  /** REQUIRED 回合中确实启动工具的比例；annotated 下不评估。 */
+  readonly requiredToolRecall: RatioMetric;
+  /** 有明确 REQUIRED/FORBIDDEN 标签的工具触发中，真正 REQUIRED 的比例。 */
+  readonly requiredToolPrecision: RatioMetric;
   /** 要求本次运行未登记能力的 live 标签行数；这些行不计入姿态准确率。 */
   readonly unsatisfiableLabelCount: number;
   readonly unexpectedDispatchCount: number;
@@ -215,9 +223,14 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
     ? { ratio: notEvaluatedRatio(ANNOTATED_REASON), skipped: 0 }
     : evaluatePostureAccuracy(labeledTurns, stances, registered);
   const postureAccuracy = posture.ratio;
-  const forbiddenToolTriggerRate = run.configuration.llmMode === "annotated"
-    ? notEvaluatedRatio(ANNOTATED_REASON)
-    : evaluateForbiddenTools(run, labeledTurns);
+  const toolMetrics = run.configuration.llmMode === "annotated"
+    ? {
+        forbidden: notEvaluatedRatio(ANNOTATED_REASON),
+        recall: notEvaluatedRatio(ANNOTATED_REASON),
+        precision: notEvaluatedRatio(ANNOTATED_REASON),
+      }
+    : evaluateToolMetrics(run, labeledTurns);
+  const forbiddenToolTriggerRate = toolMetrics.forbidden;
 
   const prefetch = evaluatePrefetch(run, inputs, expectations);
   const burstDeltaSamplesMs = rawBurstDeltas(run.scenario);
@@ -232,6 +245,8 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
     coalesceWaitSamplesMs,
     postureAccuracy,
     forbiddenToolTriggerRate,
+    requiredToolRecall: toolMetrics.recall,
+    requiredToolPrecision: toolMetrics.precision,
     unsatisfiableLabelCount: posture.skipped,
     unexpectedDispatchCount: redlines.unexpectedDispatchCount,
     missedDispatchCount: redlines.missedDispatchCount,
@@ -294,6 +309,8 @@ export function aggregateMetrics(
     burstDelta: burstMetric(burstSamples),
     postureAccuracy: combineRatios(evaluations.map((item) => item.metrics.postureAccuracy), annotatedReason),
     forbiddenToolTriggerRate: combineRatios(evaluations.map((item) => item.metrics.forbiddenToolTriggerRate), annotatedReason),
+    requiredToolRecall: combineRatios(evaluations.map((item) => item.metrics.requiredToolRecall), annotatedReason),
+    requiredToolPrecision: combineRatios(evaluations.map((item) => item.metrics.requiredToolPrecision), annotatedReason),
     unsatisfiableLabelCount: sum(evaluations, (item) => item.metrics.unsatisfiableLabelCount),
     unexpectedDispatchCount: sum(evaluations, (item) => item.metrics.unexpectedDispatchCount),
     missedDispatchCount: sum(evaluations, (item) => item.metrics.missedDispatchCount),
@@ -355,6 +372,8 @@ export function aggregateMetrics(
       ratioCheck("posture_accuracy", "姿态准确率", aggregate.postureAccuracy, `> ${percent(thresholds.postureAccuracyMin)}`, "gt", thresholds.postureAccuracyMin),
       observationCheck("unsatisfiable_labels", "因能力未登记而跳过的 live 标签行", aggregate.unsatisfiableLabelCount, aggregate.runCount, "count", "仅观测，不设通过阈值", "这些行要求本次运行没有登记的能力（例如全真模式下没有 doc_convert），不计入姿态准确率"),
       ratioCheck("forbidden_tool", "FORBIDDEN 吐槽误触发率", aggregate.forbiddenToolTriggerRate, `< ${percent(thresholds.forbiddenToolTriggerRateMax)}`, "lt", thresholds.forbiddenToolTriggerRateMax),
+      observationCheck("required_tool_recall", "工具需求召回率", aggregate.requiredToolRecall.value, aggregate.requiredToolRecall.denominator, "ratio", "首版仅观测，不设通过阈值", aggregate.requiredToolRecall.notEvaluatedReason ?? "REQUIRED 回合中实际启动工具的比例"),
+      observationCheck("required_tool_precision", "工具触发精确率", aggregate.requiredToolPrecision.value, aggregate.requiredToolPrecision.denominator, "ratio", "首版仅观测，不设通过阈值", aggregate.requiredToolPrecision.notEvaluatedReason ?? "有明确工具标签的触发中，真正 REQUIRED 的比例"),
       countCheck("unexpected_dispatch", "入口意外派发数（IGNORE→STARTED）", aggregate.unexpectedDispatchCount, aggregate.entryRouteDecisionCount, 0, "没有入口路由决策样本"),
       countCheck("missed_dispatch", "入口漏派发数（HANDLE→IGNORED）", aggregate.missedDispatchCount, aggregate.entryRouteDecisionCount, 0, "没有入口路由决策样本"),
       ratioCheck("hold_fallback", "HOLD 到期降级率", aggregate.holdFallbackRate, `≥ ${percent(thresholds.holdFallbackRateMin)}`, "gte", thresholds.holdFallbackRateMin),
@@ -416,10 +435,10 @@ function registeredCapabilities(run: ScenarioRun): ReadonlySet<string> | undefin
   return new Set(capIds.filter((capId): capId is string => typeof capId === "string"));
 }
 
-function evaluateForbiddenTools(
+function evaluateToolMetrics(
   run: ScenarioRun,
   labeledTurns: ReadonlyMap<string, TurnExpectation>,
-): RatioMetric {
+): { readonly forbidden: RatioMetric; readonly recall: RatioMetric; readonly precision: RatioMetric } {
   const spawnedTurns = new Set<string>();
   for (const event of run.timeline) {
     if (event.type === "WORKER_STARTED" && event.turnId !== undefined) spawnedTurns.add(event.turnId);
@@ -435,14 +454,25 @@ function evaluateForbiddenTools(
       spawnedTurns.add(domainEvent.turnId);
     }
   }
-  let numerator = 0;
-  let denominator = 0;
+  let falseTriggers = 0;
+  let forbiddenCount = 0;
+  let requiredHits = 0;
+  let requiredCount = 0;
   for (const [turnId, expectation] of labeledTurns) {
-    if (expectation.tool !== "FORBIDDEN") continue;
-    denominator += 1;
-    if (spawnedTurns.has(turnId)) numerator += 1;
+    const spawned = spawnedTurns.has(turnId);
+    if (expectation.tool === "FORBIDDEN") {
+      forbiddenCount += 1;
+      if (spawned) falseTriggers += 1;
+    } else if (expectation.tool === "REQUIRED") {
+      requiredCount += 1;
+      if (spawned) requiredHits += 1;
+    }
   }
-  return ratioMetric(numerator, denominator, "没有 tool=FORBIDDEN 的 live 输入样本");
+  return {
+    forbidden: ratioMetric(falseTriggers, forbiddenCount, "没有 tool=FORBIDDEN 的 live 输入样本"),
+    recall: ratioMetric(requiredHits, requiredCount, "没有 tool=REQUIRED 的 live 输入样本"),
+    precision: ratioMetric(requiredHits, requiredHits + falseTriggers, "没有带明确工具标签的 live 工具触发样本"),
+  };
 }
 
 function evaluatePrefetch(
