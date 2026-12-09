@@ -55,6 +55,7 @@ describe("LlmTalker", () => {
     expect(requests).toHaveLength(1);
     const request = requests[0];
     expect(request?.profile).toBe("talker_chat");
+    expect(request?.disableReasoning).toBe(true);
     expect(request?.cacheableSystemPrefix).toBe("STATIC PERSONA");
     expect(request?.dynamicSystemContext).toContain("posture=BRIDGE");
     expect(request?.dynamicSystemContext).toContain("我查不了");

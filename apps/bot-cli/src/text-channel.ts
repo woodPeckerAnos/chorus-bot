@@ -1,7 +1,9 @@
-import type {
-  ChannelGateway,
-  OutboundSpeechChunk,
-  SpeechDeliveryResult,
+import { performance } from "node:perf_hooks";
+import {
+  getCurrentTurnTrace,
+  type ChannelGateway,
+  type OutboundSpeechChunk,
+  type SpeechDeliveryResult,
 } from "@chorus-bot/contracts";
 
 interface Utterance {
@@ -30,6 +32,10 @@ export class TextChannelGateway implements ChannelGateway {
   }
 
   public async pushChunk(chunk: OutboundSpeechChunk): Promise<void> {
+    const trace = getCurrentTurnTrace();
+    if (trace !== undefined && chunk.deltaText.length > 0) {
+      trace.tGatewayFirstChunk ??= performance.now();
+    }
     const utterance = this.requireUtterance(chunk.utteranceId);
     if (utterance.interrupted || utterance.finished) return;
     if (chunk.deltaText.length > 0) {

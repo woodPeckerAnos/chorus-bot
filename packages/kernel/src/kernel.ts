@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
+  createTurnLatencyTrace,
+  getCurrentTurnTrace,
+  runWithTurnTrace,
   SparkUrgencySchema,
   type CognitiveSidecar,
   type DomainEvent,
@@ -79,7 +82,10 @@ export class DefaultSilentKernel implements SilentKernel {
     readonly userText: string;
     readonly modality: "text" | "voice";
   }): Promise<StanceFrame> {
-    return this.serialize(params.sessionId, async () => {
+    // 聚合窗已在入口释放；从这里起用 ALS 隐式串联本 Turn 的前台打点。
+    // 不改 SilentKernel/Step0/Speech/Llm/Gateway 的任何业务方法签名。
+    const trace = createTurnLatencyTrace(params.sessionId, params.turnId);
+    return runWithTurnTrace(trace, () => this.serialize(params.sessionId, async () => {
       this.turnUserText.set(this.turnKey(params.sessionId, params.turnId), params.userText);
       await this.append({
         type: "USER_SPOKE",
@@ -176,17 +182,24 @@ export class DefaultSilentKernel implements SilentKernel {
         mindState,
       });
       for (const action of decision.actionsToSpawn) {
+        const savedTrace = getCurrentTurnTrace();
         void this.orchestrator.spawnAction({
           sessionId: params.sessionId,
           action,
           recentTurns,
           onWorkerUpdate: async (update) => {
-            await this.handleWorkerUpdate(params.sessionId, update);
+            // WorkerPool 边界仍靠 actionId 关联；这里只显式恢复诊断上下文，
+            // 不让后台回调串到之后新建的其他 Turn。
+            if (savedTrace === undefined) {
+              await this.handleWorkerUpdate(params.sessionId, update);
+            } else {
+              await runWithTurnTrace(savedTrace, () => this.handleWorkerUpdate(params.sessionId, update));
+            }
           },
         }).catch(this.onBackgroundError);
       }
       return stance;
-    });
+    }));
   }
 
   public handleWorkerUpdate(sessionId: string, update: WorkerStepUpdate): Promise<MindState | null> {

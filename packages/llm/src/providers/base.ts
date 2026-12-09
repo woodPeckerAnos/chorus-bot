@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import { parseStructuredOutputAsync } from "../structured.js";
+import { markLlmFirstContent } from "../trace.js";
 import type {
   LlmClient,
   LlmCompletionRequest,
@@ -57,6 +58,9 @@ export abstract class BaseLlmClient implements LlmClient {
   public async *streamChat(request: StreamChatRequest): AsyncIterable<string> {
     for await (const event of this.streamCompletion(request)) {
       if (event.type === "text") {
+        if (event.text.length > 0) {
+          markLlmFirstContent();
+        }
         yield event.text;
       }
     }

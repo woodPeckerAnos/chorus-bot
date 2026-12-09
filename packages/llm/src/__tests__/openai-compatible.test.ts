@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { StructuredOutputError } from "../errors.js";
 import { OpenAICompatibleClient } from "../providers/openai-compatible.js";
 import type { LlmCompletionStreamEvent, StreamChatRequest } from "../types.js";
 
@@ -79,6 +80,31 @@ describe("OpenAICompatibleClient", () => {
       response_format: { type: "json_object" },
       reasoning_effort: "none",
     });
+  });
+
+  it("surfaces malformed structured JSON without an implicit retry", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        choices: [
+          {
+            message: { content: 'prefix {"city":"Paris", trailing', tool_calls: [] },
+            finish_reason: "stop",
+          },
+        ],
+      }),
+    );
+    const client = new OpenAICompatibleClient({ model: "test-model", fetch: fetchMock as typeof fetch });
+
+    await expect(client.generateStructured({
+      profile: "step0_fast",
+      systemPrompt: "Extract a city",
+      messages: [],
+      schema: z.object({ city: z.string() }),
+      schemaName: "City",
+    })).rejects.toBeInstanceOf(StructuredOutputError);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toMatchObject({ response_format: { type: "json_object" } });
   });
 
   it("maps tool definitions and parses non-streaming tool calls", async () => {

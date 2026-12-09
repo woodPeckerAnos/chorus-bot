@@ -114,6 +114,7 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
     "",
   ];
   appendGroups(lines, report.aggregate.groups);
+  appendTtftDetails(lines, report.aggregate);
 
   lines.push("## 分类场景指标", "");
   for (const category of report.categories) {
@@ -124,6 +125,7 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
       "",
     );
     appendGroups(lines, category.metrics.groups);
+    appendTtftDetails(lines, category.metrics);
   }
 
   lines.push("## 每次运行的最终状态与全部违规", "");
@@ -162,6 +164,22 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
     }
     lines.push("");
   }
+
+  lines.push("## Top 10 最慢回合", "");
+  if (report.aggregate.top10SlowestTurns.length === 0) {
+    lines.push("没有有效 TTFT 回合样本。", "");
+  } else {
+    lines.push(
+      "| scenarioId | turnId | posture | 总 TTFT | t_step0 | t_queue_to_talker | t_talker_first_token | t_guard_buffer | step0Attempts | step0FallbackUsed | holdWaitMs | droppedReasoningChars | outputGuardBufferedChars |",
+      "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |",
+    );
+    for (const turn of report.aggregate.top10SlowestTurns) {
+      lines.push(
+        `| ${cell(turn.scenarioId)} | ${cell(turn.turnId)} | ${cell(turn.posture)} | ${formatValue(turn.totalTtftMs, "ms")} | ${formatValue(turn.step0Ms, "ms")} | ${formatValue(turn.queueToTalkerMs, "ms")} | ${formatValue(turn.talkerFirstTokenMs, "ms")} | ${formatValue(turn.guardBufferMs, "ms")} | ${formatNullableNumber(turn.step0Attempts)} | ${turn.step0FallbackUsed === null ? "—" : String(turn.step0FallbackUsed)} | ${formatValue(turn.holdWaitMs, "ms")} | ${formatNullableNumber(turn.droppedReasoningChars)} | ${formatNullableNumber(turn.outputGuardBufferedChars)} |`,
+      );
+    }
+    lines.push("");
+  }
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
@@ -190,6 +208,38 @@ function appendGroups(lines: string[], groups: readonly AggregateGroup[]): void 
   }
 }
 
+function appendTtftDetails(lines: string[], metrics: AggregateMetrics): void {
+  const rows = [
+    { label: "总 TTFT", metric: metrics.firstChunkTtft },
+    { label: "t_step0", metric: metrics.ttftSegments.step0 },
+    { label: "t_queue_to_talker", metric: metrics.ttftSegments.queueToTalker },
+    { label: "t_talker_first_token", metric: metrics.ttftSegments.talkerFirstToken },
+    { label: "t_guard_buffer", metric: metrics.ttftSegments.guardBuffer },
+  ];
+  lines.push(
+    "### 首 chunk TTFT 总时延与四段分解",
+    "",
+    "| 指标 | 样本数 | P50 | P95 | Max(P100) |",
+    "| --- | ---: | ---: | ---: | ---: |",
+  );
+  for (const row of rows) {
+    lines.push(
+      `| ${row.label} | ${row.metric.sampleCount} | ${formatValue(row.metric.p50Ms, "ms")} | ${formatValue(row.metric.p95Ms, "ms")} | ${formatValue(row.metric.maxMs, "ms")} |`,
+    );
+  }
+  lines.push(
+    "",
+    "### 首 chunk TTFT 五档分桶",
+    "",
+    "| 分桶 | 样本数 | 占比 |",
+    "| --- | ---: | ---: |",
+  );
+  for (const bucket of metrics.ttftBuckets) {
+    lines.push(`| ${bucket.label} | ${bucket.sampleCount} | ${formatValue(bucket.ratio, "ratio")} |`);
+  }
+  lines.push("");
+}
+
 function formatValue(value: number | null, unit: "ms" | "ratio" | "count" | "score"): string {
   if (value === null) return "—";
   if (unit === "ratio") return `${(value * 100).toFixed(2)}%`;
@@ -200,6 +250,10 @@ function formatValue(value: number | null, unit: "ms" | "ratio" | "count" | "sco
 
 function formatRatio(numerator: number | null, denominator: number | null): string {
   return numerator === null || denominator === null ? "—" : `${numerator}/${denominator}`;
+}
+
+function formatNullableNumber(value: number | null): string {
+  return value === null ? "—" : String(value);
 }
 
 function statusLabel(status: "pass" | "fail" | "not_evaluated"): string {

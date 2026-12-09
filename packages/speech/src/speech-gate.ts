@@ -1,11 +1,16 @@
-import type {
-  ChannelGateway,
-  MindState,
-  SparkItem,
-  SpeechDeliveryResult,
-  StanceFrame,
+import { performance } from "node:perf_hooks";
+import {
+  getCurrentTurnTrace,
+  runWithTurnTrace,
+  type ChannelGateway,
+  type MindState,
+  type SparkItem,
+  type SpeechDeliveryResult,
+  type StanceFrame,
+  type TurnLatencyTrace,
 } from "@chorus-bot/contracts";
 import { DeterministicOutputGuard } from "./output-gate/output-guard.js";
+import { StreamingOutputGuard } from "./output-gate/streaming-output-guard.js";
 
 /** 表达层使用的精简对话轮次，不依赖 kernel 的消息类型。 */
 export interface SpeechConversationTurn {
@@ -113,6 +118,8 @@ interface PendingHold {
   timerHandle: unknown;
   readonly userText?: string;
   readonly consumedSparkIds: readonly string[];
+  readonly trace?: TurnLatencyTrace;
+  readonly scheduledAt: number;
 }
 
 interface ActiveUtterance {
@@ -154,57 +161,11 @@ const defaultScheduler: SpeechScheduler = {
   },
 };
 
-/**
- * 把模型增量按“完整短句”交给 OutputGuard。
- *
- * 为什么不能简单逐 chunk 正则：占位符和禁用语可能被模型拆在任意两个 chunk
- * 之间，例如 "{{slot_" + "name}}"。短句缓冲既保留流式输出，又确保检查器
- * 看到的永远是可以安全判定的文本；遇句号等边界即释放，不等整篇回答完成。
- */
-class GuardedChunkStream {
-  private buffer = "";
-
-  public constructor(
-    private readonly guard: OutputGuard,
-    private readonly stance: StanceFrame,
-    private readonly mindState: MindState,
-  ) {}
-
-  public push(rawChunk: string): string {
-    this.buffer += rawChunk;
-    let end = 0;
-    for (let index = 0; index < this.buffer.length; index += 1) {
-      if ("。！？!?；;\n".includes(this.buffer[index] ?? "")) {
-        end = index + 1;
-      }
-    }
-    if (end === 0) {
-      return "";
-    }
-    const complete = this.buffer.slice(0, end);
-    this.buffer = this.buffer.slice(end);
-    return this.validate(complete);
-  }
-
-  public flush(): string {
-    const rest = this.buffer;
-    this.buffer = "";
-    return this.validate(rest);
-  }
-
-  private validate(rawText: string): string {
-    if (rawText.length === 0) {
-      return "";
-    }
-    const result = this.guard.validateAndHydrate({
-      rawText,
-      stance: this.stance,
-      mindState: this.mindState,
-    });
-    // 有违规的短句整句不进入渠道。result.text 已做清理，但继续播其中残余
-    // 片段可能改变语义；宁可要求补充信息，也不能把猜测或未知占位符落屏。
-    return result.ok ? result.text : "";
-  }
+function runWithSavedTrace<T>(
+  trace: TurnLatencyTrace | undefined,
+  operation: () => T,
+): T {
+  return trace === undefined ? operation() : runWithTurnTrace(trace, operation);
 }
 
 /**
@@ -325,18 +286,21 @@ export class DefaultSpeechGate implements SpeechGate {
 
       const pendingHold = session.pendingHold;
       if (input.triggerReason === "WORKER_DONE" && pendingHold !== undefined) {
-        // HOLD 到期前的完成事件是唯一出口：清 timer 后强制 DIRECT，并把
-        // pendingHold 先置空，随后重复 DONE、timer 回调都无法再触发第二次。
+        // HOLD 到期前的完成事件是唯一出口：记录实际等待、清 timer 后强制
+        // DIRECT。随后重复 DONE、timer 回调都无法再触发第二次或重复累计。
+        this.recordHoldWait(pendingHold);
         this.clearPendingHold(session);
         const stance = this.stanceForResponse(session, input.mindState, "DIRECT");
         if (stance !== undefined) {
-          await this.startResponse(session, {
-            stance,
-            mindState: input.mindState,
-            userText: pendingHold.userText,
-            consumedSparkIds: pendingHold.consumedSparkIds,
-            abortReason: "WORKER_DONE_VERSION_FENCE",
-          });
+          await runWithSavedTrace(pendingHold.trace, () =>
+            this.startResponse(session, {
+              stance,
+              mindState: input.mindState,
+              userText: pendingHold.userText,
+              consumedSparkIds: pendingHold.consumedSparkIds,
+              abortReason: "WORKER_DONE_VERSION_FENCE",
+            }),
+          );
         }
         return;
       }
@@ -512,36 +476,52 @@ export class DefaultSpeechGate implements SpeechGate {
     consumedSparkIds: readonly string[],
   ): void {
     const id = ++this.holdSequence;
+    const trace = getCurrentTurnTrace();
     const pending: PendingHold = {
       id,
       timerHandle: undefined,
       ...(userText !== undefined ? { userText } : {}),
       consumedSparkIds,
+      ...(trace !== undefined ? { trace } : {}),
+      scheduledAt: performance.now(),
     };
     const timerHandle = this.scheduler.setTimeout(() => {
-      const run = this.enqueue(session.sessionId, async (current) => {
-        if (current.pendingHold?.id !== id) {
-          return;
-        }
-        current.pendingHold = undefined;
-        const latest = current.latestMindState;
-        if (latest === undefined) {
-          return;
-        }
-        // HOLD 到期只把同一份决策改为 BRIDGE；turnId 保持不变，但 utterance
-        // generation 会递增，后续 DONE 不会再次触发 DIRECT 完整回答。
-        await this.startResponse(current, {
-          stance: { ...stance, posture: "BRIDGE" },
-          mindState: latest,
-          userText: pending.userText,
-          consumedSparkIds: pending.consumedSparkIds,
-          abortReason: "HOLD_TIMEOUT",
-        });
-      });
+      const run = runWithSavedTrace(pending.trace, () =>
+        this.enqueue(session.sessionId, async (current) => {
+          if (current.pendingHold?.id !== id) {
+            return;
+          }
+          this.recordHoldWait(pending);
+          current.pendingHold = undefined;
+          const latest = current.latestMindState;
+          if (latest === undefined) {
+            return;
+          }
+          // HOLD 到期只把同一份决策改为 BRIDGE；turnId 保持不变，但 utterance
+          // generation 会递增，后续 DONE 不会再次触发 DIRECT 完整回答。
+          await this.startResponse(current, {
+            stance: { ...stance, posture: "BRIDGE" },
+            mindState: latest,
+            userText: pending.userText,
+            consumedSparkIds: pending.consumedSparkIds,
+            abortReason: "HOLD_TIMEOUT",
+          });
+        }),
+      );
       run.catch(this.reportError);
     }, stance.holdTimeoutMs);
     pending.timerHandle = timerHandle;
     session.pendingHold = pending;
+  }
+
+  private recordHoldWait(pending: PendingHold): void {
+    if (pending.trace === undefined) {
+      return;
+    }
+    pending.trace.holdWaitMs += Math.max(
+      0,
+      performance.now() - pending.scheduledAt,
+    );
   }
 
   private clearPendingHold(session: SessionState): void {
@@ -677,33 +657,27 @@ export class DefaultSpeechGate implements SpeechGate {
   }
 
   private async pump(session: SessionState, active: ActiveUtterance): Promise<void> {
-    const guarded = new GuardedChunkStream(
+    const guarded = new StreamingOutputGuard(
       this.outputGuard,
       active.stance,
       active.mindState,
     );
-    // 留一个已检查 chunk 做 lookahead，最后一个真实文本 chunk 才能携带
-    // isFinal=true；不在 finish 前额外向渠道塞空字符串。
-    let pendingChunk = "";
     let deliveredGuardedText = false;
 
     const pushGuarded = async (text: string): Promise<boolean> => {
       if (text.length === 0) {
         return true;
       }
-      if (pendingChunk.length > 0) {
-        if (!this.isCurrent(session, active)) {
-          return false;
-        }
-        await this.gateway.pushChunk({
-          utteranceId: active.utteranceId,
-          turnId: active.turnId,
-          deltaText: pendingChunk,
-          isFinal: false,
-        });
-        deliveredGuardedText = true;
+      if (!this.isCurrent(session, active)) {
+        return false;
       }
-      pendingChunk = text;
+      await this.gateway.pushChunk({
+        utteranceId: active.utteranceId,
+        turnId: active.turnId,
+        deltaText: text,
+        isFinal: false,
+      });
+      deliveredGuardedText = true;
       return this.isCurrent(session, active);
     };
 
@@ -716,7 +690,12 @@ export class DefaultSpeechGate implements SpeechGate {
         recentTurns,
         signal: active.controller.signal,
       };
-      for await (const rawChunk of this.talker.streamReply(request)) {
+      const trace = getCurrentTurnTrace();
+      if (trace !== undefined && trace.tTalkerDispatch === undefined) {
+        trace.tTalkerDispatch = performance.now();
+      }
+      const reply = this.talker.streamReply(request);
+      for await (const rawChunk of reply) {
         if (!this.isCurrent(session, active)) {
           return;
         }
@@ -731,19 +710,16 @@ export class DefaultSpeechGate implements SpeechGate {
         return;
       }
 
-      if (!deliveredGuardedText && pendingChunk.length === 0) {
-        // 所有候选句都被拦截时，仍提供一个不含能力否认、事实猜测或
-        // 占位符的确定性安全回退，避免 begin 后静默 finish。
-        pendingChunk = "请补充关键细节，以便基于已确认的信息准确回答。";
-      }
-      if (pendingChunk.length > 0) {
-        await this.gateway.pushChunk({
-          utteranceId: active.utteranceId,
-          turnId: active.turnId,
-          deltaText: pendingChunk,
-          isFinal: true,
-        });
-        pendingChunk = "";
+      if (!deliveredGuardedText) {
+        // 合法 slot 水合为空或 Talker 没有正文时，沿用确定性安全回退，
+        // 避免 begin 后静默 finish；回退本身同样是普通非 final 增量。
+        if (
+          !(await pushGuarded(
+            "请补充关键细节，以便基于已确认的信息准确回答。",
+          ))
+        ) {
+          return;
+        }
       }
       if (!this.isCurrent(session, active)) {
         return;

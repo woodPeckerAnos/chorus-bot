@@ -23,6 +23,7 @@
     "clean": "rm -rf dist tsconfig.tsbuildinfo"
   },
   "dependencies": {
+    "@chorus-bot/contracts": "workspace:*",
     "zod": "^3.25.76"
   }
 }

@@ -1,12 +1,13 @@
 import { performance } from "node:perf_hooks";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import type {
-  ChannelGateway,
-  CognitiveSidecar,
-  DomainEvent,
-  OutboundSpeechChunk,
-  SpeechDeliveryResult,
+import {
+  getCurrentTurnTrace,
+  type ChannelGateway,
+  type CognitiveSidecar,
+  type DomainEvent,
+  type OutboundSpeechChunk,
+  type SpeechDeliveryResult,
 } from "@chorus-bot/contracts";
 import {
   DefaultCapabilityRegistry,
@@ -365,12 +366,15 @@ class TracedGateway implements ChannelGateway {
       modality: "text",
       idlePushThresholdMs,
       beforePush: (chunk) => {
+        const turnTrace = getCurrentTurnTrace();
         recorder.record("GATEWAY_CHUNK", {
           turnId: chunk.turnId,
           payload: {
             utteranceId: chunk.utteranceId,
             deltaText: chunk.deltaText,
             isFinal: chunk.isFinal,
+            // 只在首块会含完整时间字段；后续快照用于诊断也不会改变业务协议。
+            ...(turnTrace === undefined ? {} : { turnLatencyTrace: { ...turnTrace } }),
           },
         });
       },

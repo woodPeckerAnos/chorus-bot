@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { Tier1RouterCard } from "@chorus-bot/contracts";
+import {
+  createTurnLatencyTrace,
+  getCurrentTurnTrace,
+  runWithTurnTrace,
+  type Tier1RouterCard,
+} from "@chorus-bot/contracts";
 import { FakeLlmClient } from "@chorus-bot/llm";
 import { DefaultStep0Router } from "../step0-router.js";
 
@@ -61,5 +66,43 @@ describe("DefaultStep0Router", () => {
       actionsToCancel: [],
       missingCapabilities: [],
     });
+  });
+
+  it("结构化校验失败时安全降级并写入 trace，不向上抛异常", async () => {
+    const llm = new FakeLlmClient({ structured: [{ not: "a decision" }] });
+    const trace = createTurnLatencyTrace("session-fallback", "turn-fallback");
+    const result = await runWithTurnTrace(trace, () => new DefaultStep0Router(llm).decide({
+      userText: "随便聊聊",
+      recentTurns: [],
+      activeActions: [],
+      routerCards: cards,
+    }));
+
+    expect(result).toEqual({
+      posture: "DIRECT",
+      holdTimeoutMs: 0,
+      actionsToSpawn: [],
+      actionsToCancel: [],
+      missingCapabilities: [],
+    });
+    expect(trace.step0Attempts).toBe(1);
+    expect(trace.step0FallbackUsed).toBe(true);
+    expect(trace.tStep0End).toBeGreaterThanOrEqual(trace.tStep0Start ?? 0);
+    expect(getCurrentTurnTrace()).toBeUndefined();
+  });
+
+  it("Step 0 超时同样确定性降级，不产生未捕获异常", async () => {
+    const llm = new FakeLlmClient({
+      delayMs: 100,
+      structured: [{ posture: "HOLD" }],
+    });
+    const result = await new DefaultStep0Router(llm, { timeoutMs: 5 }).decide({
+      userText: "天气如何",
+      recentTurns: [],
+      activeActions: [],
+      routerCards: cards,
+    });
+    expect(result.posture).toBe("DIRECT");
+    expect(result.actionsToSpawn).toEqual([]);
   });
 });

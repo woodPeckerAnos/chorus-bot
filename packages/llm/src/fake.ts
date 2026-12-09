@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { abortableDelay, throwIfAborted } from "./abort.js";
 import { LlmError } from "./errors.js";
+import { markLlmFirstContent, markLlmFirstRawSse } from "./trace.js";
 import type {
   LlmClient,
   StreamChatRequest,
@@ -67,6 +68,14 @@ async function nextWithAbort<T>(
       },
     );
   });
+}
+
+/** 与真实文本流一致：首个非空正文事件同时具备 raw-SSE 与正文时间点。 */
+function markFakeContentChunk(chunk: string): void {
+  if (chunk.length > 0) {
+    markLlmFirstRawSse();
+    markLlmFirstContent();
+  }
 }
 
 /** 确定性测试替身：每类响应拥有独立 FIFO 队列，不会隐式调用网络。 */
@@ -166,6 +175,7 @@ export class FakeLlmClient implements LlmClient {
     throwIfAborted(request.signal);
 
     if (typeof response === "string") {
+      markFakeContentChunk(response);
       yield response;
       return;
     }
@@ -173,6 +183,7 @@ export class FakeLlmClient implements LlmClient {
       for (const chunk of response) {
         throwIfAborted(request.signal);
         await abortableDelay(this.delayMs, request.signal);
+        markFakeContentChunk(chunk);
         yield chunk;
       }
       return;
@@ -186,6 +197,7 @@ export class FakeLlmClient implements LlmClient {
       }
       throwIfAborted(request.signal);
       await abortableDelay(this.delayMs, request.signal);
+      markFakeContentChunk(result.value);
       yield result.value;
     }
   }

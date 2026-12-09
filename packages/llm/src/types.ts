@@ -46,6 +46,7 @@ export interface StreamChatRequest extends RequestBase {
   readonly dynamicSystemContext?: string;
   readonly temperature?: number;
   readonly maxOutputTokens?: number;
+  readonly disableReasoning?: boolean;
   /** 原样合并到静态 system 消息，供不同上游标注 prompt cache。 */
   readonly cacheableSystemPrefixMetadata?: LlmProviderMetadata;
   /** 原样合并到动态 system 消息；通常动态部分不应标注为长期缓存。 */

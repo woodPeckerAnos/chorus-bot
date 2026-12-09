@@ -260,6 +260,9 @@ importers:
 
   packages/llm:
     dependencies:
+      '@chorus-bot/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       zod:
         specifier: ^3.25.76
         version: 3.25.76

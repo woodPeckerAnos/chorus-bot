@@ -78,6 +78,7 @@ export class LlmTalker implements Talker {
   public buildLlmRequest(request: TalkerRequest): StreamChatRequest {
     return {
       profile: "talker_chat",
+      disableReasoning: true,
       cacheableSystemPrefix: this.cacheableSystemPrefix,
       dynamicSystemContext: buildDynamicSystemContext(
         request.stance,

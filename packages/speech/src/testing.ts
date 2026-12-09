@@ -1,7 +1,8 @@
-import type {
-  ChannelGateway,
-  OutboundSpeechChunk,
-  SpeechDeliveryResult,
+import {
+  getCurrentTurnTrace,
+  type ChannelGateway,
+  type OutboundSpeechChunk,
+  type SpeechDeliveryResult,
 } from "@chorus-bot/contracts";
 import type { Talker, TalkerRequest } from "./speech-gate.js";
 
@@ -55,6 +56,12 @@ export class MockChannelGateway implements ChannelGateway {
   }
 
   public async pushChunk(chunk: OutboundSpeechChunk): Promise<void> {
+    if (chunk.deltaText.length > 0) {
+      const trace = getCurrentTurnTrace();
+      if (trace !== undefined && trace.tGatewayFirstChunk === undefined) {
+        trace.tGatewayFirstChunk = performance.now();
+      }
+    }
     if (!this.pushedText.has(chunk.utteranceId) || this.closed.has(chunk.utteranceId)) {
       throw new Error(`Push on closed utterance: ${chunk.utteranceId}`);
     }

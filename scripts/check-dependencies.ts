@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const matrix: Record<string, readonly string[]> = {
   "packages/contracts": [],
-  "packages/llm": [],
+  "packages/llm": ["@chorus-bot/contracts"],
   "packages/store": ["@chorus-bot/contracts"],
   "packages/capabilities": ["@chorus-bot/contracts", "@chorus-bot/store"],
   "packages/kernel": [
@@ -52,7 +52,7 @@ if (violations.length > 0) {
   console.error(["架构依赖边界校验失败：", ...violations.map((item) => `  - ${item}`)].join("\n"));
   process.exitCode = 1;
 } else {
-  console.log("架构依赖边界校验通过：contracts/llm 无内部依赖，speech 无法越权访问 store/capabilities/kernel。");
+  console.log("架构依赖边界校验通过：llm 仅依赖 contracts，speech 无法越权访问 store/capabilities/kernel。");
 }
 
 async function listTypeScript(directory: string): Promise<string[]> {

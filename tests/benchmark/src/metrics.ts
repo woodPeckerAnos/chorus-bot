@@ -25,6 +25,48 @@ export interface LatencyMetric {
   readonly p95Ms: number | null;
 }
 
+/** TTFT 及其分段额外展示 Max（nearest-rank P100）；不改变 Step0/Prefetch 的既有结构。 */
+export interface TtftLatencyMetric extends LatencyMetric {
+  readonly maxMs: number | null;
+}
+
+export interface TtftSegmentMetrics {
+  readonly step0: TtftLatencyMetric;
+  readonly queueToTalker: TtftLatencyMetric;
+  readonly talkerFirstToken: TtftLatencyMetric;
+  readonly guardBuffer: TtftLatencyMetric;
+}
+
+export type TtftBucketKey = "lt_1s" | "1s_to_2s" | "2s_to_4s" | "4s_to_8s" | "gte_8s";
+export type TtftBucketLabel = "<1s" | "[1,2)s" | "[2,4)s" | "[4,8)s" | ">=8s";
+
+export interface TtftBucket {
+  readonly key: TtftBucketKey;
+  readonly label: TtftBucketLabel;
+}
+
+export interface TtftBucketMetric extends TtftBucket {
+  readonly sampleCount: number;
+  readonly ratio: number | null;
+}
+
+/** 一个具有有效总 TTFT 的回合；缺少 turnLatencyTrace 时诊断字段为 null，绝不补零。 */
+export interface TurnTtftSample {
+  readonly scenarioId: string;
+  readonly turnId: string;
+  readonly posture: StanceFrame["posture"];
+  readonly totalTtftMs: number;
+  readonly step0Ms: number | null;
+  readonly queueToTalkerMs: number | null;
+  readonly talkerFirstTokenMs: number | null;
+  readonly guardBufferMs: number | null;
+  readonly step0Attempts: number | null;
+  readonly step0FallbackUsed: boolean | null;
+  readonly holdWaitMs: number | null;
+  readonly droppedReasoningChars: number | null;
+  readonly outputGuardBufferedChars: number | null;
+}
+
 export interface BurstDeltaMetric {
   readonly sampleCount: number;
   readonly p50Ms: number | null;
@@ -34,8 +76,9 @@ export interface BurstDeltaMetric {
 export interface ScenarioMetrics {
   readonly step0: LatencyMetric;
   readonly step0SamplesMs: readonly number[];
-  readonly firstChunkTtft: LatencyMetric;
+  readonly firstChunkTtft: TtftLatencyMetric;
   readonly firstChunkTtftSamplesMs: readonly number[];
+  readonly turnTtftSamples: readonly TurnTtftSample[];
   /** 聚合窗口额外增加的等待：INPUT_STARTED 减去首个分片到达时刻。 */
   readonly coalesceWait: LatencyMetric;
   readonly coalesceWaitSamplesMs: readonly number[];
@@ -143,7 +186,10 @@ export interface AggregateMetrics {
   readonly realRunCount: number;
   readonly syntheticRunCount: number;
   readonly step0: LatencyMetric;
-  readonly firstChunkTtft: LatencyMetric;
+  readonly firstChunkTtft: TtftLatencyMetric;
+  readonly ttftSegments: TtftSegmentMetrics;
+  readonly ttftBuckets: readonly TtftBucketMetric[];
+  readonly top10SlowestTurns: readonly TurnTtftSample[];
   readonly coalesceWait: LatencyMetric;
   readonly prefetchDuration: LatencyMetric;
   readonly prefetchOver80msCount: number;
@@ -178,6 +224,22 @@ export interface AggregateMetrics {
 
 const ANNOTATED_REASON = "not_evaluated: annotated 模式只回放黄金标签/预标注，不代表模型路由或工具决策准确率";
 
+const TTFT_BUCKETS = [
+  { key: "lt_1s", label: "<1s", minMs: 0, maxMs: 1_000 },
+  { key: "1s_to_2s", label: "[1,2)s", minMs: 1_000, maxMs: 2_000 },
+  { key: "2s_to_4s", label: "[2,4)s", minMs: 2_000, maxMs: 4_000 },
+  { key: "4s_to_8s", label: "[4,8)s", minMs: 4_000, maxMs: 8_000 },
+  { key: "gte_8s", label: ">=8s", minMs: 8_000, maxMs: Number.POSITIVE_INFINITY },
+] as const;
+
+/** 五档均采用下闭上开；负数和 NaN/Infinity 不是有效 TTFT 样本。 */
+export function ttftBucket(ttftMs: number): TtftBucket {
+  if (!Number.isFinite(ttftMs) || ttftMs < 0) throw new RangeError("TTFT 必须是非负有限数");
+  const bucket = TTFT_BUCKETS.find((item) => ttftMs >= item.minMs && ttftMs < item.maxMs);
+  if (bucket === undefined) throw new RangeError("TTFT 无法分桶");
+  return { key: bucket.key, label: bucket.label };
+}
+
 /** 排序后的 nearest-rank：索引为 ceil(p * n) - 1；空样本返回 null。 */
 export function nearestRankPercentile(values: readonly number[], p: number): number | null {
   if (values.length === 0) return null;
@@ -194,6 +256,7 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
 
   const step0SamplesMs: number[] = [];
   const firstChunkTtftSamplesMs: number[] = [];
+  const turnTtftSamples: TurnTtftSample[] = [];
   const coalesceWaitSamplesMs: number[] = [];
   for (const [turnId, input] of inputs) {
     const stance = stances.get(turnId);
@@ -204,7 +267,6 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
     const arrival = arrivals.get(turnId) ?? input;
     const wait = input.event.tMs - arrival.event.tMs;
     if (Number.isFinite(wait) && wait > 0) coalesceWaitSamplesMs.push(wait);
-    if (stance.stance.posture !== "DIRECT" && stance.stance.posture !== "BRIDGE") continue;
     const chunk = run.timeline.find((event, index) =>
       index > input.index &&
       event.turnId === turnId &&
@@ -214,7 +276,15 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
     );
     if (chunk === undefined) continue;
     const ttft = chunk.tMs - arrival.event.tMs;
-    if (Number.isFinite(ttft) && ttft >= 0) firstChunkTtftSamplesMs.push(ttft);
+    if (!Number.isFinite(ttft) || ttft < 0) continue;
+    firstChunkTtftSamplesMs.push(ttft);
+    turnTtftSamples.push(makeTurnTtftSample(
+      run.scenario.scenarioId,
+      turnId,
+      stance.stance.posture,
+      ttft,
+      chunk.payload?.["turnLatencyTrace"],
+    ));
   }
 
   const labeledTurns = observedLabeledTurns(run.timeline, expectations);
@@ -239,8 +309,9 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
   return {
     step0: latencyMetric(step0SamplesMs),
     step0SamplesMs,
-    firstChunkTtft: latencyMetric(firstChunkTtftSamplesMs),
+    firstChunkTtft: ttftLatencyMetric(firstChunkTtftSamplesMs),
     firstChunkTtftSamplesMs,
+    turnTtftSamples,
     coalesceWait: latencyMetric(coalesceWaitSamplesMs),
     coalesceWaitSamplesMs,
     postureAccuracy,
@@ -289,6 +360,7 @@ export function aggregateMetrics(
 ): AggregateMetrics {
   const step0Samples = evaluations.flatMap((item) => [...item.metrics.step0SamplesMs]);
   const ttftSamples = evaluations.flatMap((item) => [...item.metrics.firstChunkTtftSamplesMs]);
+  const turnTtftSamples = evaluations.flatMap((item) => [...item.metrics.turnTtftSamples]);
   const coalesceWaitSamples = evaluations.flatMap((item) => [...item.metrics.coalesceWaitSamplesMs]);
   const prefetchSamples = evaluations.flatMap((item) => [...item.metrics.prefetchDurationSamplesMs]);
   const burstSamples = evaluations.flatMap((item) => [...item.metrics.burstDeltaSamplesMs]);
@@ -302,7 +374,12 @@ export function aggregateMetrics(
     realRunCount: evaluations.filter((item) => item.scenario.provenance === "qqbot-dsh").length,
     syntheticRunCount: evaluations.filter((item) => item.scenario.provenance === "synthetic").length,
     step0: latencyMetric(step0Samples),
-    firstChunkTtft: latencyMetric(ttftSamples),
+    firstChunkTtft: ttftLatencyMetric(ttftSamples),
+    ttftSegments: aggregateTtftSegments(turnTtftSamples),
+    ttftBuckets: ttftBucketMetrics(ttftSamples),
+    top10SlowestTurns: [...turnTtftSamples]
+      .sort((left, right) => right.totalTtftMs - left.totalTtftMs)
+      .slice(0, 10),
     coalesceWait: latencyMetric(coalesceWaitSamples),
     prefetchDuration: latencyMetric(prefetchSamples),
     prefetchOver80msCount: sum(evaluations, (item) => item.metrics.prefetchOver80msCount),
@@ -357,6 +434,7 @@ export function aggregateMetrics(
       latencyCheck("step0_p95", "Step 0 P95", aggregate.step0.p95Ms, aggregate.step0.sampleCount, thresholds.step0P95MaxMs, "p95", "<"),
       observationCheck("ttft_p50", "首 chunk TTFT P50", aggregate.firstChunkTtft.p50Ms, aggregate.firstChunkTtft.sampleCount, "ms", "首版仅观测，不设通过阈值", "TTFT 首版只约束 P95；P50 仅展示观测值"),
       latencyCheck("ttft_p95", "首 chunk TTFT P95", aggregate.firstChunkTtft.p95Ms, aggregate.firstChunkTtft.sampleCount, thresholds.firstChunkP95MaxMs, "p95", "<"),
+      observationCheck("ttft_max", "首 chunk TTFT Max(P100)", aggregate.firstChunkTtft.maxMs, aggregate.firstChunkTtft.sampleCount, "ms", "仅观测，不设通过阈值", "Max 使用 nearest-rank P100；空样本不判通过"),
       observationCheck("coalesce_wait_p95", "聚合窗额外等待 P95", aggregate.coalesceWait.p95Ms, aggregate.coalesceWait.sampleCount, "ms", "选窗观测，不设通过阈值", "仅在开启聚合窗时产生；用于比较防抖带来的额外响应延迟"),
       latencyCheck("prefetch_p50", "Prefetch P50", aggregate.prefetchDuration.p50Ms, aggregate.prefetchDuration.sampleCount, thresholds.prefetchP50MaxMs, "p50"),
       latencyCheck("prefetch_p95", "Prefetch P95", aggregate.prefetchDuration.p95Ms, aggregate.prefetchDuration.sampleCount, thresholds.prefetchP95MaxMs),
@@ -593,11 +671,155 @@ function rawBurstDeltas(scenario: BenchmarkScenario): number[] {
   return deltas;
 }
 
+interface ValidatedTurnLatencyTrace {
+  readonly tIngress: number;
+  readonly step0Attempts: number;
+  readonly step0FallbackUsed: boolean;
+  readonly holdWaitMs: number;
+  readonly droppedReasoningChars: number;
+  readonly outputGuardBufferedChars: number;
+  readonly tStep0Start?: number;
+  readonly tStep0End?: number;
+  readonly tTalkerDispatch?: number;
+  readonly tLlmFirstRawSse?: number;
+  readonly tLlmFirstContent?: number;
+  readonly tGatewayFirstChunk?: number;
+}
+
+function makeTurnTtftSample(
+  scenarioId: string,
+  turnId: string,
+  posture: StanceFrame["posture"],
+  totalTtftMs: number,
+  rawTrace: unknown,
+): TurnTtftSample {
+  const trace = parseTurnLatencyTrace(rawTrace);
+  return {
+    scenarioId,
+    turnId,
+    posture,
+    totalTtftMs,
+    step0Ms: nonNegativeElapsed(trace?.tStep0End, trace?.tIngress),
+    queueToTalkerMs: nonNegativeElapsed(trace?.tTalkerDispatch, trace?.tStep0End, trace?.holdWaitMs),
+    talkerFirstTokenMs: nonNegativeElapsed(trace?.tLlmFirstContent, trace?.tTalkerDispatch),
+    guardBufferMs: nonNegativeElapsed(trace?.tGatewayFirstChunk, trace?.tLlmFirstContent),
+    step0Attempts: trace?.step0Attempts ?? null,
+    step0FallbackUsed: trace?.step0FallbackUsed ?? null,
+    holdWaitMs: trace?.holdWaitMs ?? null,
+    droppedReasoningChars: trace?.droppedReasoningChars ?? null,
+    outputGuardBufferedChars: trace?.outputGuardBufferedChars ?? null,
+  };
+}
+
+function parseTurnLatencyTrace(value: unknown): ValidatedTurnLatencyTrace | undefined {
+  if (!isRecord(value)) return undefined;
+  if (typeof value["sessionId"] !== "string" || value["sessionId"].length === 0) return undefined;
+  if (typeof value["turnId"] !== "string" || value["turnId"].length === 0) return undefined;
+  if (typeof value["step0FallbackUsed"] !== "boolean") return undefined;
+  const tIngress = nonNegativeFiniteNumber(value["tIngress"]);
+  const step0Attempts = nonNegativeInteger(value["step0Attempts"]);
+  const holdWaitMs = nonNegativeFiniteNumber(value["holdWaitMs"]);
+  const droppedReasoningChars = nonNegativeInteger(value["droppedReasoningChars"]);
+  const outputGuardBufferedChars = nonNegativeInteger(value["outputGuardBufferedChars"]);
+  if (
+    tIngress === undefined || step0Attempts === undefined || holdWaitMs === undefined ||
+    droppedReasoningChars === undefined || outputGuardBufferedChars === undefined
+  ) return undefined;
+  return {
+    tIngress,
+    step0Attempts,
+    step0FallbackUsed: value["step0FallbackUsed"],
+    holdWaitMs,
+    droppedReasoningChars,
+    outputGuardBufferedChars,
+    ...optionalTurnTimestamps(value),
+  };
+}
+
+function optionalTurnTimestamps(
+  value: Readonly<Record<string, unknown>>,
+): Pick<ValidatedTurnLatencyTrace, "tStep0Start" | "tStep0End" | "tTalkerDispatch" | "tLlmFirstRawSse" | "tLlmFirstContent" | "tGatewayFirstChunk"> {
+  const result: {
+    tStep0Start?: number;
+    tStep0End?: number;
+    tTalkerDispatch?: number;
+    tLlmFirstRawSse?: number;
+    tLlmFirstContent?: number;
+    tGatewayFirstChunk?: number;
+  } = {};
+  for (const key of [
+    "tStep0Start",
+    "tStep0End",
+    "tTalkerDispatch",
+    "tLlmFirstRawSse",
+    "tLlmFirstContent",
+    "tGatewayFirstChunk",
+  ] as const) {
+    const timestamp = nonNegativeFiniteNumber(value[key]);
+    if (timestamp !== undefined) result[key] = timestamp;
+  }
+  return result;
+}
+
+function nonNegativeElapsed(end: number | undefined, start: number | undefined, subtractMs = 0): number | null {
+  if (end === undefined || start === undefined) return null;
+  const elapsed = end - start - subtractMs;
+  return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null;
+}
+
+function nonNegativeFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+function aggregateTtftSegments(samples: readonly TurnTtftSample[]): TtftSegmentMetrics {
+  const values = (select: (sample: TurnTtftSample) => number | null): number[] => samples.flatMap((sample) => {
+    const value = select(sample);
+    return value !== null && Number.isFinite(value) && value >= 0 ? [value] : [];
+  });
+  return {
+    step0: ttftLatencyMetric(values((sample) => sample.step0Ms)),
+    queueToTalker: ttftLatencyMetric(values((sample) => sample.queueToTalkerMs)),
+    talkerFirstToken: ttftLatencyMetric(values((sample) => sample.talkerFirstTokenMs)),
+    guardBuffer: ttftLatencyMetric(values((sample) => sample.guardBufferMs)),
+  };
+}
+
+function ttftBucketMetrics(values: readonly number[]): TtftBucketMetric[] {
+  const counts = new Map<TtftBucketKey, number>(TTFT_BUCKETS.map((bucket) => [bucket.key, 0]));
+  let validCount = 0;
+  for (const value of values) {
+    if (!Number.isFinite(value) || value < 0) continue;
+    const key = ttftBucket(value).key;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    validCount += 1;
+  }
+  return TTFT_BUCKETS.map((bucket) => {
+    const sampleCount = counts.get(bucket.key) ?? 0;
+    return {
+      key: bucket.key,
+      label: bucket.label,
+      sampleCount,
+      ratio: validCount === 0 ? null : sampleCount / validCount,
+    };
+  });
+}
+
 function latencyMetric(values: readonly number[]): LatencyMetric {
   return {
     sampleCount: values.length,
     p50Ms: nearestRankPercentile(values, 0.5),
     p95Ms: nearestRankPercentile(values, 0.95),
+  };
+}
+
+function ttftLatencyMetric(values: readonly number[]): TtftLatencyMetric {
+  return {
+    ...latencyMetric(values),
+    maxMs: nearestRankPercentile(values, 1),
   };
 }
 

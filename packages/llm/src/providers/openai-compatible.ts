@@ -1,5 +1,6 @@
 import { throwIfAborted } from "../abort.js";
 import { LlmProviderError } from "../errors.js";
+import { markLlmFirstRawSse, recordDroppedReasoning } from "../trace.js";
 import type {
   LlmCompletionRequest,
   LlmCompletionResponse,
@@ -276,6 +277,7 @@ export async function* decodeSseData(
         }
         consumeLine("");
         while (readyEvents.length > 0) {
+          markLlmFirstRawSse();
           yield readyEvents.shift() as string;
         }
         return;
@@ -289,6 +291,7 @@ export async function* decodeSseData(
         newlineIndex = buffer.indexOf("\n");
       }
       while (readyEvents.length > 0) {
+        markLlmFirstRawSse();
         yield readyEvents.shift() as string;
       }
     }
@@ -370,6 +373,8 @@ export class OpenAICompatibleClient extends BaseLlmClient {
       ...this.configuration.headers,
     };
 
+    // Node 全局 fetch（undici）默认通过内置连接池复用 Keep-Alive 连接；
+    // 无需引入自定义 Agent，也不应设置 Connection: close。
     const response = await this.fetchImplementation(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers,
@@ -430,6 +435,7 @@ export class OpenAICompatibleClient extends BaseLlmClient {
       }
       finishReason = parseFinishReason(choice.finish_reason) ?? finishReason;
       const delta = asObject(choice.delta) ?? {};
+      recordDroppedReasoning(parseContent(delta.reasoning_content));
       const text = parseContent(delta.content);
       if (text.length > 0) {
         content += text;

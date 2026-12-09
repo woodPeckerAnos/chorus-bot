@@ -1,3 +1,10 @@
+import { performance } from "node:perf_hooks";
+import {
+  createTurnLatencyTrace,
+  getCurrentTurnTrace,
+  runWithTurnTrace,
+  type TurnLatencyTrace,
+} from "@chorus-bot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { TalkerRequest } from "../speech-gate.js";
 import {
@@ -5,7 +12,13 @@ import {
   type BotSpokeDelivery,
 } from "../speech-gate.js";
 import { MockChannelGateway, MockTalker } from "../testing.js";
-import { FakeScheduler, makeMindState, makeSpark, makeStance } from "./helpers.js";
+import {
+  FakeScheduler,
+  deferred,
+  makeMindState,
+  makeSpark,
+  makeStance,
+} from "./helpers.js";
 
 function createGate(
   talker: MockTalker,
@@ -32,6 +45,19 @@ function createGate(
   return { gate, gateway, scheduler, deliveries };
 }
 
+function expectNonNegativeLatencySegments(trace: TurnLatencyTrace): void {
+  const segments = [
+    (trace.tStep0End ?? 0) - trace.tIngress,
+    (trace.tTalkerDispatch ?? 0) - (trace.tStep0End ?? 0) - trace.holdWaitMs,
+    (trace.tLlmFirstContent ?? 0) - (trace.tTalkerDispatch ?? 0),
+    (trace.tGatewayFirstChunk ?? 0) - (trace.tLlmFirstContent ?? 0),
+  ];
+  for (const segment of segments) {
+    expect(Number.isFinite(segment)).toBe(true);
+    expect(segment).toBeGreaterThanOrEqual(0);
+  }
+}
+
 describe("DefaultSpeechGate", () => {
   it("DIRECT 逐 chunk begin/push/finish，跨 chunk 水合且回传渠道实际文本", async () => {
     const talker = new MockTalker([["城市是", "{{slot_", "city}}。"]]);
@@ -48,10 +74,14 @@ describe("DefaultSpeechGate", () => {
     expect(gateway.events.map((event) => event.type)).toEqual([
       "begin",
       "push",
+      "push",
       "finish",
     ]);
-    expect(gateway.chunks.map((chunk) => chunk.deltaText)).toEqual(["城市是上海。"]);
-    expect(gateway.chunks[0]?.isFinal).toBe(true);
+    expect(gateway.chunks.map((chunk) => chunk.deltaText)).toEqual([
+      "城市是",
+      "上海。",
+    ]);
+    expect(gateway.chunks.every((chunk) => !chunk.isFinal)).toBe(true);
     expect(deliveries[0]).toEqual({
       sessionId: "session-1",
       turnId: "turn-1",
@@ -59,6 +89,170 @@ describe("DefaultSpeechGate", () => {
       wasInterrupted: false,
       consumedSparkIds: [],
     });
+    await gate.dispose();
+  });
+
+  it("首个普通 talker chunk 立即可见，不等待下一块或 finish", async () => {
+    const release = deferred();
+    const first = async function* (): AsyncIterable<string> {
+      yield "首块";
+      await release.promise;
+      yield "第二块";
+    };
+    const talker = new MockTalker([first]);
+    const { gate, gateway, deliveries } = createGate(talker);
+    const trace = createTurnLatencyTrace("session-1", "turn-1");
+
+    await runWithTurnTrace(trace, () =>
+      gate.onStanceFrame({
+        sessionId: "session-1",
+        stance: makeStance(),
+        mindState: makeMindState(),
+      }),
+    );
+    await vi.waitFor(() => expect(gateway.chunks).toHaveLength(1));
+    expect(gateway.chunks[0]).toMatchObject({
+      deltaText: "首块",
+      isFinal: false,
+    });
+    expect(gateway.events.map((event) => event.type)).toEqual(["begin", "push"]);
+    expect(deliveries).toHaveLength(0);
+    expect(trace.tTalkerDispatch).toEqual(expect.any(Number));
+    expect(trace.tGatewayFirstChunk).toEqual(expect.any(Number));
+
+    release.resolve();
+    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+    expect(gateway.chunks.map((chunk) => chunk.deltaText)).toEqual([
+      "首块",
+      "第二块",
+    ]);
+    expect(gateway.chunks.every((chunk) => !chunk.isFinal)).toBe(true);
+    expect(gateway.events.map((event) => event.type)).toEqual([
+      "begin",
+      "push",
+      "push",
+      "finish",
+    ]);
+    await gate.dispose();
+  });
+
+  it("合法 slot 全部水合为空时保留安全回退且不 push 空 final chunk", async () => {
+    const talker = new MockTalker([["{{slot_missing}}"]]);
+    const { gate, gateway, deliveries } = createGate(talker);
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      stance: makeStance(),
+      mindState: makeMindState(),
+    });
+    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+
+    expect(gateway.chunks).toHaveLength(1);
+    expect(gateway.chunks[0]?.deltaText).toBe(
+      "请补充关键细节，以便基于已确认的信息准确回答。",
+    );
+    expect(gateway.chunks[0]?.isFinal).toBe(false);
+    expect(gateway.events.map((event) => event.type)).toEqual([
+      "begin",
+      "push",
+      "finish",
+    ]);
+    await gate.dispose();
+  });
+
+  it("HOLD 到期显式恢复原 Turn trace，累计等待且四段时间不串台", async () => {
+    const talkerTraces: Array<TurnLatencyTrace | undefined> = [];
+    const talker = new MockTalker([
+      async function* (): AsyncIterable<string> {
+        const trace = getCurrentTurnTrace();
+        talkerTraces.push(trace);
+        if (trace !== undefined) {
+          // MockTalker 是零网络 LLM 替身，在内容入口补齐同口径标记。
+          const now = performance.now();
+          trace.tLlmFirstRawSse ??= now;
+          trace.tLlmFirstContent ??= now;
+        }
+        yield "暖场。";
+      },
+    ]);
+    let gatewayTrace: TurnLatencyTrace | undefined;
+    const gateway = new MockChannelGateway({
+      idlePushThresholdMs: 100,
+      beforePush: () => {
+        gatewayTrace = getCurrentTurnTrace();
+      },
+    });
+    const { gate, scheduler, deliveries } = createGate(talker, { gateway });
+    const trace = createTurnLatencyTrace("session-1", "turn-1");
+    trace.tStep0Start = trace.tIngress;
+    trace.tStep0End = performance.now();
+    const otherTrace = createTurnLatencyTrace("session-2", "turn-2");
+
+    await runWithTurnTrace(trace, () =>
+      gate.onStanceFrame({
+        sessionId: "session-1",
+        userText: "问题",
+        stance: makeStance({ posture: "HOLD", holdTimeoutMs: 20 }),
+        mindState: makeMindState(),
+      }),
+    );
+    // 在另一个 Turn 中手动触发 FakeScheduler，排除隐式 ALS 碰巧传递。
+    runWithTurnTrace(otherTrace, () => scheduler.runNext());
+    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+
+    expect(talkerTraces[0]).toBe(trace);
+    expect(gatewayTrace).toBe(trace);
+    expect(trace.holdWaitMs).toBeGreaterThanOrEqual(0);
+    expectNonNegativeLatencySegments(trace);
+    expect(otherTrace.holdWaitMs).toBe(0);
+    expect(otherTrace.tTalkerDispatch).toBeUndefined();
+    expect(otherTrace.tLlmFirstContent).toBeUndefined();
+    expect(otherTrace.tGatewayFirstChunk).toBeUndefined();
+    await gate.dispose();
+  });
+
+  it("WORKER_DONE 提前释放 HOLD 同样恢复原 trace 并只累计一次等待", async () => {
+    const talkerTraces: Array<TurnLatencyTrace | undefined> = [];
+    const talker = new MockTalker([
+      async function* (): AsyncIterable<string> {
+        talkerTraces.push(getCurrentTurnTrace());
+        yield "完成回答。";
+      },
+    ]);
+    const { gate, scheduler, deliveries } = createGate(talker);
+    const trace = createTurnLatencyTrace("session-1", "turn-1");
+    const otherTrace = createTurnLatencyTrace("session-2", "turn-2");
+
+    await runWithTurnTrace(trace, () =>
+      gate.onStanceFrame({
+        sessionId: "session-1",
+        userText: "问题",
+        stance: makeStance({ posture: "HOLD", holdTimeoutMs: 20 }),
+        mindState: makeMindState(),
+      }),
+    );
+    await runWithTurnTrace(otherTrace, () =>
+      gate.onMindStateUpdated({
+        sessionId: "session-1",
+        mindState: makeMindState({
+          stateVersion: 2,
+          verifiedFacts: ["完成事实"],
+        }),
+        triggerReason: "WORKER_DONE",
+      }),
+    );
+    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+
+    expect(talkerTraces[0]).toBe(trace);
+    expect(trace.holdWaitMs).toBeGreaterThanOrEqual(0);
+    expect(trace.tTalkerDispatch).toEqual(expect.any(Number));
+    expect(trace.tGatewayFirstChunk).toEqual(expect.any(Number));
+    expect(otherTrace.holdWaitMs).toBe(0);
+    expect(otherTrace.tTalkerDispatch).toBeUndefined();
+    expect(otherTrace.tGatewayFirstChunk).toBeUndefined();
+    expect(scheduler.callbacks.size).toBe(0);
+    const recordedWait = trace.holdWaitMs;
+    scheduler.runNext();
+    expect(trace.holdWaitMs).toBe(recordedWait);
     await gate.dispose();
   });
 
@@ -151,7 +345,6 @@ describe("DefaultSpeechGate", () => {
   it("高版本事实型 DONE abort 旧流，旧 generation 后续 chunk 不污染新流", async () => {
     const first = async function* (request: TalkerRequest): AsyncIterable<string> {
       yield "旧一。";
-      yield "旧二。";
       await new Promise<void>((resolve) => {
         if (request.signal.aborted) {
           resolve();
@@ -159,6 +352,7 @@ describe("DefaultSpeechGate", () => {
         }
         request.signal.addEventListener("abort", () => resolve(), { once: true });
       });
+      yield "旧二。";
       yield "旧流污染。";
     };
     const talker = new MockTalker([first, ["新一。新二。"]]);
@@ -213,7 +407,7 @@ describe("DefaultSpeechGate", () => {
       stance: makeStance({ posture: "BRIDGE" }),
       mindState: makeMindState(),
     });
-    await vi.waitFor(() => expect(gateway.chunks).toHaveLength(1));
+    await vi.waitFor(() => expect(gateway.chunks.length).toBeGreaterThan(0));
 
     await gate.onMindStateUpdated({
       sessionId: "session-1",
@@ -235,10 +429,10 @@ describe("DefaultSpeechGate", () => {
   it("sink 重入模拟 kernel 同一 session 锁时，barge-in 不死锁且只回报截断文本", async () => {
     const first = async function* (request: TalkerRequest): AsyncIterable<string> {
       yield "已播出。";
-      yield "尚未播出。";
       await new Promise<void>((resolve) => {
         request.signal.addEventListener("abort", () => resolve(), { once: true });
       });
+      yield "尚未播出。";
     };
     const talker = new MockTalker([first]);
     let kernelQueue = Promise.resolve();
@@ -329,7 +523,7 @@ describe("DefaultSpeechGate", () => {
       stance: makeStance({ posture: "BRIDGE" }),
       mindState: makeMindState(),
     });
-    await vi.waitFor(() => expect(gateway.chunks).toHaveLength(1));
+    await vi.waitFor(() => expect(gateway.chunks.length).toBeGreaterThan(0));
     await gate.dispose();
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0]?.wasInterrupted).toBe(true);

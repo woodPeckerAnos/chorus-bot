@@ -15,6 +15,7 @@ import {
 import { FakeLlmClient } from "@chorus-bot/llm";
 import {
   DefaultSpeechGate,
+  LlmTalker,
   type TalkerRequest,
 } from "@chorus-bot/speech";
 import {
@@ -74,6 +75,8 @@ export interface HarnessOptions {
   readonly talkerReplies?: readonly (readonly string[] | MockTalkerHandler)[];
   readonly voice?: boolean;
   readonly gateway?: MockChannelGateway;
+  /** 打点 E2E 走真实 LlmTalker + Fake transport，其余竞态测试继续使用可控 MockTalker。 */
+  readonly useLlmTalker?: boolean;
 }
 
 export async function createHarness(options: HarnessOptions) {
@@ -124,7 +127,7 @@ export async function createHarness(options: HarnessOptions) {
         }],
       };
     },
-    onStreamChat: () => "此路径由 MockTalker 替代。",
+    onStreamChat: () => ["确定性", "回答。"],
   });
 
   const gateway = options.gateway ?? new MockChannelGateway({
@@ -135,6 +138,9 @@ export async function createHarness(options: HarnessOptions) {
     ...(options.talkerReplies ?? []),
     ...Array.from({ length: 20 }, () => defaultReply),
   ]);
+  const selectedTalker = options.useLlmTalker === true
+    ? new LlmTalker({ client: llm })
+    : talker;
   const errors: unknown[] = [];
   let gate: DefaultSpeechGate;
   const sink: KernelEventSink = {
@@ -154,7 +160,7 @@ export async function createHarness(options: HarnessOptions) {
   });
   gate = new DefaultSpeechGate({
     gateway,
-    talker,
+    talker: selectedTalker,
     recentTurns: (sessionId) => eventLog.listRecentTurns(sessionId, 3),
     onBotSpoke: (delivery) => kernel.handleBotSpoke(delivery),
     onError: (error) => errors.push(error),
