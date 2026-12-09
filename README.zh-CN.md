@@ -27,6 +27,7 @@
   <a href="#-四种姿态帧">姿态控制</a> ·
   <a href="#-monorepo-结构">目录结构</a> ·
   <a href="#-快速开始">快速开始</a> ·
+  <a href="#-benchmark">Benchmark</a> ·
   <a href="#-路线图">路线图</a>
 </p>
 
@@ -56,7 +57,7 @@
 
 ```mermaid
 flowchart TB
-    User(("用户 · 文字 / 语音")) <--> GW["1. 通道与模态层<br/>(CLI / 流式 TTS + Barge-in 打断)"]
+    User(("用户 · 文字 / 语音")) <--> GW["1. 通道与模态层<br/>(CLI 已上线 · 流式 TTS + Barge-in 规划中)"]
 
     GW -- "标准输入事件" --> Kernel
 
@@ -123,19 +124,22 @@ chorus-bot/
 ├── config/                    # 运行时配置：persona.md、models.yaml、capabilities.yaml
 ├── packages/
 │   ├── contracts/             # @chorus-bot/contracts    — 全局 TS 类型与 Zod 契约（零内部依赖）
-│   ├── llm/                   # @chorus-bot/llm          — 统一模型调用层（Prompt Cache 与结构化输出）
-│   ├── store/                 # @chorus-bot/store        — SQLite WAL 事件日志、乐观锁快照与产物存储
-│   ├── capabilities/          # @chorus-bot/capabilities — 两层能力注册表、WorkerPool 与 MCP 适配
-│   ├── kernel/                # @chorus-bot/kernel       — SilentKernel、Step0 快核与慢核编排
+│   ├── llm/                   # @chorus-bot/llm          — 模型路由：openai / openai_compatible / anthropic / gemini + 结构化输出
+│   ├── store/                 # @chorus-bot/store        — node:sqlite WAL 事件日志、版本化 MindState 与产物存储
+│   ├── capabilities/          # @chorus-bot/capabilities — 两层能力注册表、WorkerPool、MCP 适配（stdio / streamable_http / sse）
+│   ├── kernel/                # @chorus-bot/kernel       — SilentKernel、Step0Router 与 SlowOrchestrator
 │   └── speech/                # @chorus-bot/speech       — SpeechGate、Talker 与发声校验（与工具物理隔离）
 ├── plugins/
-│   ├── sidecar-memory/        # 80ms 热记忆并发预取 + 对话后异步记忆提取
-│   ├── sidecar-emotion/       # 角色情绪与好感度状态机（可插拔）
-│   └── trigger-scheduler/     # 定时提醒、冷场心跳与外部 Webhook 触发器
+│   ├── sidecar-memory/        # @chorus-bot/plugin-memory   — 80ms 热记忆并发预取 + 异步长期记忆提取（SQLite）
+│   ├── sidecar-emotion/       # @chorus-bot/plugin-emotion  — 角色情绪与好感度状态机（已接入 bot-cli）
+│   └── trigger-scheduler/     # @chorus-bot/plugin-trigger  — 定时提醒、冷场心跳与一次性/周期触发器
 ├── apps/
-│   ├── bot-cli/               # 阶段一组合根与纯文本 CLI 调试网关
-│   └── bot-voice/             # 阶段三实时语音网关（流式分句 TTS + Barge-in）
-└── tests/e2e/                 # 根目录端到端状态机回放测试（纯 Mock，零 LLM 费用）
+│   ├── bot-cli/               # 组合根与交互式 CLI 网关（已完整接线）
+│   └── bot-voice/             # 阶段三预留 —— 仅有网关契约与接入说明
+├── tests/
+│   ├── e2e/                   # 确定性状态机回放与 E2E 契约测试
+│   └── benchmark/             # 真实会话（QQ 日志）回放 Benchmark，支持真实模型评分
+└── scripts/                   # 工作区检查（如依赖边界约束）
 ```
 
 ---
@@ -144,32 +148,42 @@ chorus-bot/
 
 ### 环境要求
 
-* **Node.js** `>= 22.0.0`
-* **pnpm** `>= 9.x`
+* **Node.js** `>= 22.0.0`（使用内置 `node:sqlite`，无原生依赖）
+* **pnpm** `12.x`（通过 `packageManager: pnpm@12.18.0` 锁定）
 
 ### 1. 安装依赖与校验契约
 
 ```bash
-git clone [https://github.com/your-org/chorus-bot.git](https://github.com/your-org/chorus-bot.git)
+git clone https://github.com/your-org/chorus-bot.git
 cd chorus-bot
 
 pnpm install
 pnpm typecheck
-pnpm test           # 运行各子包就近单元测试
-pnpm test:e2e       # 运行根级确定性 E2E 状态机测试
+pnpm test           # 运行 packages/* 与 plugins/* 的就近单元测试
+pnpm test:e2e       # 确定性 E2E 状态机测试（HOLD 降级、PREEMPT、Spark、打断截断）
+pnpm test:all       # 单元 + E2E + benchmark 冒烟测试
 ```
 
-### 2. 配置角色卡与模型档位
+### 2. 配置模型档位与角色卡
 
-在 `config/persona.md` 写入你的角色设定，在 `config/models.yaml` 配置 `step0_fast`、`slow_planner` 与 `talker_chat` 模型档位后，启动 CLI 网关：
+以环境变量方式配置模型密钥（参考 `.env.example`；密钥只从环境变量读取，绝不写入配置、状态或日志。CLI 不会自动加载 `.env` 文件，请自行 `export` 或 `source`）：
 
 ```bash
-pnpm --filter @chorus-bot/bot-cli dev
+export CHORUS_LLM_API_KEY=...                              # 默认档位必填
+export CHORUS_LLM_BASE_URL=https://api.openai.com/v1       # 任意 OpenAI 兼容端点
 ```
+
+`config/models.yaml` 将四个工作负载档位——`step0_fast`、`slow_planner`、`talker_chat`、`sidecar_extract`——映射到内置 provider（`openai`、`openai_compatible`、`anthropic`、`gemini`）的任意组合。在 `config/persona.md` 写入你的角色设定后，启动 CLI 网关：
+
+```bash
+pnpm dev            # 等价于：pnpm --filter @chorus-bot/bot-cli dev
+```
+
+CLI 内直接输入文字即可对话；`/state` 查看只读 `MindState`，`/events` 查看当前会话的领域事件数，`/exit` 退出。可选环境变量：`CHORUS_CONFIG_DIR`、`CHORUS_DATA_DIR`（默认 `.chorus/`）、`CHORUS_SESSION_ID`。
 
 ### 3. 零侵入接入新 MCP 能力
 
-接入任何外部创作或检索类 MCP，都**无需修改** `@chorus-bot/speech` 或 `@chorus-bot/kernel`，只需在 `config/capabilities.yaml` 声明能力清单即可：
+接入任何外部创作或检索类 MCP，都**无需修改** `@chorus-bot/speech` 或 `@chorus-bot/kernel`，只需在 `config/capabilities.yaml` 声明能力清单（支持的传输方式：`mcp_stdio`、`mcp_streamable_http`、`mcp_sse`，以及进程内执行的 `local_ts`）：
 
 ```yaml
 capabilities:
@@ -179,6 +193,7 @@ capabilities:
     summaryForRouter: 根据对话氛围绘制插画、封面图或二次改图
     latencyTier: LONG
     defaultPosture: BRIDGE
+    holdFallbackMs: 0        # HOLD 自动降级预算（schema 默认值：1800）
     # Tier 2：仅在立项后由慢核与 WorkerPool 按需加载完整 MCP Schema
     transport:
       type: mcp_stdio
@@ -188,27 +203,55 @@ capabilities:
     executionPolicy:
       timeoutMs: 45000
       cancellable: true
+      maxRetries: 0
       stepCheckpoint: true
     projectionRule:
       targetSlot: pending_sparks
+      maxSummaryTokens: 80
       storeArtifact: true
+      passthroughFields: []
 ```
 
 后台创作完成后，成品会自动落盘并作为 `SparkItem` 进入待分享队列——对话进行中时由 `Talker` 在下一轮自然带出，对话冷场时由 `SpeechGate` 在静默窗到期后温柔破冰。
 
 ---
 
+## 📊 Benchmark
+
+`tests/benchmark/` 以真实（匿名化）QQ 群聊记录按**原始消息间隔**回放驱动生产内核——它不是静态问答集。黄金集共 50 段（22 段真实 + 28 段合成），覆盖 `burst / intent / preempt / memory / idle / noise`，内置确定性红线检查（过期 Worker 泄漏、能力否认、机械报幕、Spark 重复送达、记忆污染）以及速度/控制/体验指标，输出 Markdown + JSON 报告。
+
+两种评分模式，避免误读指标：
+
+| 模式 | 运行的组件 | 用途 |
+| :--- | :--- | :--- |
+| `annotated`（默认） | 真实路由器/表达器/内核，LLM 输出由黄金标签替代 | 验证状态机、时间轴、取消、HOLD、Spark 与记忆管线 |
+| `live` | 真实模型执行 Step 0 / Talker / 记忆提取（Worker 受控或真实 MCP） | 评测真实 Prompt/模型的路由与表达质量 |
+
+```bash
+pnpm benchmark:replay                                        # V0 基线，不访问外部服务
+pnpm benchmark:replay -- --category burst --limit 3          # 只跑某一类，便于调试
+pnpm benchmark:replay -- --llm live --model deepseek-flash \ # 真实模型评分（消耗 API）
+  --base-url https://api.deepseek.com/v1 --report-dir tests/benchmark/reports/live-v0
+pnpm benchmark:prepare -- --input live=tests/benchmark/raw/live/conversations   # 从原始日志重建黄金集
+pnpm benchmark:review                                        # 标签人工复核表工作流
+pnpm test:benchmark                                          # Benchmark 自有单元/冒烟测试
+```
+
+黄金集格式、红线定义、指标基线与复核工作流详见 [`tests/benchmark/README.md`](./tests/benchmark/README.md)。
+
+---
+
 ## 🗺️ 路线图
 
 - [x] **架构与契约设计** — 五层物理边界、Zod 契约、`StanceFrame` 与两层能力注册表规范
-- [ ] **阶段一：确定性核心 MVP** — 内存/SQLite 存储、`SilentKernel`、`SpeechGate`、CLI 入口及纯 Mock E2E 测试（`HOLD` 自动降级、`PREEMPT` 取消、语音截断对账）
-- [ ] **阶段二：真模型、MCP 与记忆侧车** — `@chorus-bot/llm` 多厂商适配与 KV Cache 验证、检索/生图 MCP 接入、`sidecar-memory` 80ms 热预取
-- [ ] **阶段三：实时语音与主动交互** — 流式标点切句 TTS、VAD 语音打断网关（`apps/bot-voice`）、情绪侧车与主动触发器
+- [x] **阶段一：确定性核心 MVP** — `node:sqlite` WAL EventLog 与内存存储、`SilentKernel`、`SpeechGate`、CLI 入口及 E2E 测试（`HOLD` 自动降级、`PREEMPT` 取消、Spark 队列、语音截断对账）
+- [x] **阶段二：真模型、MCP 与记忆侧车** — `@chorus-bot/llm` 多厂商适配（OpenAI / OpenAI 兼容 / Anthropic / Gemini）与角色卡缓存前缀、MCP Worker（`stdio` / `streamable_http` / `sse`）、`sidecar-memory` 80ms 热预取 + SQLite 长期记忆、真实会话 Benchmark 与 live 评分
+- [ ] **阶段三：实时语音与主动交互** — `sidecar-emotion` 与 `trigger-scheduler` 已实现；流式标点切句 TTS + VAD 打断网关（`apps/bot-voice`）仍为设计占位
 
 ---
 
 ## 🤝 参与贡献与开源协议
 
-欢迎提交 Issue、参与架构讨论或贡献自定义的 Sidecar 认知侧车与 MCP 投影器。发起 PR 前请先阅读 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)。
+欢迎提交 Issue、参与架构讨论或贡献自定义的 Sidecar 认知侧车与 MCP 投影器。发起 PR 前请运行 `pnpm check:deps && pnpm typecheck && pnpm test:all`（与 CI 相同的检查门槛）。
 
 本项目基于 [MIT License](./LICENSE) 开源。

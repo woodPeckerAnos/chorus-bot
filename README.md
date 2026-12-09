@@ -27,6 +27,7 @@
   <a href="#-four-speech-postures">Speech Postures</a> ·
   <a href="#-monorepo-layout">Monorepo</a> ·
   <a href="#-quick-start">Quick Start</a> ·
+  <a href="#-benchmark">Benchmark</a> ·
   <a href="#-roadmap">Roadmap</a>
 </p>
 
@@ -56,7 +57,7 @@ Traditional chat bots cram **state management, tool orchestration, memory retrie
 
 ```mermaid
 flowchart TB
-    User(("User · Text / Voice")) <--> GW["1. Channel Gateway<br/>(CLI / Streaming TTS + Barge-in)"]
+    User(("User · Text / Voice")) <--> GW["1. Channel Gateway<br/>(CLI live · Streaming TTS + Barge-in planned)"]
 
     GW -- "Inbound Event" --> Kernel
 
@@ -123,19 +124,22 @@ chorus-bot/
 ├── config/                    # Hot-reloadable persona.md, models.yaml, capabilities.yaml
 ├── packages/
 │   ├── contracts/             # @chorus-bot/contracts    — Shared TypeScript types & Zod schemas (zero internal deps)
-│   ├── llm/                   # @chorus-bot/llm          — Unified model router with Prompt Cache & structured output
-│   ├── store/                 # @chorus-bot/store        — SQLite WAL EventLog, versioned MindState, ArtifactStore
-│   ├── capabilities/          # @chorus-bot/capabilities — Two-tier registry, WorkerPool, MCP adapters
+│   ├── llm/                   # @chorus-bot/llm          — Model router: openai / openai_compatible / anthropic / gemini + structured output
+│   ├── store/                 # @chorus-bot/store        — node:sqlite WAL EventLog, versioned MindState, ArtifactStore
+│   ├── capabilities/          # @chorus-bot/capabilities — Two-tier registry, WorkerPool, MCP adapter (stdio / streamable_http / sse)
 │   ├── kernel/                # @chorus-bot/kernel       — SilentKernel, Step0Router, SlowOrchestrator
 │   └── speech/                # @chorus-bot/speech       — SpeechGate, Talker, OutputGuard (isolated from tools)
 ├── plugins/
-│   ├── sidecar-memory/        # 80ms hot memory prefetch + async long-term extraction
-│   ├── sidecar-emotion/       # Mood & affinity state machine (extensible)
-│   └── trigger-scheduler/     # Proactive reminders, idle ticks & webhooks
+│   ├── sidecar-memory/        # @chorus-bot/plugin-memory   — 80ms hot memory prefetch + async long-term extraction (SQLite)
+│   ├── sidecar-emotion/       # @chorus-bot/plugin-emotion  — Mood & affinity state machine (wired into bot-cli)
+│   └── trigger-scheduler/     # @chorus-bot/plugin-trigger  — Proactive reminders, idle ticks & one-shot/interval triggers
 ├── apps/
-│   ├── bot-cli/               # Composition root & interactive CLI gateway
-│   └── bot-voice/             # Streaming sentence TTS & VAD barge-in gateway
-└── tests/e2e/                 # Deterministic state-machine replay & E2E contract tests
+│   ├── bot-cli/               # Composition root & interactive CLI gateway (fully wired)
+│   └── bot-voice/             # Phase 3 placeholder — gateway contract & integration notes only
+├── tests/
+│   ├── e2e/                   # Deterministic state-machine replay & E2E contract tests
+│   └── benchmark/             # Real-conversation (QQ log) replay benchmark with live-LLM scoring
+└── scripts/                   # Workspace checks (e.g. dependency boundary enforcement)
 ```
 
 ---
@@ -144,32 +148,42 @@ chorus-bot/
 
 ### Prerequisites
 
-* **Node.js** `>= 22.0.0`
-* **pnpm** `>= 9.x`
+* **Node.js** `>= 22.0.0` (uses the built-in `node:sqlite` — no native deps)
+* **pnpm** `12.x` (pinned via `packageManager: pnpm@12.18.0`)
 
 ### 1. Install & Verify Contracts
 
 ```bash
-git clone [https://github.com/your-org/chorus-bot.git](https://github.com/your-org/chorus-bot.git)
+git clone https://github.com/your-org/chorus-bot.git
 cd chorus-bot
 
 pnpm install
 pnpm typecheck
-pnpm test           # Co-located unit tests across packages/*
-pnpm test:e2e       # Root-level deterministic E2E state-machine tests
+pnpm test           # Co-located unit tests across packages/* and plugins/*
+pnpm test:e2e       # Deterministic E2E state-machine tests (HOLD fallback, PREEMPT, Spark, barge-in truncation)
+pnpm test:all       # Unit + E2E + benchmark smoke tests
 ```
 
-### 2. Configure Persona & Models
+### 2. Configure Models & Persona
 
-Edit `config/persona.md` with your character sheet and configure model profiles (`step0_fast`, `slow_planner`, `talker_chat`) in `config/models.yaml`, then launch the CLI gateway:
+Set your model credentials as environment variables (see `.env.example`; keys are read from the environment only—never written to config, state, or logs. The CLI does not auto-load `.env` files, so `export`/`source` them yourself):
 
 ```bash
-pnpm --filter @chorus-bot/bot-cli dev
+export CHORUS_LLM_API_KEY=...                              # required by the default profiles
+export CHORUS_LLM_BASE_URL=https://api.openai.com/v1       # any OpenAI-compatible endpoint
 ```
+
+`config/models.yaml` maps four workload profiles—`step0_fast`, `slow_planner`, `talker_chat`, `sidecar_extract`—to any mix of the built-in providers (`openai`, `openai_compatible`, `anthropic`, `gemini`). Edit `config/persona.md` with your character sheet, then launch the CLI gateway:
+
+```bash
+pnpm dev            # alias for: pnpm --filter @chorus-bot/bot-cli dev
+```
+
+Inside the CLI: type to chat, `/state` dumps the read-only `MindState`, `/events` shows the session's domain-event count, `/exit` quits. Optional env overrides: `CHORUS_CONFIG_DIR`, `CHORUS_DATA_DIR` (defaults to `.chorus/`), `CHORUS_SESSION_ID`.
 
 ### 3. Plug In a New MCP Capability
 
-Registering an external MCP requires **zero changes** to `@chorus-bot/speech` or `@chorus-bot/kernel`—just declare a manifest entry in `config/capabilities.yaml`:
+Registering an external MCP requires **zero changes** to `@chorus-bot/speech` or `@chorus-bot/kernel`—just declare a manifest entry in `config/capabilities.yaml` (supported transports: `mcp_stdio`, `mcp_streamable_http`, `mcp_sse`, plus `local_ts` for in-process executors):
 
 ```yaml
 capabilities:
@@ -179,6 +193,7 @@ capabilities:
     summaryForRouter: Generate or edit illustrations and cover art from conversation themes
     latencyTier: LONG
     defaultPosture: BRIDGE
+    holdFallbackMs: 0        # HOLD auto-downgrade budget (schema default: 1800)
     # Tier 2: Lazy-loaded by SlowOrchestrator & WorkerPool only when spawned
     transport:
       type: mcp_stdio
@@ -188,27 +203,55 @@ capabilities:
     executionPolicy:
       timeoutMs: 45000
       cancellable: true
+      maxRetries: 0
       stepCheckpoint: true
     projectionRule:
       targetSlot: pending_sparks
+      maxSummaryTokens: 80
       storeArtifact: true
+      passthroughFields: []
 ```
 
 When generation finishes in the background, the artifact is stored and queued as a `SparkItem`—woven naturally into the next reply or shared gently during a conversational pause.
 
 ---
 
+## 📊 Benchmark
+
+`tests/benchmark/` replays **real (anonymized) QQ group conversations** through the production kernel with original inter-message timing—not a static QA set. It ships with a golden set of 50 segments (22 real + 28 synthetic) covering `burst / intent / preempt / memory / idle / noise`, deterministic red-line checks (stale worker leaks, capability denials, mechanical status replies, Spark double-delivery, memory pollution), and speed/control/experience metrics with Markdown + JSON reports.
+
+Two scoring modes keep the metrics honest:
+
+| Mode | What runs | Use it for |
+| :--- | :--- | :--- |
+| `annotated` (default) | Real router/talker/kernel, LLM outputs replaced by golden labels | Validate the state machine, timeline, cancellation, HOLD, Spark & memory plumbing |
+| `live` | Real models run Step 0 / Talker / memory extraction (controlled or real MCP workers) | Measure actual prompt/model routing & expression quality |
+
+```bash
+pnpm benchmark:replay                                        # V0 baseline, no external calls
+pnpm benchmark:replay -- --category burst --limit 3          # debug a slice
+pnpm benchmark:replay -- --llm live --model deepseek-flash \ # real-model scoring (consumes API)
+  --base-url https://api.deepseek.com/v1 --report-dir tests/benchmark/reports/live-v0
+pnpm benchmark:prepare -- --input live=tests/benchmark/raw/live/conversations   # rebuild golden set from raw logs
+pnpm benchmark:review                                        # human label-review sheet workflow
+pnpm test:benchmark                                          # benchmark's own unit/smoke tests
+```
+
+See [`tests/benchmark/README.md`](./tests/benchmark/README.md) for the golden-set format, red-line definitions, metric baselines, and the label-review workflow.
+
+---
+
 ## 🗺️ Roadmap
 
 - [x] **Architecture & Contracts** — Five-layer boundaries, Zod schemas, `StanceFrame` & two-tier registry spec
-- [ ] **Phase 1: Deterministic Core MVP** — In-memory/SQLite stores, `SilentKernel`, `SpeechGate`, CLI app & mocked E2E suite (`HOLD` fallback, `PREEMPT` cancellation, barge-in truncation)
-- [ ] **Phase 2: Real Models, MCP & Memory** — `@chorus-bot/llm` adapters with KV Prefix Cache, MCP search/creative workers, `sidecar-memory` with 80ms hot prefetch
-- [ ] **Phase 3: Real-Time Voice & Proactivity** — Streaming sentence-chunked TTS, VAD barge-in gateway (`apps/bot-voice`), `sidecar-emotion` & proactive triggers
+- [x] **Phase 1: Deterministic Core MVP** — `node:sqlite` WAL EventLog & in-memory stores, `SilentKernel`, `SpeechGate`, CLI app & E2E suite (`HOLD` fallback, `PREEMPT` cancellation, Spark queue, barge-in truncation)
+- [x] **Phase 2: Real Models, MCP & Memory** — `@chorus-bot/llm` providers (OpenAI / OpenAI-compatible / Anthropic / Gemini) with cacheable persona prefix, MCP workers (`stdio` / `streamable_http` / `sse`), `sidecar-memory` with 80ms hot prefetch + SQLite long-term store, real-conversation benchmark with live-LLM scoring
+- [ ] **Phase 3: Real-Time Voice & Proactivity** — `sidecar-emotion` & `trigger-scheduler` are implemented; streaming sentence-chunked TTS + VAD barge-in gateway (`apps/bot-voice`) is still a design placeholder
 
 ---
 
 ## 🤝 Contributing & License
 
-Contributions, architecture discussions, and custom sidecar plugins are warmly welcome. Check out [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) before opening a PR.
+Contributions, architecture discussions, and custom sidecar plugins are warmly welcome. Please run `pnpm check:deps && pnpm typecheck && pnpm test:all` (the same gates as CI) before opening a PR.
 
 Released under the [MIT License](./LICENSE).
