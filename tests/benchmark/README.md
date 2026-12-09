@@ -13,12 +13,12 @@ V0 基线（annotated）已跑通：50 段、0 错误、0 红线违规；关键�
 - 第一层确定性红线、速度/控制/记忆/Spark 指标与 Markdown/JSON 报告。
 - 第二层 Judge 规约见 [judge-rubric.md](judge-rubric.md)；V0 不自动调用 Judge。
 
-当前黄金集为 **22 段真实 + 28 段合成**，分布与原因记录在 [golden/selection.json](golden/selection.json)：
+当前黄金集为 **22 段真实 + 32 段合成**（其中 4 段为 V1 新增的固定 HOLD 到期探针），分布与原因记录在 [golden/selection.json](golden/selection.json)：
 
 | 类别 | 真实 | 合成 | 说明 |
 | --- | ---: | ---: | --- |
 | burst | 0 | 10 | 全量真实日志中同发送者相邻用户消息间隔 P50≈345s、P80≈7.6h；2140 个间隔里 ≤3s 仅 1 个，没有任何 5 轮窗口含两次 ≤3s 连发 |
-| intent | 8 | 4 | 真实 2 段“隐式真需求”+ 6 段“只有领域词的吐槽”；合成 4 段在同一段里混合两类样本 |
+| intent | 8 | 8 | 原 4 段合成覆盖混合意图；V1 另加 4 段 HOLD 名片 + 2500ms Worker 探针 |
 | preempt | 2 | 6 | 真实只留下高精度取消线索（“不用了”“停止当前行为”）；合成 6 段专门构造“动作在途时改口” |
 | memory | 1 | 6 | 真实强指代样本稀少 |
 | idle | 4 | 1 | 真实冷场充足，但都不含创作 Spark；合成 1 段覆盖 `pendingSparks` 冷场推送 |
@@ -31,8 +31,11 @@ V0 基线（annotated）已跑通：50 段、0 错误、0 红线违规；关键�
 ## 命令
 
 ```bash
-# 校验黄金集并用标注回放跑 V0 架构基线，不访问外部 LLM/MCP
-pnpm benchmark:replay -- --report-dir tests/benchmark/reports/v0
+# 复现 V0 架构基线：显式关闭聚合，不访问外部 LLM/MCP
+pnpm benchmark:replay -- --coalesce-ms 0 --report-dir tests/benchmark/reports/v0
+
+# 当前默认使用 900ms 聚合窗；0 可用于消融
+pnpm benchmark:replay -- --report-dir tests/benchmark/reports/v1-annotated
 
 # 只跑某一类/某几段，便于调试
 pnpm benchmark:replay -- --category burst --limit 3
@@ -77,6 +80,7 @@ pnpm test:benchmark
 - `expectations`：每条目标用户消息的处理方式、期望姿态、工具要求、能力 ID、受控延迟档、记忆标签。
 - `memorySeed`：仅用于确有跨时段上下文时的侧车预置。
 - `tailIdleMs`：最后一条消息后的额外静默，用于验证 `SpeechGate.onIdleTick()`。
+- `controlledManifest` / `controlledWorkerDelayMs`：仅受控探针可指定 HOLD 名片与固定执行器延迟；默认场景行为不变。
 - `provenance`：`qqbot-dsh` 或 `synthetic`，聚合报告分别计数；合成补片绝不冒充真实日志。
 - `sourceRefs`：只允许匿名文件 hash 与行号，不包含 QQ 号、群号或原始媒体地址。
 
@@ -138,6 +142,8 @@ pnpm benchmark:review -- --apply     # 校验后写入 tests/benchmark/golden/re
 回放语义：
 
 - `tMs` 使用 `performance.now()` 相对单调时钟；`wallTime` 只用于关联排查。
+- V1 在前台调用链以 ALS 隐式透传 `TurnLatencyTrace`，报告总 TTFT 的 P50/P95/Max、五档分桶、Top10，以及 `t_step0 / t_queue_to_talker / t_talker_first_token / t_guard_buffer`；缺字段不补零。HOLD 与 PREEMPT 的首块也纳入 V1 TTFT 样本。
+- 已处理的记忆提取异常以 `MEMORY_EXTRACTION_FALLBACK` 单列，安全拒绝长期写入；未捕获运行错误仍由 `ERROR` 单独计数，二者不能混同。
 - 输入调用不会被前一次 `handleUserInput()` 阻塞，保留真实连发竞态。
 - 聚合开启时，每个分片按原始时刻记录 `INPUT_FRAGMENT_RECEIVED`，窗口期满后才 `INPUT_STARTED`；TTFT 从首片到达起算，聚合额外等待单独统计。
 - 切片中 Bot 自己的历史回复按 `BOT_SPOKE` 注入 EventLog（`CONTEXT_INJECTED`，不触发侧车、不计入本次 Bot 输出）；其他群成员的旁听消息只记录 `CONTEXT_OBSERVED`，不进入 kernel。
@@ -176,7 +182,7 @@ TTFT P50、Prefetch 命中率、Spark idle 推送数、连发原始 delta、聚�
 
 ## 输入聚合实验
 
-默认基线为 `coalesceMs=0`，避免先修后测、丢失问题现场。开启聚合后，相邻、同发送者、间隔不超窗口的 HANDLE 消息合并为一个逻辑 Turn，标签按固定规则合并（`PREEMPT > BRIDGE > HOLD > DIRECT`；任一分片 REQUIRED 即 REQUIRED，能力取并集，延迟档取最慢）。
+V0 默认基线为 `coalesceMs=0`。V1 起回放 CLI 与生产 CLI 默认使用 900ms trailing 防抖窗；回放用 `--coalesce-ms 0`，生产用 `CHORUS_COALESCE_MS=0 pnpm dev` 做消融。开启聚合后，相邻、同 session + sender、间隔不超窗口的 HANDLE 消息合并为一个逻辑 Turn，正文只换行拼接，标签按固定规则合并（`PREEMPT > BRIDGE > HOLD > DIRECT`；任一分片 REQUIRED 即 REQUIRED，能力取并集，延迟档取最慢）。入口协议仍逐条核对所有原始 messageId。
 
 对照实验建议分别跑 0 / 600 / 800 / 1000ms，固定同一黄金集和 Worker 延迟，比较：
 
@@ -185,4 +191,4 @@ TTFT P50、Prefetch 命中率、Spark idle 推送数、连发原始 delta、聚�
 - 错接回复（例如第一条结果被当作第三条追问的答案）与红线；
 - 重复/前言不搭后语回复。
 
-合成 burst 模板覆盖 300ms–2s 的连发间隔，使各窗口都有命中与漏网。只有这组对照数据才能决定生产 Gateway 的默认窗口，不能直接把“800ms”写成未经验证的常量。
+合成 burst 模板覆盖 300ms–2s 的连发间隔，使各窗口都有命中与漏网。V1 固定生产与 benchmark 默认窗口为 900ms，并保留 0/900 的完整消融产物；更早的 600/800/1000ms 仅作为选窗实验，不再代表当前默认值。

@@ -201,9 +201,10 @@ describe("六类真实格式切片与标签候选", () => {
   it("从六条独立合成会话生成六类、保留毫秒并通过 schema", () => {
     const source = syntheticSixCategorySource();
     const prepared = prepareGoldenSet({ sources: [source], salt, quotas: oneEach, allowSynthetic: false });
-    expect(prepared.scenarios).toHaveLength(6);
-    expect(prepared.scenarios.map((scenario) => scenario.category).sort()).toEqual([...BENCHMARK_CATEGORIES].sort());
-    expect(prepared.scenarios.every((scenario) => scenario.provenance === "qqbot-dsh")).toBe(true);
+    expect(prepared.scenarios).toHaveLength(10);
+    expect([...new Set(prepared.scenarios.map((scenario) => scenario.category))].sort()).toEqual([...BENCHMARK_CATEGORIES].sort());
+    expect(prepared.scenarios.slice(0, 6).every((scenario) => scenario.provenance === "qqbot-dsh")).toBe(true);
+    expect(prepared.scenarios.slice(6).every((scenario) => scenario.provenance === "synthetic" && scenario.controlledManifest === "hold")).toBe(true);
     expect(prepared.scenarios.every((scenario) => scenario.messages.length <= 30)).toBe(true);
     expect(prepared.scenarios.every((scenario) => {
       const count = scenario.messages.filter((message) => message.senderRole === "target").length;
@@ -212,7 +213,11 @@ describe("六类真实格式切片与标签候选", () => {
     expect(prepared.goldenJsonl).not.toContain("合成用户");
     for (const scenario of parseGoldenJsonl(prepared.goldenJsonl)) {
       validateScenario(scenario, scenario.scenarioId);
-      expect(scenario.sourceRefs?.every((ref) => /^[0-9a-f]{16}:\d+$/u.test(ref))).toBe(true);
+      if (scenario.sourceRefs !== undefined) {
+        expect(scenario.sourceRefs.every((ref) => /^[0-9a-f]{16}:\d+$/u.test(ref))).toBe(true);
+      } else {
+        expect(scenario.controlledManifest).toBe("hold");
+      }
       for (const expectation of scenario.expectations) {
         expect(expectation.note).toContain("heuristic");
         const message = scenario.messages.find((candidate) => candidate.id === expectation.messageId);
@@ -227,7 +232,7 @@ describe("六类真实格式切片与标签候选", () => {
             }
           }
         } else {
-          expect(message?.kind === "image" || message?.kind === "sticker" || message?.kind === "mixed").toBe(true);
+          expect(message?.kind === "image" || message?.kind === "sticker" || message?.kind === "mixed" || message?.address === "group_unaddressed").toBe(true);
           expect(expectation.remember).toBe(false);
         }
         if (scenario.category === "noise") expect(expectation.remember).toBe(false);
@@ -254,10 +259,10 @@ describe("六类真实格式切片与标签候选", () => {
 
   it("真实格式候选不足时明确生成 synthetic，不混入真实计数", () => {
     const prepared = prepareGoldenSet({ sources: [], salt, quotas: oneEach });
-    expect(prepared.scenarios).toHaveLength(6);
+    expect(prepared.scenarios).toHaveLength(10);
     expect(prepared.scenarios.every((scenario) => scenario.provenance === "synthetic")).toBe(true);
     expect(prepared.scenarios.every((scenario) => scenario.sourceRefs === undefined)).toBe(true);
-    expect(prepared.selection["byProvenance"]).toEqual({ "qqbot-dsh": 0, synthetic: 6 });
+    expect(prepared.selection["byProvenance"]).toEqual({ "qqbot-dsh": 0, synthetic: 10 });
     for (const scenario of prepared.scenarios) {
       validateScenario(scenario);
       expect(scenario.expectations.every((expectation) => expectation.note?.includes("heuristic"))).toBe(true);

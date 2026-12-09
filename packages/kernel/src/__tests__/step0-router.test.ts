@@ -6,7 +6,12 @@ import {
   type Tier1RouterCard,
 } from "@chorus-bot/contracts";
 import { FakeLlmClient } from "@chorus-bot/llm";
-import { DefaultStep0Router } from "../step0-router.js";
+import {
+  DefaultStep0Router,
+  sanitizeStep0Decision,
+  tryFastPreFilter,
+} from "../step0-router.js";
+import { Step0DecisionSchema, type Step0Decision } from "../silent-kernel.js";
 
 const cards: readonly Tier1RouterCard[] = [{
   capId: "search",
@@ -17,17 +22,123 @@ const cards: readonly Tier1RouterCard[] = [{
   holdFallbackMs: 1800,
 }];
 
+function decision(overrides: Partial<Step0Decision> = {}): Step0Decision {
+  return {
+    intentNature: "CHAT_OR_VENT",
+    posture: "DIRECT",
+    holdTimeoutMs: 0,
+    actionsToSpawn: [],
+    actionsToCancel: [],
+    missingCapabilities: [],
+    ...overrides,
+  };
+}
+
+function action(overrides: Partial<Step0Decision["actionsToSpawn"][number]> = {}) {
+  return {
+    actionId: "search-1",
+    capId: "search",
+    intent: "查询天气",
+    triggerEvidence: "查一下天气",
+    ...overrides,
+  };
+}
+
+describe("Step 0 deterministic prefilter and sanitizer", () => {
+  it("有活跃任务时纯取消直接 PREEMPT，且不会调用 LLM", async () => {
+    const llm = new FakeLlmClient();
+    for (const phrase of ["别查了！", "算了不用了"]) {
+      const result = await new DefaultStep0Router(llm).decide({
+        userText: phrase,
+        recentTurns: [],
+        activeActions: [{ actionId: "active-1", capId: "search", intent: "旧查询" }],
+        routerCards: cards,
+      });
+      expect(result).toMatchObject({
+        intentNature: "PURE_CANCEL",
+        posture: "PREEMPT",
+        actionsToCancel: ["active-1"],
+        actionsToSpawn: [],
+      });
+    }
+    expect(llm.structuredRequests).toHaveLength(0);
+  });
+
+  it("无活跃任务时极短附和与纯符号直接 DIRECT", () => {
+    for (const userText of ["好的", "哈哈哈", "👍👍", "？？！", "ok"]) {
+      expect(tryFastPreFilter({ userText, activeActions: [] })).toMatchObject({
+        intentNature: "CHAT_OR_VENT",
+        posture: "DIRECT",
+        actionsToSpawn: [],
+      });
+    }
+  });
+
+  it("取消词必须整句匹配，不能误伤让步句或新请求", () => {
+    for (const userText of ["太烂的就算了", "算了先帮我查天气", "不用了，换个新查询"]) {
+      expect(tryFastPreFilter({
+        userText,
+        activeActions: [{ actionId: "active-1" }],
+      })).toBeNull();
+    }
+    expect(tryFastPreFilter({ userText: "不用了", activeActions: [] })).toBeNull();
+  });
+
+  it("CHAT/PURE_CANCEL 一票否决新工具，并按取消集归一姿态", () => {
+    const spawned = [action()];
+    expect(sanitizeStep0Decision(decision({
+      posture: "BRIDGE",
+      actionsToSpawn: spawned,
+    }), ["search"], "查一下天气")).toMatchObject({ posture: "DIRECT", actionsToSpawn: [] });
+
+    expect(sanitizeStep0Decision(decision({
+      intentNature: "PURE_CANCEL",
+      posture: "DIRECT",
+      actionsToSpawn: spawned,
+      actionsToCancel: ["old-1"],
+    }), ["search"], "查一下天气")).toMatchObject({ posture: "PREEMPT", actionsToSpawn: [] });
+  });
+
+  it("过滤幻觉能力与伪造证据；无有效动作时安全回落 DIRECT", () => {
+    const result = sanitizeStep0Decision(decision({
+      intentNature: "EXPLICIT_TOOL_REQUEST",
+      posture: "HOLD",
+      holdTimeoutMs: 1800,
+      actionsToSpawn: [
+        action({ actionId: "unknown", capId: "not_registered" }),
+        action({ actionId: "fake", triggerEvidence: "用户从未说过这句话" }),
+      ],
+    }), ["search"], "查一下天气");
+    expect(result.posture).toBe("DIRECT");
+    expect(result.holdTimeoutMs).toBe(0);
+    expect(result.actionsToSpawn).toEqual([]);
+    expect(result.missingCapabilities).toEqual(["not_registered"]);
+  });
+
+  it("合法证据可跨空白匹配并保留 HOLD 动作", () => {
+    const result = sanitizeStep0Decision(decision({
+      intentNature: "EXPLICIT_TOOL_REQUEST",
+      posture: "HOLD",
+      holdTimeoutMs: 1800,
+      actionsToSpawn: [action({ triggerEvidence: "查一下 天气" })],
+    }), ["search"], "请查一下天气");
+    expect(result.posture).toBe("HOLD");
+    expect(result.actionsToSpawn).toHaveLength(1);
+  });
+});
+
 describe("DefaultStep0Router", () => {
   it("prompt 只含 Tier 1 名片，并确定性过滤模型虚构的能力", async () => {
     const llm = new FakeLlmClient({
       structured: [{
+        intentNature: "EXPLICIT_TOOL_REQUEST",
         posture: "HOLD",
-        actionsToSpawn: [{ actionId: "bad-1", capId: "not_registered", intent: "虚构动作" }],
+        actionsToSpawn: [action({ actionId: "bad-1", capId: "not_registered", intent: "虚构动作" })],
       }],
     });
     const router = new DefaultStep0Router(llm);
     const result = await router.decide({
-      userText: "查一下",
+      userText: "查一下天气",
       recentTurns: [],
       activeActions: [],
       routerCards: cards,
@@ -42,25 +153,28 @@ describe("DefaultStep0Router", () => {
     expect(request?.messages[0]?.content).toContain("查询实时天气与新闻");
     expect(request?.messages[0]?.content).not.toContain("transport");
     expect(request?.messages[0]?.content).not.toContain("inputSchema");
-    expect(request?.systemPrompt).toContain("posture（不是 mode）");
-    expect(request?.systemPrompt).toContain("每项只能含 actionId、capId、intent");
+    expect(request?.systemPrompt).toContain("默认保守");
+    expect(request?.systemPrompt).toContain("triggerEvidence");
+    expect(request?.systemPrompt).toContain("PURE_CANCEL 铁律");
   });
 
   it("保留合法 HOLD 动作与受限输出默认值", async () => {
     const llm = new FakeLlmClient({
       structured: [{
+        intentNature: "EXPLICIT_TOOL_REQUEST",
         posture: "HOLD",
         holdTimeoutMs: 1200,
-        actionsToSpawn: [{ actionId: "search-1", capId: "search", intent: "查询天气" }],
+        actionsToSpawn: [action()],
       }],
     });
     const result = await new DefaultStep0Router(llm).decide({
-      userText: "天气如何",
+      userText: "查一下天气",
       recentTurns: [],
       activeActions: [],
       routerCards: cards,
     });
     expect(result).toMatchObject({
+      intentNature: "EXPLICIT_TOOL_REQUEST",
       posture: "HOLD",
       holdTimeoutMs: 1200,
       actionsToCancel: [],
@@ -79,6 +193,7 @@ describe("DefaultStep0Router", () => {
     }));
 
     expect(result).toEqual({
+      intentNature: "CHAT_OR_VENT",
       posture: "DIRECT",
       holdTimeoutMs: 0,
       actionsToSpawn: [],
@@ -92,10 +207,7 @@ describe("DefaultStep0Router", () => {
   });
 
   it("Step 0 超时同样确定性降级，不产生未捕获异常", async () => {
-    const llm = new FakeLlmClient({
-      delayMs: 100,
-      structured: [{ posture: "HOLD" }],
-    });
+    const llm = new FakeLlmClient({ delayMs: 100, structured: [{ posture: "HOLD" }] });
     const result = await new DefaultStep0Router(llm, { timeoutMs: 5 }).decide({
       userText: "天气如何",
       recentTurns: [],
@@ -104,5 +216,13 @@ describe("DefaultStep0Router", () => {
     });
     expect(result.posture).toBe("DIRECT");
     expect(result.actionsToSpawn).toEqual([]);
+  });
+
+  it("schema 要求每个新动作提供原文证据", () => {
+    expect(Step0DecisionSchema.safeParse({
+      posture: "HOLD",
+      intentNature: "EXPLICIT_TOOL_REQUEST",
+      actionsToSpawn: [{ actionId: "a", capId: "search", intent: "查天气" }],
+    }).success).toBe(false);
   });
 });

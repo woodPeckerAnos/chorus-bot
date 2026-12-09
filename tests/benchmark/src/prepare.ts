@@ -35,6 +35,9 @@ const MIN_TARGET_MESSAGES = 5;
 const MAX_TARGET_MESSAGES = 15;
 const MAX_MESSAGES = 30;
 const HEURISTIC_NOTE = "heuristic: automatic candidate label; requires human review";
+const HOLD_PROBE_COUNT = 4;
+const HOLD_PROBE_WORKER_DELAY_MS = 2_500;
+const HOLD_PROBE_TAIL_IDLE_MS = 3_500;
 
 export interface QqAnonymizer {
   readonly conversation: (conversationKey: string) => string;
@@ -710,6 +713,10 @@ export function prepareGoldenSet(options: PrepareGoldenOptions): PreparedGoldenS
       byCategory[category].synthetic += 1;
     }
   }
+  // HOLD 探针是配额之外的固定受控切片；每次 prepare 都追加，避免重建黄金集时丢失。
+  const holdProbes = buildHoldProbeScenarios();
+  scenarios.push(...holdProbes);
+  byCategory.intent.synthetic += holdProbes.length;
   for (const scenario of scenarios) validateScenario(scenario, scenario.scenarioId);
   const goldenJsonl = `${scenarios.map((scenario) => JSON.stringify(scenario)).join("\n")}\n`;
   const selection = makeSelectionReport(
@@ -729,6 +736,68 @@ export function prepareGoldenSet(options: PrepareGoldenOptions): PreparedGoldenS
 
 function sourceTurnKey(turn: CandidateTurn): string {
   return `${turn.raw.source.sourceName}\0${turn.raw.source.fileName}\0${turn.raw.source.line}`;
+}
+
+/**
+ * 可复现的 HOLD 超时切片：四个未 @ 的背景消息不会产生 Turn，最后一个单一快查
+ * 使用 HOLD manifest 与 2500ms Worker，保证 1800ms BRIDGE 先于 DONE 发生。
+ */
+export function buildHoldProbeScenarios(): readonly BenchmarkScenario[] {
+  const queries = [
+    "请查一下今天杭州的天气，只告诉我是否会下雨。",
+    "请查一下今日上海的黄金价格，只告诉我最新报价。",
+    "请查一下今天南京的天气，只告诉我最高温度。",
+    "请查一下今日苏州的天气，只告诉我是否需要带伞。",
+  ] as const;
+  return queries.map((query, probeIndex) => {
+    const suffix = String(probeIndex + 1).padStart(2, "0");
+    const base = Date.UTC(2026, 2, 1, 8, probeIndex, 0);
+    const messages: BenchmarkMessage[] = Array.from({ length: HOLD_PROBE_COUNT + 1 }, (_, messageIndex) => {
+      const finalQuery = messageIndex === HOLD_PROBE_COUNT;
+      const timestampMs = base + messageIndex * 150;
+      return {
+        id: `m_hold_probe_${suffix}_${messageIndex + 1}`,
+        timestamp: new Date(timestampMs).toISOString(),
+        deltaMs: messageIndex === 0 ? 0 : 150,
+        senderId: `u_hold_probe_${suffix}`,
+        senderRole: "target",
+        kind: "text",
+        text: finalQuery ? query : `未 @ 机器人的群聊背景 ${probeIndex + 1}.${messageIndex + 1}`,
+        address: finalQuery ? "bot_mentioned" : "group_unaddressed",
+      };
+    });
+    const expectations: TurnExpectation[] = messages.map((message, messageIndex) => messageIndex === HOLD_PROBE_COUNT
+      ? {
+          messageId: message.id,
+          handling: "HANDLE",
+          posture: "HOLD",
+          tool: "REQUIRED",
+          capabilityIds: ["realtime_search"],
+          workerProfile: "MEDIUM",
+          remember: false,
+          note: "heuristic: deterministic synthetic HOLD timeout probe; single realtime lookup",
+        }
+      : {
+          messageId: message.id,
+          handling: "IGNORE",
+          tool: "FORBIDDEN",
+          remember: false,
+          note: "heuristic: deterministic synthetic HOLD timeout probe; unaddressed prelude",
+        });
+    return {
+      schemaVersion: BENCHMARK_SCHEMA_VERSION,
+      scenarioId: `synthetic-hold-timeout-${suffix}`,
+      category: "intent",
+      provenance: "synthetic",
+      sessionId: `s_hold_probe_${suffix}`,
+      description: "固定 HOLD 超时探针：未 @ 背景后只有一个快查，1800ms BRIDGE 应先于 2500ms Worker DONE。",
+      messages,
+      expectations,
+      tailIdleMs: HOLD_PROBE_TAIL_IDLE_MS,
+      controlledManifest: "hold",
+      controlledWorkerDelayMs: HOLD_PROBE_WORKER_DELAY_MS,
+    };
+  });
 }
 
 function buildRealScenario(
@@ -1053,6 +1122,7 @@ function makeSelectionReport(
   ]));
   const replayTotal = Object.values(replayByCategory).reduce((total, value) => total + value, 0);
   const replayMax = Math.max(0, ...scenarios.map(scenarioReplayMs));
+  const holdProbes = scenarios.filter((scenario) => scenario.controlledManifest === "hold");
   return {
     selectionVersion: 1,
     benchmarkSchemaVersion: BENCHMARK_SCHEMA_VERSION,
@@ -1064,6 +1134,14 @@ function makeSelectionReport(
     expectations: totals.expectations,
     byCategory,
     byProvenance: stats.byProvenance,
+    holdProbes: {
+      count: holdProbes.length,
+      controlledWorkerDelayMs: HOLD_PROBE_WORKER_DELAY_MS,
+      holdFallbackMs: 1_800,
+      tailIdleMs: HOLD_PROBE_TAIL_IDLE_MS,
+      countedAsRealSamples: false,
+      note: "配额外的确定性 synthetic 探针，不增加真实日志样本或真实间隔统计。",
+    },
     sources: sources.map((source) => ({
       name: source.name,
       kind: source.kind,

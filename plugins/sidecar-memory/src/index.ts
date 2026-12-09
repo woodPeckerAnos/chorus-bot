@@ -1,5 +1,13 @@
 export { MemorySidecar } from "./memory-sidecar.js";
-export { MemoryExtractionSchema, deterministicExtraction, extractKeywords } from "./text.js";
+export {
+  acceptMemoryCandidate,
+  deterministicExtraction,
+  extractKeywords,
+  MemoryExtractionSchema,
+  preprocessForMemory,
+  type MemoryExtraction,
+  type MemoryPreprocessResult,
+} from "./text.js";
 export {
   MEMORY_PREFETCH_BUDGET_MS,
   type MemoryCommitPatch,

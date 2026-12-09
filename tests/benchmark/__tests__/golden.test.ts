@@ -7,13 +7,16 @@ import { shouldDispatchToKernel } from "../src/timeline.js";
 const goldenPath = new URL("../golden/golden.jsonl", import.meta.url);
 
 describe("QQ 黄金集完整性", () => {
-  it("包含 50 段、六类配额和真实来源，且每段为 5–15 个目标回合", async () => {
-    // 校验的是实际生效的标签：预标注 + reviewed.jsonl 的人工覆盖。
+  it("包含 54 段、六类配额、四条 HOLD 探针和真实来源，且每段为 5–15 个目标回合", async () => {
+    // 校验的是实际生效的标签：预标注 + reviewed.jsonl 的人工覆盖；HOLD 探针不计真实样本。
     const scenarios = (await loadGoldenSet()).scenarios;
     expect(goldenSetStats(scenarios)).toMatchObject({
-      scenarios: 50,
-      byCategory: { burst: 10, intent: 12, preempt: 8, memory: 7, idle: 5, noise: 8 },
+      scenarios: 54,
+      byCategory: { burst: 10, intent: 16, preempt: 8, memory: 7, idle: 5, noise: 8 },
     });
+    const probes = scenarios.filter((scenario) => scenario.controlledManifest === "hold");
+    expect(probes).toHaveLength(4);
+    expect(probes.every((scenario) => scenario.controlledWorkerDelayMs === 2_500)).toBe(true);
     expect(scenarios.some((scenario) => scenario.provenance === "qqbot-dsh")).toBe(true);
     for (const scenario of scenarios) {
       const targets = scenario.messages.filter((message) => message.senderRole === "target");

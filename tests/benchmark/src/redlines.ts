@@ -199,20 +199,24 @@ function evaluateHoldFallbacks(
     );
     if (doneBeforeDeadline) continue;
 
-    // Talker 启动不算降级成功：必须真的向渠道送达了非空 BRIDGE 文本。
-    const delivered = bridge !== undefined && (
-      domainRecords.some((record) =>
-        record.index > bridgeIndex &&
-        record.event.type === "BOT_SPOKE" &&
-        record.event.turnId === turnId &&
-        record.event.actualSpokenText.trim().length > 0
-      ) ||
-      timeline.some((event, index) =>
-        index > bridgeIndex &&
-        event.turnId === turnId &&
-        event.type === "GATEWAY_CHUNK" &&
-        (textPayload(event, "deltaText") ?? "").length > 0
-      )
+    // Talker 启动不算降级成功：只接受同一 BRIDGE utterance 的非空首块。
+    // 后续 DIRECT 完成回答或更早的其它 utterance 不能冒充暖场已经送达。
+    let bridgeUtteranceId: string | undefined;
+    if (bridge !== undefined) {
+      for (let index = bridgeIndex - 1; index > initial.index; index -= 1) {
+        const candidate = timeline[index];
+        if (candidate?.type === "GATEWAY_BEGIN" && candidate.turnId === turnId) {
+          bridgeUtteranceId = textPayload(candidate, "utteranceId");
+          break;
+        }
+      }
+    }
+    const delivered = bridge !== undefined && bridgeUtteranceId !== undefined && timeline.some((event, index) =>
+      index > bridgeIndex &&
+      event.turnId === turnId &&
+      event.type === "GATEWAY_CHUNK" &&
+      textPayload(event, "utteranceId") === bridgeUtteranceId &&
+      (textPayload(event, "deltaText") ?? "").length > 0
     );
     eligible += 1;
     if (delivered) {

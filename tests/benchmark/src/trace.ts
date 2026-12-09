@@ -24,6 +24,8 @@ export type TraceEventType =
   | "PREFETCH_FINISHED"
   | "MEMORY_COMMIT_STARTED"
   | "MEMORY_COMMIT_FINISHED"
+  /** 已被侧车安全拒绝的提取异常；单列观测，不伪装成未捕获运行错误。 */
+  | "MEMORY_EXTRACTION_FALLBACK"
   | "TALKER_STARTED"
   | "TALKER_FINISHED"
   | "GATEWAY_BEGIN"

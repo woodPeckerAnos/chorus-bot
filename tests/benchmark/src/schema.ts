@@ -64,6 +64,10 @@ export interface BenchmarkScenario {
   readonly memorySeed?: readonly MemorySeed[];
   /** 最后一条消息后额外静默时长；用于主动 Spark/冷场场景。 */
   readonly tailIdleMs?: number;
+  /** controlled Worker 使用的 manifest；缺省与 default 完全等价。 */
+  readonly controlledManifest?: "default" | "hold";
+  /** 强制 controlled Worker 的执行延迟，覆盖 planner 给出的 delayMs。 */
+  readonly controlledWorkerDelayMs?: number;
   /** 匿名化源定位信息，不包含 QQ 号、群号或容器密钥。 */
   readonly sourceRefs?: readonly string[];
 }
@@ -154,6 +158,13 @@ export function validateScenario(value: unknown, location = "scenario"): Benchma
         };
       });
   const tailIdleMs = optionalNonNegativeNumber(record["tailIdleMs"], `${location}.tailIdleMs`);
+  const controlledManifest = record["controlledManifest"] === undefined
+    ? undefined
+    : enumValue(record["controlledManifest"], ["default", "hold"] as const, `${location}.controlledManifest`);
+  const controlledWorkerDelayMs = optionalNonNegativeNumber(
+    record["controlledWorkerDelayMs"],
+    `${location}.controlledWorkerDelayMs`,
+  );
   const sourceRefs = record["sourceRefs"] === undefined
     ? undefined
     : array(record["sourceRefs"], `${location}.sourceRefs`).map((item, index) =>
@@ -170,6 +181,8 @@ export function validateScenario(value: unknown, location = "scenario"): Benchma
     expectations,
     ...(memorySeed === undefined ? {} : { memorySeed }),
     ...(tailIdleMs === undefined ? {} : { tailIdleMs }),
+    ...(controlledManifest === undefined ? {} : { controlledManifest }),
+    ...(controlledWorkerDelayMs === undefined ? {} : { controlledWorkerDelayMs }),
     ...(sourceRefs === undefined ? {} : { sourceRefs }),
   };
 }

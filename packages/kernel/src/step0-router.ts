@@ -9,6 +9,91 @@ export interface DefaultStep0RouterOptions {
   readonly timeoutMs?: number;
 }
 
+export interface FastPreFilterInput {
+  readonly userText: string;
+  readonly activeActions: readonly { readonly actionId: string }[];
+}
+
+const PURE_CANCEL_PATTERN = /^(?:(?:先)?(?:算了|不用了?|不需要了?|别查了?|别搜了?|别找了?|别弄了?|别搞了?|别画了?|别做了?|别写了?|停(?:下|止)?|取消|打住|到此为止|先放下|不用继续|不要继续))(?:不用了?|不需要了?)?(?:吧|啦|了)?$/u;
+const LOW_SIGNAL_PATTERN = /^(?:嗯+|哦+|噢+|啊+|呀+|哈+|嘿+|呵呵+|嘻嘻+|好的?|好嘞|行|可以|是的?|对|对的|没错|收到|了解|明白|谢谢|谢啦|多谢|ok+|okay|yes|yep|yeah|sure|k)$/iu;
+
+function compactText(text: string): string {
+  return text.replace(/[\s\p{P}]/gu, "").trim();
+}
+
+function directDecision(): Step0Decision {
+  return {
+    intentNature: "CHAT_OR_VENT",
+    posture: "DIRECT",
+    holdTimeoutMs: 0,
+    actionsToSpawn: [],
+    actionsToCancel: [],
+    missingCapabilities: [],
+  };
+}
+
+/**
+ * 只短路高精度、整句匹配的低信号输入。这里位于 Step0Router 内，kernel 的
+ * Promise.all 仍会执行每个 sidecar.prefetch；快筛绝不绕过记忆预取。
+ */
+export function tryFastPreFilter(input: FastPreFilterInput): Step0Decision | null {
+  const compact = compactText(input.userText);
+  if (input.activeActions.length > 0 && PURE_CANCEL_PATTERN.test(compact)) {
+    return {
+      ...directDecision(),
+      intentNature: "PURE_CANCEL",
+      posture: "PREEMPT",
+      actionsToCancel: input.activeActions.map((action) => action.actionId),
+      suggestedAngle: "简短确认已停止当前任务",
+    };
+  }
+  if (input.activeActions.length > 0 || input.userText.trim().length === 0) return null;
+  const characters = Array.from(compact);
+  const punctuationOrEmojiOnly = /^[\s\p{P}\p{S}\p{Extended_Pictographic}\uFE0F]+$/u.test(input.userText);
+  if (punctuationOrEmojiOnly || (characters.length <= 12 && LOW_SIGNAL_PATTERN.test(compact))) {
+    return directDecision();
+  }
+  return null;
+}
+
+function withoutWhitespace(text: string): string {
+  return text.replace(/\s+/gu, "");
+}
+
+/** 模型输出之后的业务硬门，不能依赖 Prompt 自觉遵守。 */
+export function sanitizeStep0Decision(
+  decision: Step0Decision,
+  knownCapIds: readonly string[],
+  userText: string,
+): Step0Decision {
+  const known = new Set(knownCapIds);
+  const source = withoutWhitespace(userText);
+  const missing = new Set(decision.missingCapabilities);
+  let actionsToSpawn = decision.actionsToSpawn.filter((action) => {
+    if (!known.has(action.capId)) {
+      missing.add(action.capId);
+      return false;
+    }
+    const evidence = withoutWhitespace(action.triggerEvidence);
+    return evidence.length > 0 && source.includes(evidence);
+  });
+
+  const chatOrCancel = decision.intentNature === "CHAT_OR_VENT" || decision.intentNature === "PURE_CANCEL";
+  if (chatOrCancel) actionsToSpawn = [];
+  let posture = chatOrCancel
+    ? decision.actionsToCancel.length > 0 ? "PREEMPT" : "DIRECT"
+    : decision.posture;
+  if (actionsToSpawn.length === 0 && posture !== "PREEMPT") posture = "DIRECT";
+
+  return {
+    ...decision,
+    posture,
+    holdTimeoutMs: posture === "HOLD" ? decision.holdTimeoutMs : 0,
+    actionsToSpawn,
+    missingCapabilities: [...missing],
+  };
+}
+
 /**
  * Step 0 的唯一职责是“决定以什么姿态回应”，而不是规划具体工具参数。
  * 因而 prompt 中只序列化 Tier1RouterCard；transport、allowedTools、JSON Schema
@@ -29,10 +114,13 @@ export class DefaultStep0Router implements Step0Router {
 
   public async decide(params: Parameters<Step0Router["decide"]>[0]): Promise<Step0Decision> {
     const trace = getCurrentTurnTrace();
-    if (trace !== undefined) {
-      trace.step0Attempts += 1;
-      trace.tStep0Start ??= performance.now();
+    if (trace !== undefined) trace.tStep0Start ??= performance.now();
+    const fast = tryFastPreFilter(params);
+    if (fast !== null) {
+      if (trace !== undefined) trace.tStep0End ??= performance.now();
+      return fast;
     }
+
     const routerCards = params.routerCards.map((card) => ({
       capId: card.capId,
       domain: card.domain,
@@ -51,79 +139,53 @@ export class DefaultStep0Router implements Step0Router {
     );
 
     try {
+      if (trace !== undefined) trace.step0Attempts += 1;
       const decision = await this.llm.generateStructured({
         profile: "step0_fast",
         schema: Step0DecisionSchema,
         schemaName: "step0_decision",
         disableReasoning: true,
         temperature: 0,
-        maxOutputTokens: 400,
+        maxOutputTokens: 500,
         systemPrompt: [
           "你是 Chorus Bot 的 Step 0 姿态路由器，不是工具规划器。",
           "仅根据对话、活跃任务和能力名片输出受限 JSON，不得创造未登记 capId。",
-          "输出必须只是一个 JSON 对象，不要 Markdown 或解释。字段名严格使用 posture（不是 mode）、holdTimeoutMs、actionsToSpawn、actionsToCancel、missingCapabilities、suggestedAngle。",
-          "posture 只能是 DIRECT、HOLD、BRIDGE、PREEMPT；holdTimeoutMs 是非负整数毫秒；actionsToSpawn 每项只能含 actionId、capId、intent，不要添加 params；没有内容的数组输出 []。",
-          "无工具示例：{\"posture\":\"DIRECT\",\"holdTimeoutMs\":0,\"actionsToSpawn\":[],\"actionsToCancel\":[],\"missingCapabilities\":[],\"suggestedAngle\":\"简短自然回应\"}。",
-          "DIRECT：无需外部能力即可答；HOLD：1.5 秒左右单一快查；BRIDGE：明显耗时检索/创作；PREEMPT：用户打断、撤回或推翻旧任务。",
-          "需要新能力时填 actionsToSpawn，actionId 必须稳定且唯一，intent 是用户可理解的短意图。",
-          "用户推翻旧任务时，在 actionsToCancel 中列出过期 actionId。",
-          "缺少能力时填 missingCapabilities，绝不可建议前台声称‘没有这个功能’。",
+          "默认保守：无法证明需要外部能力时，必须输出 intentNature=CHAT_OR_VENT、posture=DIRECT、actionsToSpawn=[]。",
+          "输出必须只是一个 JSON 对象，不要 Markdown 或解释。字段严格使用 posture、intentNature、holdTimeoutMs、actionsToSpawn、actionsToCancel、missingCapabilities、suggestedAngle。",
+          "intentNature 只能是 CHAT_OR_VENT、PURE_CANCEL、EXPLICIT_TOOL_REQUEST、IMPLICIT_FACT_GAP。EXPLICIT_TOOL_REQUEST 是同句明确可执行请求；IMPLICIT_FACT_GAP 是确实缺少外部事实才能回答，二者才可规划工具。",
+          "posture 只能是 DIRECT、HOLD、BRIDGE、PREEMPT；holdTimeoutMs 是非负整数毫秒。actionsToSpawn 每项只能含 actionId、capId、intent、triggerEvidence，不要添加 params。triggerEvidence 必须逐字摘录当前用户原话中直接触发该能力的连续片段。没有内容的数组输出 []。",
+          "无工具示例：{\"posture\":\"DIRECT\",\"intentNature\":\"CHAT_OR_VENT\",\"holdTimeoutMs\":0,\"actionsToSpawn\":[],\"actionsToCancel\":[],\"missingCapabilities\":[],\"suggestedAngle\":\"简短自然回应\"}。",
+          "DIRECT：无需外部能力即可答；HOLD：能力名片明确为 HOLD 的单一快查；BRIDGE：明显耗时检索/创作；PREEMPT：用户叫停、撤回或推翻旧任务。",
+          "以下类别默认禁止触发工具：带天气、金额、行情等领域词的情绪吐槽；对 Bot 自身行为、话多或思考过程的元评价；玩梗、反问、纯引用接茬。领域词出现不等于工具请求。",
+          "PURE_CANCEL 铁律：叫停旧任务时，在 actionsToCancel 中列出过期 actionId，actionsToSpawn 必须为 []。严禁因历史上下文残留关键词顺手新开工具；只有同一句明确提出全新可执行请求才属于新请求。",
+          "actionId 必须稳定且唯一，intent 是用户可理解的短意图。缺少能力时填 missingCapabilities，绝不可建议前台声称‘没有这个功能’。",
           "suggestedAngle 给拟人表达一个简短角度，不要生成最终答案。",
         ].join("\n"),
-        messages: [
-          {
-            role: "user",
-            content: JSON.stringify({
-              currentUserText: params.userText,
-              recentTurns: params.recentTurns.slice(-6),
-              activeActions: params.activeActions,
-              capabilityCards: routerCards,
-            }),
-          },
-        ],
+        messages: [{
+          role: "user",
+          content: JSON.stringify({
+            currentUserText: params.userText,
+            recentTurns: params.recentTurns.slice(-6),
+            activeActions: params.activeActions,
+            capabilityCards: routerCards,
+          }),
+        }],
         signal: controller.signal,
       });
-      return this.sanitizeDecision(decision, params.routerCards.map((card) => card.capId));
+      return sanitizeStep0Decision(
+        decision,
+        params.routerCards.map((card) => card.capId),
+        params.userText,
+      );
     } catch {
       // 格式抖动、上游错误与超时均 deterministic fallback；ALS 记录降级标记，
       // 绝不能让单个 Turn 以未捕获 StructuredOutputError 终止。
       if (trace !== undefined) trace.step0FallbackUsed = true;
-      return {
-        posture: "DIRECT",
-        holdTimeoutMs: 0,
-        actionsToSpawn: [],
-        actionsToCancel: [],
-        missingCapabilities: [],
-      };
+      return directDecision();
     } finally {
       clearTimeout(timer);
       params.signal?.removeEventListener("abort", abortFromCaller);
       if (trace !== undefined) trace.tStep0End ??= performance.now();
     }
-  }
-
-  /**
-   * 即使结构化模型违反业务约束，也不能让不存在的 capId 进入慢核。
-   * 未登记能力被折叠为 missingCapabilities；HOLD 没有任何新任务时退化为 DIRECT，
-   * 否则前台会无意义地静默 1800ms。这里是确定性兜底，不依赖 Prompt 自觉。
-   */
-  private sanitizeDecision(decision: Step0Decision, knownCapIds: readonly string[]): Step0Decision {
-    const known = new Set(knownCapIds);
-    const missing = new Set(decision.missingCapabilities);
-    const actionsToSpawn = decision.actionsToSpawn.filter((action) => {
-      if (known.has(action.capId)) return true;
-      missing.add(action.capId);
-      return false;
-    });
-    const posture = decision.posture === "HOLD" && actionsToSpawn.length === 0
-      ? "DIRECT"
-      : decision.posture;
-    return {
-      ...decision,
-      posture,
-      holdTimeoutMs: posture === "HOLD" ? decision.holdTimeoutMs : 0,
-      actionsToSpawn,
-      missingCapabilities: [...missing],
-    };
   }
 }

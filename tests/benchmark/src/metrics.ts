@@ -104,6 +104,7 @@ export interface ScenarioMetrics {
   readonly duplicateSparkDeliveryCount: number;
   readonly stateVersionRegressionCount: number;
   readonly memoryPollutionCount: number;
+  readonly memoryExtractionFallbackCount: number;
   readonly sparkIdlePushCount: number;
   readonly prefetchHitRate: RatioMetric;
   readonly prefetchDuration: LatencyMetric;
@@ -215,6 +216,7 @@ export interface AggregateMetrics {
   readonly duplicateSparkDeliveryCount: number;
   readonly stateVersionRegressionCount: number;
   readonly memoryPollutionCount: number;
+  readonly memoryExtractionFallbackCount: number;
   readonly sparkIdlePushCount: number;
   readonly errorCount: number;
   readonly finalStates: readonly FinalStateSummary[];
@@ -341,6 +343,7 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
     duplicateSparkDeliveryCount: redlines.duplicateSparkDeliveryCount,
     stateVersionRegressionCount: redlines.stateVersionRegressionCount,
     memoryPollutionCount: redlines.memoryPollutionCount,
+    memoryExtractionFallbackCount: run.timeline.filter((event) => event.type === "MEMORY_EXTRACTION_FALLBACK").length,
     sparkIdlePushCount: redlines.sparkIdlePushCount,
     prefetchHitRate: prefetch.hitRate,
     prefetchDuration: latencyMetric(prefetch.durationsMs),
@@ -411,6 +414,7 @@ export function aggregateMetrics(
     duplicateSparkDeliveryCount: sum(evaluations, (item) => item.metrics.duplicateSparkDeliveryCount),
     stateVersionRegressionCount: sum(evaluations, (item) => item.metrics.stateVersionRegressionCount),
     memoryPollutionCount: sum(evaluations, (item) => item.metrics.memoryPollutionCount),
+    memoryExtractionFallbackCount: sum(evaluations, (item) => item.metrics.memoryExtractionFallbackCount),
     sparkIdlePushCount: sum(evaluations, (item) => item.metrics.sparkIdlePushCount),
     errorCount: sum(evaluations, (item) => item.metrics.errorCount),
     finalStates: evaluations.map((item) => ({
@@ -476,6 +480,7 @@ export function aggregateMetrics(
       observationCheck("prefetch_hit", "Prefetch 命中率", aggregate.prefetchHitRate.value, aggregate.prefetchHitRate.denominator, "ratio", "首版无基线，仅观测", aggregate.prefetchHitRate.notEvaluatedReason ?? "设计未给记忆命中率基线；V0 只记录分子/分母供后续定基线"),
       observationCheck("mechanical_receipt_count", "机械回执数（观测）", aggregate.mechanicalReceiptCount, aggregate.runCount, "count", "保留计数；通过判定使用机械回执占比", "机械回执计数仅展示，实际 Bot 消息占比才参与 pass/fail"),
       ratioCheck("mechanical_receipt_rate", "机械回执占实际 Bot 消息比", aggregate.mechanicalReceiptRate, `< ${percent(thresholds.mechanicalReceiptRateMax)}`, "lt", thresholds.mechanicalReceiptRateMax),
+      observationCheck("memory_extraction_fallback", "已处理的记忆提取降级数", aggregate.memoryExtractionFallbackCount, aggregate.runCount, "count", "仅观测，不设通过阈值", "安全拒绝长期写入的侧车提取异常；与未捕获运行错误分开统计"),
       observationCheck("idle_spark_push", "Spark idle 实际推送数", aggregate.sparkIdlePushCount, aggregate.runCount),
       observationCheck("spark_naturalness", "Spark 自然度 Judge V0", null, 0, "score", `> ${thresholds.sparkNaturalnessMinExclusive.toFixed(1)}/5`, "Judge V0 尚未接入；不能把规则指标冒充自然度评分"),
       ratioCheck("final_state", "最终 MindState 完整率", finalStateRatio, "= 100%", "gte", 1),

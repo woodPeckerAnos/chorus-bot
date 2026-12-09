@@ -7,7 +7,8 @@ describe("Spark Queue", () => {
       workerDelayMs: 20,
       decisions: [
         decision("BRIDGE", {
-          actionsToSpawn: [{ actionId: "create-1", capId: "slow_create", intent: "画一幅雨夜插画" }],
+          intentNature: "EXPLICIT_TOOL_REQUEST",
+          actionsToSpawn: [{ actionId: "create-1", capId: "slow_create", intent: "画一幅雨夜插画", triggerEvidence: "画一幅雨夜插画" }],
         }),
         decision("DIRECT"),
       ],

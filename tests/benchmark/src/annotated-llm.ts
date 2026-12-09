@@ -1,6 +1,7 @@
 import { MindStateSchema, type MindState } from "@chorus-bot/contracts";
-import type { Step0Decision } from "@chorus-bot/kernel";
+import { tryFastPreFilter, type Step0Decision } from "@chorus-bot/kernel";
 import type { LlmClient, StreamChatRequest, ToolPlanRequest, ToolPlanResponse } from "@chorus-bot/llm";
+import { preprocessForMemory } from "@chorus-bot/plugin-memory";
 import type { ReplayItem } from "./timeline.js";
 import { logicalTurnText } from "./timeline.js";
 import type { WorkerProfile } from "./schema.js";
@@ -26,10 +27,19 @@ export class AnnotatedLlmClient implements LlmClient {
   readonly #spokenFacts = new Set<string>();
   readonly #spokenSparks = new Set<string>();
 
-  public constructor(items: readonly ReplayItem[]) {
+  public constructor(
+    items: readonly ReplayItem[],
+    memorySeeds: readonly { readonly userText: string }[] = [],
+  ) {
+    for (const seed of memorySeeds) {
+      const ownUtterance = preprocessForMemory(seed.userText).ownUtterance;
+      this.#rememberByUserText.set(ownUtterance, true);
+    }
     const handles = items.filter((item) => item.kind === "HANDLE");
-    this.#expectedTexts = handles.map((item) => logicalTurnText(item.messages));
-    this.#decisions = handles.map((item) => {
+    this.#expectedTexts = [];
+    this.#decisions = [];
+    const activeActions: { actionId: string }[] = [];
+    for (const item of handles) {
       const expectation = item.expectation;
       const message = item.messages.at(-1);
       if (expectation === undefined || message === undefined) throw new Error("HANDLE 缺少标签或消息");
@@ -38,27 +48,42 @@ export class AnnotatedLlmClient implements LlmClient {
       if (expectation.tool === "REQUIRED" && capId === undefined) {
         throw new Error(`${message.id}: REQUIRED 必须标注 capabilityIds`);
       }
-      const profile = expectation.workerProfile ?? (capId === "creative_image_gen" ? "LONG" : "MEDIUM");
-      const intent = `${message.id}: ${expectation.note ?? logicalTurnText(item.messages).slice(0, 120)}`;
-      if (expectation.tool === "REQUIRED") {
-        this.#profilesByIntent.set(intent, profile);
-        this.#profilesByUserText.set(logicalTurnText(item.messages), profile);
-      }
       const userText = logicalTurnText(item.messages);
+      const ownUtterance = preprocessForMemory(userText).ownUtterance;
       const remember = expectation.remember !== false;
-      const known = this.#rememberByUserText.get(userText);
-      this.#rememberByUserText.set(userText, known === undefined ? remember : known || remember);
-      return {
+      const known = this.#rememberByUserText.get(ownUtterance);
+      this.#rememberByUserText.set(ownUtterance, known === undefined ? remember : known || remember);
+
+      // 快筛是生产 Router 的确定性前置层，不是一次模型调用；标注桩必须消费
+      // 同样的逻辑边界，不能把被短路的标签留在 FIFO 中伪装成模型输出。
+      const fast = tryFastPreFilter({ userText, activeActions });
+      if (fast !== null) {
+        if (fast.posture === "PREEMPT") activeActions.length = 0;
+        continue;
+      }
+      this.#expectedTexts.push(userText);
+      const profile = expectation.workerProfile ?? (capId === "creative_image_gen" ? "LONG" : "MEDIUM");
+      const intent = `${message.id}: ${expectation.note ?? userText.slice(0, 120)}`;
+      if (expectation.tool === "REQUIRED" && capId !== undefined) {
+        this.#profilesByIntent.set(intent, profile);
+        this.#profilesByUserText.set(userText, profile);
+        activeActions.push({ actionId });
+      }
+      this.#decisions.push({
+        intentNature: expectation.tool === "REQUIRED"
+          ? "EXPLICIT_TOOL_REQUEST"
+          : expectation.posture === "PREEMPT" ? "PURE_CANCEL" : "CHAT_OR_VENT",
         posture: expectation.posture ?? "DIRECT",
         holdTimeoutMs: expectation.posture === "HOLD" ? 1800 : 0,
         actionsToSpawn: expectation.tool === "REQUIRED" && capId !== undefined
-          ? [{ actionId, capId, intent }]
+          ? [{ actionId, capId, intent, triggerEvidence: userText }]
           : [],
         actionsToCancel: [],
         missingCapabilities: [],
         ...(expectation.note === undefined ? {} : { suggestedAngle: expectation.note }),
-      };
-    });
+      });
+      if (expectation.posture === "PREEMPT") activeActions.length = 0;
+    }
   }
 
   public get remainingDecisionCount(): number {
@@ -70,13 +95,23 @@ export class AnnotatedLlmClient implements LlmClient {
       // 记忆提取在 annotated 下也必须可评估：按黄金标签决定是否值得记住，
       // 这样“噪音是否进入长期记忆”检查的是管线是否把正确文本交给了侧车。
       const userText = readMemoryUserText(request.messages);
+      const ownUtterance = preprocessForMemory(userText).ownUtterance;
       await sleep(0, request.signal);
-      return request.schema.parse(userText.length === 0
-        ? { summary: "", keywords: [], shouldRemember: false }
-        : {
-            summary: `用户：${userText}`.slice(0, 480),
+      const remember = ownUtterance.length > 0 && (this.#rememberByUserText.get(ownUtterance) ?? false);
+      return request.schema.parse(remember
+        ? {
+            shouldRemember: true,
+            category: "USER_PROFILE",
+            fact: `用户：${ownUtterance}`.slice(0, 480),
+            evidenceQuote: ownUtterance,
             keywords: [],
-            shouldRemember: this.#rememberByUserText.get(userText) ?? true,
+          }
+        : {
+            shouldRemember: false,
+            category: "REJECTED",
+            fact: "",
+            evidenceQuote: "",
+            keywords: [],
           });
     }
     if (request.schemaName !== "step0_decision") {

@@ -7,9 +7,10 @@ describe("PREEMPT 抢占取消", () => {
       workerDelayMs: 4000,
       decisions: [
         decision("BRIDGE", {
-          actionsToSpawn: [{ actionId: "stale-search", capId: "quick_search", intent: "旧价格查询" }],
+          intentNature: "EXPLICIT_TOOL_REQUEST",
+          actionsToSpawn: [{ actionId: "stale-search", capId: "quick_search", intent: "旧价格查询", triggerEvidence: "帮我查旧价格" }],
         }),
-        decision("PREEMPT"),
+        decision("PREEMPT", { intentNature: "PURE_CANCEL", actionsToCancel: ["stale-search"] }),
       ],
       talkerReplies: [
         async function* (request) {

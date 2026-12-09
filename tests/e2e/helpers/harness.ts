@@ -36,9 +36,11 @@ export interface CommittedTurn {
 export class RecordingSidecar implements CognitiveSidecar {
   public readonly sidecarId = "e2e-recorder";
   public readonly committed: CommittedTurn[] = [];
+  public readonly prefetchInputs: string[] = [];
   private readonly waiters: Array<() => void> = [];
 
-  public async prefetch(): Promise<readonly string[]> {
+  public async prefetch(input: Parameters<CognitiveSidecar["prefetch"]>[0]): Promise<readonly string[]> {
+    this.prefetchInputs.push(input.userText);
     return ["热记忆：用户偏好自然、简洁的回答。"];
   }
 
@@ -60,6 +62,7 @@ export function decision(
   overrides: Partial<Step0Decision> = {},
 ): Step0Decision {
   return {
+    intentNature: "CHAT_OR_VENT",
     posture,
     holdTimeoutMs: 0,
     actionsToSpawn: [],

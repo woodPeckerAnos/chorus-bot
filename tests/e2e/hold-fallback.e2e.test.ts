@@ -6,8 +6,9 @@ describe("HOLD 超时自动降级", () => {
     const harness = await createHarness({
       workerDelayMs: 1850,
       decisions: [decision("HOLD", {
+        intentNature: "EXPLICIT_TOOL_REQUEST",
         holdTimeoutMs: 1800,
-        actionsToSpawn: [{ actionId: "price-hold-1", capId: "quick_search", intent: "查询当前价格" }],
+        actionsToSpawn: [{ actionId: "price-hold-1", capId: "quick_search", intent: "查询当前价格", triggerEvidence: "现在价格多少" }],
       })],
     });
     try {

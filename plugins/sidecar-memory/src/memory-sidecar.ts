@@ -4,9 +4,11 @@ import type { CognitiveSidecar } from "@chorus-bot/contracts";
 
 import { SqliteMemoryStore } from "./sqlite-memory-store.js";
 import {
+  acceptMemoryCandidate,
   deterministicExtraction,
   extractKeywords,
   MemoryExtractionSchema,
+  preprocessForMemory,
   type MemoryExtraction,
 } from "./text.js";
 import {
@@ -84,7 +86,9 @@ export class MemorySidecar implements CognitiveSidecar {
     const memories = this.#readHotMemories(input.sessionId);
     if (input.signal.aborted || memories.length === 0) return [];
 
-    const queryKeywords = new Set(extractKeywords(input.userText));
+    // 引用区与机械聚合头不参与召回；这里仍执行本地预取，绝不跳过 prefetch。
+    const ownUtterance = preprocessForMemory(input.userText).ownUtterance;
+    const queryKeywords = new Set(extractKeywords(ownUtterance));
     const ranked: Array<{ memory: StoredMemory; score: number; position: number }> = [];
     for (let position = 0; position < memories.length; position += 1) {
       // 每 16 行检查一次取消和预算。超限后停止评分，绝不退化成全表扫描。
@@ -129,28 +133,31 @@ export class MemorySidecar implements CognitiveSidecar {
       actualBotSpokenText: input.actualBotSpokenText,
       committedAt: this.#now().toISOString(),
     });
-    const fallback = deterministicExtraction(input.userText, input.actualBotSpokenText);
+    const preprocessed = preprocessForMemory(input.userText);
+    if (!preprocessed.shouldExtract) {
+      return this.#patch({ turnId: turn.turnId, remembered: false, extractor: "none", keywords: [] });
+    }
+    const fallback = deterministicExtraction(preprocessed.ownUtterance, input.actualBotSpokenText);
     let extraction: MemoryExtraction = fallback;
     let extractor: MemoryCommitPatch["extractor"] = "deterministic";
 
-    if (this.#llmClient !== undefined && fallback.shouldRemember) {
+    if (this.#llmClient !== undefined) {
       try {
         const result = await this.#llmClient.generateStructured({
           profile: "sidecar_extract",
           systemPrompt: [
-            "你是长期记忆提取器。只提取稳定偏好、事实、计划或对后续对话有用的信息。",
-            "必须严格依据输入，不得补全被截断的回答，也不得把推测写成事实。",
-            "actualBotSpokenText 是实际播报内容，可能已经截断；它不代表未播报草稿。",
-            "没有长期价值时 shouldRemember=false，summary 留空。",
+            "你是长期记忆提取器。宁可漏记，绝不误记。",
+            "只有四类内容可写：USER_PROFILE（稳定个人事实）、STABLE_PREFERENCE（稳定偏好或长期回复规则）、RELATIONSHIP（稳定关系）、ONGOING_EVENT（仍在持续的重要个人事件）。",
+            "黑名单：情绪吐槽、玩梗、猜词接茬、纯附和、引用或转发正文、仅评价 Bot 的话多/思考过程/回复长度/提示词的元讨论。",
+            "没有明确长期价值时 shouldRemember=false、category=REJECTED、fact 与 evidenceQuote 留空。",
+            "写入时 fact 是简短事实，evidenceQuote 必须逐字摘录 userText 中支持该事实的连续片段；不得摘录 Bot 文本或补写用户没说过的话。",
+            "userText 已只保留用户本人本轮发言。不要把其它说话者或历史背景当作用户个人事实。",
           ].join("\n"),
           schema: MemoryExtractionSchema,
           schemaName: "chorus_long_term_memory",
           messages: [{
             role: "user",
-            content: JSON.stringify({
-              userText: input.userText,
-              actualBotSpokenText: input.actualBotSpokenText,
-            }),
+            content: JSON.stringify({ userText: preprocessed.ownUtterance }),
           }],
           temperature: 0,
           maxOutputTokens: 360,
@@ -170,19 +177,20 @@ export class MemorySidecar implements CognitiveSidecar {
       }
     }
 
-    if (!extraction.shouldRemember) {
+    // 原文归属校验必须位于 SQLite 与热缓存之前；只改 patch 会掩盖暗写污染。
+    if (!acceptMemoryCandidate(extraction, preprocessed.ownUtterance)) {
       return this.#patch({ turnId: turn.turnId, remembered: false, extractor: "none", keywords: [] });
     }
 
     // 模型关键词负责语义质量，确定性关键词负责基础可召回性；合并后仍有硬上限。
     const keywords = normalizeKeywords([
       ...extraction.keywords,
-      ...fallback.keywords,
+      ...extractKeywords(preprocessed.ownUtterance),
     ]);
     const memory = this.#store.saveMemory({
       turnId: turn.turnId,
       sessionId: input.sessionId,
-      summary: extraction.summary,
+      summary: extraction.fact,
       keywords,
       extractor,
       createdAt: turn.committedAt,

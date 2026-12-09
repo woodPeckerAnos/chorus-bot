@@ -544,6 +544,14 @@ describe("live/annotated 评测有效性", () => {
 });
 
 describe("记忆、连发与聚合报告", () => {
+  it("已处理的记忆提取降级单列观测，不计作未捕获运行错误", () => {
+    const metrics = metricsFor(makeRun({
+      timeline: [trace("MEMORY_EXTRACTION_FALLBACK", 1, { payload: { error: "malformed JSON" } })],
+    }));
+    expect(metrics.memoryExtractionFallbackCount).toBe(1);
+    expect(metrics.errorCount).toBe(0);
+  });
+
   it("计算 expectMemory 命中率、Prefetch 百分位与 >80ms 数", () => {
     const scenario = makeScenario({
       deltas: [0, 100, 100],

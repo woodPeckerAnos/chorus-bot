@@ -208,6 +208,7 @@ describe("evaluateRedlines", () => {
       trace("STANCE_READY", 0, { turnId: "early", payload: { stance: stance("early", "HOLD", { holdTimeoutMs: 100, actionId: "a-early" }) } }),
       domainTrace(earlyDone, 50, "early", "a-early"),
       trace("STANCE_READY", 200, { turnId: "timeout", payload: { stance: stance("timeout", "HOLD", { holdTimeoutMs: 50 }) } }),
+      trace("GATEWAY_BEGIN", 255, { turnId: "timeout", payload: { utteranceId: "u-timeout" } }),
       trace("TALKER_STARTED", 260, {
         turnId: "timeout",
         payload: { stance: stance("timeout", "BRIDGE"), mindState: mindState(1) },
@@ -239,6 +240,7 @@ describe("evaluateRedlines", () => {
   it("HOLD 降级允许定时器 2ms 抖动，但迟到超过 500ms 仍算缺失", () => {
     const result = evaluateRedlines(makeRun([
       trace("STANCE_READY", 0, { turnId: "early-timer", payload: { stance: stance("early-timer", "HOLD", { holdTimeoutMs: 100 }) } }),
+      trace("GATEWAY_BEGIN", 98, { turnId: "early-timer", payload: { utteranceId: "u-early" } }),
       trace("TALKER_STARTED", 99, {
         turnId: "early-timer",
         payload: { stance: stance("early-timer", "BRIDGE"), mindState: mindState(1) },
@@ -255,6 +257,27 @@ describe("evaluateRedlines", () => {
     expect(result.holdEligible).toBe(2);
     expect(result.holdFallbackCount).toBe(1);
     expect(result.violations.filter((item) => item.code === "HOLD_FALLBACK_MISSING").map((item) => item.turnId)).toEqual(["late"]);
+  });
+
+  it("后续 DIRECT 的文本不能冒充未送达的 BRIDGE utterance", () => {
+    const result = evaluateRedlines(makeRun([
+      trace("STANCE_READY", 0, { turnId: "bridge-only", payload: { stance: stance("bridge-only", "HOLD", { holdTimeoutMs: 100 }) } }),
+      trace("GATEWAY_BEGIN", 105, { turnId: "bridge-only", payload: { utteranceId: "u-bridge" } }),
+      trace("TALKER_STARTED", 110, {
+        turnId: "bridge-only",
+        payload: { stance: stance("bridge-only", "BRIDGE"), mindState: mindState(1) },
+      }),
+      trace("GATEWAY_CHUNK", 200, {
+        turnId: "bridge-only",
+        payload: { utteranceId: "u-direct", deltaText: "后续完整回答", isFinal: true },
+      }),
+    ], { finalMindState: mindState(1) }));
+
+    expect(result.holdEligible).toBe(1);
+    expect(result.holdFallbackCount).toBe(0);
+    expect(result.violations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "HOLD_FALLBACK_MISSING", turnId: "bridge-only" }),
+    ]));
   });
 
   it("取消后只把同 actionId 的非 CANCELLED 更新计为 stale 泄漏", () => {

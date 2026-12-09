@@ -11,11 +11,20 @@ export const PlannedActionSchema = z.object({
   actionId: z.string().min(1),
   capId: z.string().min(1),
   intent: z.string().min(1),
+  /** 必须逐字引用当前 userText，供确定性清洗拒绝模型凭空规划。 */
+  triggerEvidence: z.string().min(1),
 });
 export type PlannedAction = z.infer<typeof PlannedActionSchema>;
 
 export const Step0DecisionSchema = z.object({
   posture: PostureSchema,
+  // 旧黄金标签可以省略；新 Prompt 仍要求模型每次显式输出。
+  intentNature: z.enum([
+    "CHAT_OR_VENT",
+    "PURE_CANCEL",
+    "EXPLICIT_TOOL_REQUEST",
+    "IMPLICIT_FACT_GAP",
+  ]).default("CHAT_OR_VENT"),
   holdTimeoutMs: z.number().int().nonnegative().default(0),
   actionsToSpawn: z.array(PlannedActionSchema).default([]),
   actionsToCancel: z.array(z.string()).default([]),

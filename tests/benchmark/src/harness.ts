@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import {
   getCurrentTurnTrace,
+  type CapabilityExecutor,
   type ChannelGateway,
   type CognitiveSidecar,
   type DomainEvent,
@@ -40,6 +41,7 @@ import { errorText, TraceRecorder, type RunConfiguration } from "./trace.js";
 
 const rootDirectory = fileURLToPath(new URL("../../..", import.meta.url));
 const controlledManifestPath = fileURLToPath(new URL("../fixtures/capabilities.controlled.yaml", import.meta.url));
+const controlledHoldManifestPath = fileURLToPath(new URL("../fixtures/capabilities.controlled-hold.yaml", import.meta.url));
 
 export interface BenchmarkHarnessOptions {
   readonly scenario: BenchmarkScenario;
@@ -63,7 +65,7 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
     recorder.record("ERROR", { payload: { error: text } });
   };
   const replayItems = buildReplayItems(scenario, configuration.coalesceMs);
-  const annotated = new AnnotatedLlmClient(replayItems);
+  const annotated = new AnnotatedLlmClient(replayItems, scenario.memorySeed ?? []);
   const client = options.liveLlm === undefined
     ? annotated
     : configuration.workerMode === "controlled"
@@ -76,7 +78,9 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
   let controlledExecutor: SleepMockExecutor | undefined;
   let receiptSequence = 0;
   if (configuration.workerMode === "controlled") {
-    await registry.loadManifestFromYaml(controlledManifestPath);
+    await registry.loadManifestFromYaml(
+      scenario.controlledManifest === "hold" ? controlledHoldManifestPath : controlledManifestPath,
+    );
     controlledExecutor = new SleepMockExecutor({
       delayMs: 1000,
       tools: [
@@ -113,7 +117,10 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
       },
       onAbort: (actionId) => recorder.record("WORKER_ABORTED", { actionId }),
     });
-    registry.registerExecutor("local_ts", controlledExecutor);
+    const executor: CapabilityExecutor = scenario.controlledWorkerDelayMs === undefined
+      ? controlledExecutor
+      : new ForcedDelayCapabilityExecutor(controlledExecutor, scenario.controlledWorkerDelayMs);
+    registry.registerExecutor("local_ts", executor);
   } else {
     await registry.loadManifestFromYaml(`${rootDirectory}/config/capabilities.yaml`);
     const mcp = new McpAdapter();
@@ -132,7 +139,9 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
     // live 用真实提取器评测记忆污染；annotated 用标签驱动的确定性提取器，
     // 此时污染指标只验证“侧车是否收到正确文本/回合”，不代表模型提取质量。
     llmClient: options.liveLlm ?? annotated,
-    onExtractionError: reportError,
+    onExtractionError: (error) => {
+      recorder.record("MEMORY_EXTRACTION_FALLBACK", { payload: { error: errorText(error) } });
+    },
   });
   for (const seed of scenario.memorySeed ?? []) {
     await memory.onTurnCommitted({ sessionId: scenario.sessionId, ...seed });
@@ -466,6 +475,31 @@ class TracedSidecar implements CognitiveSidecar {
 
   public async drain(): Promise<void> {
     await Promise.all([...this.#pendingCommits]);
+  }
+}
+
+class ForcedDelayCapabilityExecutor implements CapabilityExecutor {
+  public constructor(
+    private readonly inner: CapabilityExecutor,
+    private readonly delayMs: number,
+  ) {
+    if (!Number.isFinite(delayMs) || delayMs < 0) {
+      throw new TypeError("controlledWorkerDelayMs 必须是非负有限数");
+    }
+  }
+
+  public listToolSchemas(
+    spec: Parameters<CapabilityExecutor["listToolSchemas"]>[0],
+    signal?: AbortSignal,
+  ): ReturnType<CapabilityExecutor["listToolSchemas"]> {
+    return this.inner.listToolSchemas(spec, signal);
+  }
+
+  public execute(input: Parameters<CapabilityExecutor["execute"]>[0]): ReturnType<CapabilityExecutor["execute"]> {
+    return this.inner.execute({
+      ...input,
+      args: { ...input.args, delayMs: this.delayMs },
+    });
   }
 }
 
