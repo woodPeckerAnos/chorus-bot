@@ -188,6 +188,20 @@ describe("evaluateRedlines", () => {
     ]);
   });
 
+  it("聚合输入仍逐条核对原始入口标签，不缩小协议清洗分母", () => {
+    const result = evaluateRedlines(makeRun([
+      trace("INPUT_STARTED", 900, {
+        turnId: "turn-m2",
+        messageId: "m2",
+        payload: { sourceMessageIds: ["m1", "m2"], coalesced: true },
+      }),
+    ]));
+
+    expect(result.entryRouteDecisionCount).toBe(2);
+    expect(result.unexpectedDispatchCount).toBe(0);
+    expect(result.missedDispatchCount).toBe(0);
+  });
+
   it("区分 HOLD 到期降级、提前 DONE、后续 stance 取代与缺失 BRIDGE", () => {
     const earlyDone = workerUpdate("a-early", "DONE", 50);
     const result = evaluateRedlines(makeRun([

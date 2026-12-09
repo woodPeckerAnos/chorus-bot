@@ -67,7 +67,8 @@ export async function replayScenario(
       const previousOffset = previousOffsetMs;
       previousOffsetMs = item.offsetMs;
       const delayMs = replay(rawDeltaMs);
-      if (item.kind === "HANDLE" && item.messages.length > 1) {
+      if (item.kind === "HANDLE" && config.coalesceMs > 0) {
+        // 单分片也真实等待了一个窗口；缺少 arrival 会把这 900ms 从 TTFT 漏掉。
         scheduleFragments(item, previousOffset, delayMs);
       }
       await sleep(delayMs);

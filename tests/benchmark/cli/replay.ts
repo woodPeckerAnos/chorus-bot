@@ -22,7 +22,7 @@ const options = parseArgs({
     "report-dir": { type: "string" },
     mode: { type: "string", default: "controlled" },
     llm: { type: "string" },
-    "coalesce-ms": { type: "string", default: "0" },
+    "coalesce-ms": { type: "string", default: "900" },
     category: { type: "string" },
     scenario: { type: "string" },
     limit: { type: "string" },

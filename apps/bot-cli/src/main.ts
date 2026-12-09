@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { createCliBot } from "./app.js";
+import { InputCoalescer } from "./input-coalescer.js";
 
 const root = process.cwd();
 const configDirectory = resolve(process.env["CHORUS_CONFIG_DIR"] ?? resolve(root, "config"));
@@ -21,6 +22,14 @@ const bot = await createCliBot({
   },
 });
 
+const coalescer = new InputCoalescer({
+  windowMs: nonNegativeEnvironmentMs(process.env["CHORUS_COALESCE_MS"], 900),
+  dispatch: async (input) => {
+    process.stdout.write("和弦> ");
+    return await bot.kernel.handleUserInput(input);
+  },
+});
+
 const readline = createInterface({ input: process.stdin, output: process.stdout });
 console.log("Chorus Bot CLI 已就绪。输入 /exit 退出，/state 查看只读 MindState，/events 查看事件数。");
 let running = true;
@@ -36,6 +45,7 @@ const shutdown = async (): Promise<void> => {
   running = false;
   clearInterval(idleTimer);
   readline.close();
+  await coalescer.flushAll();
   await bot.dispose();
 };
 process.once("SIGINT", () => void shutdown());
@@ -47,6 +57,7 @@ try {
     if (userText.length === 0) continue;
     if (userText === "/exit") break;
     if (userText === "/state") {
+      await coalescer.flushAll();
       console.log(JSON.stringify(await bot.mindStates.get(sessionId), null, 2));
       continue;
     }
@@ -56,14 +67,25 @@ try {
     }
 
     lastActivity = Date.now();
-    process.stdout.write("和弦> ");
-    await bot.kernel.handleUserInput({
+    // 收片后不等待 Step 0，下一条连发可以进入同一个 trailing 防抖窗。
+    void coalescer.push({
       sessionId,
       turnId: randomUUID(),
       userText,
       modality: "text",
+    }).catch((error: unknown) => {
+      console.error("\n[输入处理错误]", error instanceof Error ? error.message : error);
     });
   }
 } finally {
   await shutdown();
+}
+
+function nonNegativeEnvironmentMs(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim().length === 0) return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error("CHORUS_COALESCE_MS 必须是非负有限毫秒数");
+  }
+  return value;
 }

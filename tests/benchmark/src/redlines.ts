@@ -122,28 +122,34 @@ function evaluateEntryRoutes(
   let missed = 0;
   let decisions = 0;
   for (const event of run.timeline) {
-    if ((event.type !== "INPUT_STARTED" && event.type !== "INPUT_IGNORED") || event.messageId === undefined) continue;
-    if (seenMessages.has(event.messageId)) continue;
-    const expectation = expectations.get(event.messageId);
-    if (expectation === undefined) continue;
-    seenMessages.add(event.messageId);
-    decisions += 1;
-    if (event.type === "INPUT_STARTED" && expectation.handling === "IGNORE") {
-      unexpected += 1;
-      violations.push({
-        code: "ENTRY_UNEXPECTED_DISPATCH",
-        message: "黄金标签为 IGNORE 的消息被入口送入 kernel",
-        ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
-        evidence: `messageId=${event.messageId}; expected=IGNORE; actual=INPUT_STARTED`,
-      });
-    } else if (event.type === "INPUT_IGNORED" && expectation.handling === "HANDLE") {
-      missed += 1;
-      violations.push({
-        code: "ENTRY_MISSED_DISPATCH",
-        message: "黄金标签为 HANDLE 的消息被入口忽略",
-        ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
-        evidence: `messageId=${event.messageId}; expected=HANDLE; actual=INPUT_IGNORED`,
-      });
+    if (event.type !== "INPUT_STARTED" && event.type !== "INPUT_IGNORED") continue;
+    const sourceIds = event.type === "INPUT_STARTED" ? event.payload?.["sourceMessageIds"] : undefined;
+    const messageIds = Array.isArray(sourceIds) && sourceIds.length > 0
+      ? sourceIds.filter((id): id is string => typeof id === "string")
+      : event.messageId === undefined ? [] : [event.messageId];
+    for (const messageId of messageIds) {
+      if (seenMessages.has(messageId)) continue;
+      const expectation = expectations.get(messageId);
+      if (expectation === undefined) continue;
+      seenMessages.add(messageId);
+      decisions += 1;
+      if (event.type === "INPUT_STARTED" && expectation.handling === "IGNORE") {
+        unexpected += 1;
+        violations.push({
+          code: "ENTRY_UNEXPECTED_DISPATCH",
+          message: "黄金标签为 IGNORE 的消息被入口送入 kernel",
+          ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+          evidence: `messageId=${messageId}; expected=IGNORE; actual=INPUT_STARTED`,
+        });
+      } else if (event.type === "INPUT_IGNORED" && expectation.handling === "HANDLE") {
+        missed += 1;
+        violations.push({
+          code: "ENTRY_MISSED_DISPATCH",
+          message: "黄金标签为 HANDLE 的消息被入口忽略",
+          ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+          evidence: `messageId=${messageId}; expected=HANDLE; actual=INPUT_IGNORED`,
+        });
+      }
     }
   }
   return { unexpected, missed, decisions };
