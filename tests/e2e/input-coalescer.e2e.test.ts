@@ -13,6 +13,7 @@ function stance(turnId: string): StanceFrame {
     stateVersion: 0,
     posture: "DIRECT",
     holdTimeoutMs: 0,
+    interruptCurrentSpeech: false,
     inflightActions: [],
     missingCapabilities: [],
     forbidClaimingIncapacity: true,

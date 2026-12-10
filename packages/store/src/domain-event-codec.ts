@@ -76,7 +76,8 @@ export function parseDomainEvent(value: unknown): DomainEvent {
       break;
     case "STANCE_ISSUED":
       requireString(value, "turnId");
-      requireOneOf(value, "posture", ["DIRECT", "HOLD", "BRIDGE", "PREEMPT"]);
+      requireOneOf(value, "posture", ["DIRECT", "HOLD", "BRIDGE"]);
+      requireBoolean(value, "interruptCurrentSpeech");
       requireStringArray(value, "spawnedActionIds");
       requireStringArray(value, "cancelledActionIds");
       break;

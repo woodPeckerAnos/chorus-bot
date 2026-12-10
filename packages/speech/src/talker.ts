@@ -102,8 +102,9 @@ export function buildDynamicSystemContext(
 ): string {
   const sections = [
     "# 当前表达决策",
-    `posture=${stance.posture}; stateVersion=${mindState.stateVersion}; turnId=${stance.turnId}`,
+    `posture=${stance.posture}; interrupt=${stance.interruptCurrentSpeech ? "true" : "false"}; stateVersion=${mindState.stateVersion}; turnId=${stance.turnId}`,
     postureInstruction(stance),
+    interruptInstruction(stance),
     "# 动态约束",
     stance.forbidClaimingIncapacity || stance.posture === "BRIDGE"
       ? "严禁声称自己不能、无法、查不了、没这功能、不具备能力或无法访问；不能用能力缺失作为回答。缺失能力名单只是内部调度信息，不要照读。"
@@ -137,14 +138,23 @@ function postureInstruction(stance: StanceFrame): string {
         "当前是 HOLD 的完整回答生成：必须把用户问题完整答透，覆盖已知背景、关键步骤与限制，不得只给一句等待提示。",
         "inflightActions 不代表可以敷衍回答；不要要求用户无意义地等待，也不要预告未来交付。",
       ].join("\n");
-    case "PREEMPT":
-      return "当前是 PREEMPT：只响应最新高优先级上下文，旧回答中尚未说出的内容全部作废；先给最重要的新信息，表达简洁，不提及内部抢占机制。";
     case "DIRECT":
       return [
         "当前是 DIRECT：直接、完整地回答最新输入，不描述内部 posture、worker、Spark 或版本号。",
         "若 pendingSparks 中有 OPPORTUNISTIC 项，可在不打断主线的前提下自然顺嘴带出 summary 中的已确认进展；不要朗读 sparkId/capId，不要把它改成未来承诺。",
       ].join("\n");
   }
+}
+
+/** 打断是与 posture 正交的信号：只约束“如何承接被打断的上下文”，不改变开口姿态。 */
+function interruptInstruction(stance: StanceFrame): string {
+  if (!stance.interruptCurrentSpeech) {
+    return "interrupt=false：用户没有打断你，正常承接上下文即可。";
+  }
+  return [
+    "interrupt=true：用户刚刚叫停或打断了上一段表达/任务。",
+    "旧回答中尚未说出的内容全部作废，不要续说旧任务的过程与结果；只响应最新输入，先给最重要的新信息，表达简洁，不提及内部打断机制。",
+  ].join("\n");
 }
 
 function slotInstruction(mindState: MindState): string {

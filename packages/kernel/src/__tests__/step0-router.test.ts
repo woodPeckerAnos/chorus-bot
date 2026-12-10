@@ -26,6 +26,7 @@ function decision(overrides: Partial<Step0Decision> = {}): Step0Decision {
   return {
     intentNature: "CHAT_OR_VENT",
     posture: "DIRECT",
+    interruptCurrentSpeech: false,
     holdTimeoutMs: 0,
     actionsToSpawn: [],
     actionsToCancel: [],
@@ -45,7 +46,7 @@ function action(overrides: Partial<Step0Decision["actionsToSpawn"][number]> = {}
 }
 
 describe("Step 0 deterministic prefilter and sanitizer", () => {
-  it("有活跃任务时纯取消直接 PREEMPT，且不会调用 LLM", async () => {
+  it("真值表行 1：有活跃任务时纯取消 DIRECT+interrupt，且不会调用 LLM", async () => {
     const llm = new FakeLlmClient();
     for (const phrase of ["别查了！", "算了不用了"]) {
       const result = await new DefaultStep0Router(llm).decide({
@@ -56,7 +57,8 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
       });
       expect(result).toMatchObject({
         intentNature: "PURE_CANCEL",
-        posture: "PREEMPT",
+        posture: "DIRECT",
+        interruptCurrentSpeech: true,
         actionsToCancel: ["active-1"],
         actionsToSpawn: [],
       });
@@ -64,11 +66,24 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
     expect(llm.structuredRequests).toHaveLength(0);
   });
 
-  it("无活跃任务时极短附和与纯符号直接 DIRECT", () => {
+  it("真值表行 3：无活跃任务时明确停止短语 DIRECT+interrupt，不取消任何动作", () => {
+    for (const phrase of ["别说了", "停", "不用了"]) {
+      expect(tryFastPreFilter({ userText: phrase, activeActions: [] })).toMatchObject({
+        intentNature: "PURE_CANCEL",
+        posture: "DIRECT",
+        interruptCurrentSpeech: true,
+        actionsToCancel: [],
+        actionsToSpawn: [],
+      });
+    }
+  });
+
+  it("真值表行 5：无活跃任务时极短附和与纯符号直接 DIRECT，不打断", () => {
     for (const userText of ["好的", "哈哈哈", "👍👍", "？？！", "ok"]) {
       expect(tryFastPreFilter({ userText, activeActions: [] })).toMatchObject({
         intentNature: "CHAT_OR_VENT",
         posture: "DIRECT",
+        interruptCurrentSpeech: false,
         actionsToSpawn: [],
       });
     }
@@ -116,43 +131,72 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
         activeActions: [{ actionId: "active-1" }],
       })).toBeNull();
     }
-    expect(tryFastPreFilter({ userText: "不用了", activeActions: [] })).toBeNull();
   });
 
-  it("CHAT/PURE_CANCEL 一票否决新工具，并按取消集归一姿态", () => {
+  it("真值表 R2/R1：CHAT/PURE_CANCEL 一票否决新工具；纯叫停强制 DIRECT+interrupt", () => {
     const spawned = [action()];
     expect(sanitizeStep0Decision(decision({
       posture: "BRIDGE",
       actionsToSpawn: spawned,
-    }), ["search"], "查一下天气")).toMatchObject({ posture: "DIRECT", actionsToSpawn: [] });
+    }), ["search"], "查一下天气")).toMatchObject({
+      posture: "DIRECT",
+      interruptCurrentSpeech: false,
+      actionsToSpawn: [],
+    });
 
     expect(sanitizeStep0Decision(decision({
       intentNature: "PURE_CANCEL",
-      posture: "DIRECT",
+      posture: "BRIDGE",
+      interruptCurrentSpeech: false,
       actionsToSpawn: spawned,
       actionsToCancel: ["old-1"],
-    }), ["search"], "查一下天气")).toMatchObject({ posture: "PREEMPT", actionsToSpawn: [] });
+    }), ["search"], "算了别查了")).toMatchObject({
+      posture: "DIRECT",
+      interruptCurrentSpeech: true,
+      actionsToSpawn: [],
+      actionsToCancel: ["old-1"],
+    });
   });
 
-  it("明确改口保留新动作但姿态归一 PREEMPT", () => {
+  it("真值表行 2：活跃中明确改口，补齐取消集、强制 interrupt，姿态保留新任务的 BRIDGE/HOLD", () => {
     const result = sanitizeStep0Decision(decision({
       intentNature: "EXPLICIT_TOOL_REQUEST",
       posture: "BRIDGE",
       actionsToSpawn: [action({ triggerEvidence: "改成查询天气" })],
-    }), ["search"], "先查其它城市\n不对，还是改成查询天气");
-    expect(result.posture).toBe("PREEMPT");
+    }), ["search"], "先查其它城市\n不对，还是改成查询天气", cards, [
+      { actionId: "old-1", capId: "search", intent: "旧查询" },
+    ]);
+    expect(result.posture).toBe("BRIDGE");
+    expect(result.interruptCurrentSpeech).toBe(true);
     expect(result.actionsToSpawn).toHaveLength(1);
-    expect(result.actionsToCancel).toEqual([]);
+    expect(result.actionsToCancel).toEqual(["old-1"]);
   });
 
-  it("无取消证据的重试回到能力默认姿态，不误判 PREEMPT", () => {
+  it("真值表 R1：取消集非空时强制 interrupt=true，即使模型漏标", () => {
     const result = sanitizeStep0Decision(decision({
       intentNature: "EXPLICIT_TOOL_REQUEST",
-      posture: "PREEMPT",
+      posture: "HOLD",
+      holdTimeoutMs: 1500,
+      interruptCurrentSpeech: false,
+      actionsToSpawn: [action()],
+      actionsToCancel: ["old-1"],
+    }), ["search"], "查一下天气", cards, [
+      { actionId: "old-1", capId: "search", intent: "旧查询" },
+    ]);
+    expect(result.interruptCurrentSpeech).toBe(true);
+    expect(result.posture).toBe("HOLD");
+    expect(result.actionsToCancel).toEqual(["old-1"]);
+  });
+
+  it("真值表行 4：无取消证据的空闲重试按能力默认姿态，编造取消 ID 被权威过滤", () => {
+    const result = sanitizeStep0Decision(decision({
+      intentNature: "EXPLICIT_TOOL_REQUEST",
+      posture: "DIRECT",
       actionsToSpawn: [action({ triggerEvidence: "重新查询天气" })],
       actionsToCancel: ["模型编造的历史动作"],
     }), ["search"], "重新查询天气", cards, []);
     expect(result.posture).toBe("HOLD");
+    expect(result.interruptCurrentSpeech).toBe(false);
     expect(result.actionsToSpawn).toHaveLength(1);
     expect(result.actionsToCancel).toEqual([]);
   });
@@ -253,6 +297,7 @@ describe("DefaultStep0Router", () => {
     expect(result).toEqual({
       intentNature: "CHAT_OR_VENT",
       posture: "DIRECT",
+      interruptCurrentSpeech: false,
       holdTimeoutMs: 0,
       actionsToSpawn: [],
       actionsToCancel: [],

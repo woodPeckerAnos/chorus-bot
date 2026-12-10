@@ -33,7 +33,8 @@ describe("Step 0 快筛与预取边界", () => {
         userText: "算了不用了",
         modality: "text",
       });
-      expect(cancelled.posture).toBe("PREEMPT");
+      expect(cancelled.posture).toBe("DIRECT");
+      expect(cancelled.interruptCurrentSpeech).toBe(true);
       expect(harness.executor.lastSignalFor("active-search")?.aborted).toBe(true);
       expect(harness.llm.structuredRequests).toHaveLength(1);
       expect(harness.sidecar.prefetchInputs).toEqual(["现在价格多少？", "算了不用了"]);

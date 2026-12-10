@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createHarness, decision, waitUntil } from "./helpers/harness.js";
 
-describe("PREEMPT 抢占取消", () => {
+describe("打断与取消（真值表行 1：纯叫停活跃任务）", () => {
   it("立即 abort 旧 Worker，并静默丢弃同一动作的迟到 DONE", async () => {
     const harness = await createHarness({
       workerDelayMs: 4000,
@@ -10,7 +10,11 @@ describe("PREEMPT 抢占取消", () => {
           intentNature: "EXPLICIT_TOOL_REQUEST",
           actionsToSpawn: [{ actionId: "stale-search", capId: "quick_search", intent: "旧价格查询", triggerEvidence: "帮我查旧价格" }],
         }),
-        decision("PREEMPT", { intentNature: "PURE_CANCEL", actionsToCancel: ["stale-search"] }),
+        decision("DIRECT", {
+          intentNature: "PURE_CANCEL",
+          interruptCurrentSpeech: true,
+          actionsToCancel: ["stale-search"],
+        }),
       ],
       talkerReplies: [
         async function* (request) {
@@ -42,7 +46,8 @@ describe("PREEMPT 抢占取消", () => {
         userText: "别查了，换个话题。",
         modality: "text",
       });
-      expect(stance.posture).toBe("PREEMPT");
+      expect(stance.posture).toBe("DIRECT");
+      expect(stance.interruptCurrentSpeech).toBe(true);
       expect(workerSignal?.aborted).toBe(true);
       expect(harness.executor.hasObservedAbort("stale-search")).toBe(true);
       expect(harness.workers.isCancelled("stale-search")).toBe(true);

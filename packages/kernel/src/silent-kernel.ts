@@ -25,6 +25,11 @@ export const Step0DecisionSchema = z.object({
     "EXPLICIT_TOOL_REQUEST",
     "IMPLICIT_FACT_GAP",
   ]).default("CHAT_OR_VENT"),
+  /**
+   * 前台发声打断信号，与 posture 正交：是否立即熔断当前活跃表达流。
+   * 取消活跃任务（actionsToCancel 非空）时必须为 true，见 docs/PREEMPT_SEMANTICS.md。
+   */
+  interruptCurrentSpeech: z.boolean().default(false),
   holdTimeoutMs: z.number().int().nonnegative().default(0),
   actionsToSpawn: z.array(PlannedActionSchema).default([]),
   actionsToCancel: z.array(z.string()).default([]),

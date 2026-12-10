@@ -219,6 +219,17 @@ export class DefaultSpeechGate implements SpeechGate {
       session.latestUserText = input.userText;
       this.clearPendingHold(session);
 
+      /*
+       * 两阶段确定性语义（docs/PREEMPT_SEMANTICS.md）：
+       * 阶段 1（抢占熔断）：interruptCurrentSpeech 是独立于 posture 的信号。
+       *   为 true 时立即中止当前活跃 Talker 流并触发渠道截断对账；未到期
+       *   HOLD 定时器已在上面清除。会话空闲时 cancelActive 是安全 no-op。
+       * 阶段 2（姿态派发）：严格按 posture 决定本轮如何开口。
+       */
+      if (input.stance.interruptCurrentSpeech) {
+        await this.cancelActive(session, "INTERRUPT_CURRENT_SPEECH");
+      }
+
       if (input.stance.posture === "HOLD") {
         // HOLD 只启动一次 timer。timer 回调重新进入同一 session 队列，不在
         // 回调里递归调用公开方法；WORKER_DONE 会先清掉它，保证只回答一次。
@@ -244,8 +255,8 @@ export class DefaultSpeechGate implements SpeechGate {
                 .map((spark) => spark.sparkId)
             : [],
         abortReason:
-          input.stance.posture === "PREEMPT"
-            ? "PREEMPT"
+          input.stance.interruptCurrentSpeech
+            ? "INTERRUPT_CURRENT_SPEECH"
             : "STANCE_SUPERSEDES_UTTERANCE",
       });
     });
@@ -558,8 +569,10 @@ export class DefaultSpeechGate implements SpeechGate {
     const stance: StanceFrame = {
       turnId: `spark:${spark.sparkId}`,
       stateVersion: mindState.stateVersion,
-      posture: spark.urgency === "INTERRUPT" ? "PREEMPT" : "DIRECT",
+      posture: "DIRECT",
       holdTimeoutMs: 0,
+      // INTERRUPT 级 Spark 需要立即熔断当前发言；posture 仍只决定如何开口。
+      interruptCurrentSpeech: spark.urgency === "INTERRUPT",
       inflightActions: [],
       missingCapabilities: [],
       forbidClaimingIncapacity: true,

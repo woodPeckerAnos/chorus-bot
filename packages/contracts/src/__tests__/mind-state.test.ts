@@ -60,6 +60,7 @@ describe("StanceFrameSchema", () => {
       stateVersion: 3,
       posture: "DIRECT",
       holdTimeoutMs: 0,
+      interruptCurrentSpeech: false,
       inflightActions: [],
       missingCapabilities: [],
       forbidClaimingIncapacity: true,
@@ -67,11 +68,15 @@ describe("StanceFrameSchema", () => {
     });
   });
 
-  it("rejects unknown postures and negative timeouts", () => {
+  it("rejects unknown postures (including removed PREEMPT) and negative timeouts", () => {
     const base = { turnId: "turn-1", stateVersion: 0 };
 
     expect(
       StanceFrameSchema.safeParse({ ...base, posture: "UNKNOWN" }).success,
+    ).toBe(false);
+    // 方案 A：PREEMPT 已从姿态枚举移除，打断由 interruptCurrentSpeech 正交表达。
+    expect(
+      StanceFrameSchema.safeParse({ ...base, posture: "PREEMPT" }).success,
     ).toBe(false);
     expect(
       StanceFrameSchema.safeParse({

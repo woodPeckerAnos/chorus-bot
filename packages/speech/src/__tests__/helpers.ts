@@ -25,6 +25,7 @@ export function makeStance(
     stateVersion: 1,
     posture: "DIRECT",
     holdTimeoutMs: 0,
+    interruptCurrentSpeech: false,
     inflightActions: [],
     missingCapabilities: [],
     forbidClaimingIncapacity: true,

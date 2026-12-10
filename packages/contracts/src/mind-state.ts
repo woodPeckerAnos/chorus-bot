@@ -1,7 +1,13 @@
 import { z } from "zod";
 
-/** 回复姿态：直接回答、短暂等待、桥接说明或抢占当前表达。 */
-export const PostureSchema = z.enum(["DIRECT", "HOLD", "BRIDGE", "PREEMPT"]);
+/**
+ * 前台发言姿态三态：直接回答、短暂等待或桥接说明。
+ *
+ * Posture 只决定本轮 Talker 面对当前意图如何开口；后台任务取消
+ * （actionsToCancel）与前台发声打断（interruptCurrentSpeech）是正交
+ * 控制信号，唯一合法组合见 docs/PREEMPT_SEMANTICS.md 真值表。
+ */
+export const PostureSchema = z.enum(["DIRECT", "HOLD", "BRIDGE"]);
 export type Posture = z.infer<typeof PostureSchema>;
 
 /**
@@ -41,6 +47,11 @@ export const StanceFrameSchema = z.object({
   stateVersion: z.number().int().nonnegative(),
   posture: PostureSchema,
   holdTimeoutMs: z.number().int().nonnegative().default(0),
+  /**
+   * 前台发声打断信号：为 true 时表达层立即熔断当前活跃 Talker 流、
+   * 取消未到期 HOLD 定时器并触发渠道截断对账。与 posture 正交。
+   */
+  interruptCurrentSpeech: z.boolean().default(false),
   inflightActions: z.array(InflightActionRefSchema).readonly().default([]),
   missingCapabilities: z.array(z.string()).readonly().default([]),
   forbidClaimingIncapacity: z.boolean().default(true),

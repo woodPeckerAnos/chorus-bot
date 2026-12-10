@@ -30,6 +30,8 @@ export interface StanceIssuedEvent extends BaseDomainEvent {
   type: "STANCE_ISSUED";
   turnId: string;
   posture: Posture;
+  /** 前台发声打断信号；与 posture 正交，见 docs/PREEMPT_SEMANTICS.md。 */
+  readonly interruptCurrentSpeech: boolean;
   spawnedActionIds: readonly string[];
   cancelledActionIds: readonly string[];
 }

@@ -114,13 +114,10 @@ export class DefaultSilentKernel implements SilentKernel {
       ]);
       const decision = this.validateDecision(rawDecision);
 
-      const requestedCancels = new Set(decision.actionsToCancel);
-      if (decision.posture === "PREEMPT") {
-        // PREEMPT 的语义是“旧上下文已失效”，不能只取消模型恰好记得的 id；
-        // 因而将该 session 的所有旧动作并入取消集，新动作稍后再立项。
-        for (const action of activeBefore) requestedCancels.add(action.actionId);
-      }
-      const cancelledActionIds = [...requestedCancels].filter((actionId) => {
+      // 取消语义由 actionsToCancel 独立承载（与 posture 正交）。清洗层已按权威
+      // activeActions 过滤并在改口场景补齐；这里再做一次活跃/墓碑过滤兜底，
+      // 防止模型编造或重复取消已结束的 id。
+      const cancelledActionIds = [...decision.actionsToCancel].filter((actionId) => {
         const active = this.activeActions.get(params.sessionId)?.has(actionId) ?? false;
         return active || !this.settledActions.has(actionId);
       });
@@ -155,6 +152,9 @@ export class DefaultSilentKernel implements SilentKernel {
         stateVersion: mindState.stateVersion,
         posture,
         holdTimeoutMs: posture === "HOLD" ? this.resolveHoldTimeout(decision) : 0,
+        // 前台打断与 posture 正交；有实际取消时清洗层已保证 interrupt=true（R1），
+        // 这里再做一次对齐，绝不让“取消了旧任务但前台旧流继续播”的组合漏出。
+        interruptCurrentSpeech: decision.interruptCurrentSpeech || cancelledActionIds.length > 0,
         inflightActions: [...sessionActions.values()].map((action) => ({
           actionId: action.actionId,
           capId: action.capId,
@@ -173,6 +173,7 @@ export class DefaultSilentKernel implements SilentKernel {
         timestamp: this.now().toISOString(),
         turnId: params.turnId,
         posture: stance.posture,
+        interruptCurrentSpeech: stance.interruptCurrentSpeech,
         spawnedActionIds,
         cancelledActionIds,
       });

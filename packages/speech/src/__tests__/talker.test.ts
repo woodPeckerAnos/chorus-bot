@@ -71,7 +71,7 @@ describe("LlmTalker", () => {
     expect(request?.signal).toBe(controller.signal);
   });
 
-  it("HOLD 提示完整答透，PREEMPT 只响应最新高优先级上下文", () => {
+  it("HOLD 提示完整答透，interrupt=true 要求作废旧内容只响应最新输入", () => {
     const client = fakeClient([]);
     const talker = new LlmTalker(client, "PERSONA");
     const hold = talker.buildLlmRequest({
@@ -84,14 +84,15 @@ describe("LlmTalker", () => {
     expect(hold.dynamicSystemContext).toContain("完整答透");
     expect(hold.dynamicSystemContext).toContain("不得只给一句等待提示");
 
-    const preempt = talker.buildLlmRequest({
-      stance: makeStance({ posture: "PREEMPT", suggestedAngle: "紧急新事实" }),
+    const interrupted = talker.buildLlmRequest({
+      stance: makeStance({ interruptCurrentSpeech: true, suggestedAngle: "紧急新事实" }),
       mindState: makeMindState({ stateVersion: 2 }),
       recentTurns: [],
       signal: new AbortController().signal,
     });
-    expect(preempt.dynamicSystemContext).toContain("最新高优先级");
-    expect(preempt.dynamicSystemContext).toContain("紧急新事实");
-    expect(preempt.messages.at(-1)?.content).toContain("主动表达");
+    expect(interrupted.dynamicSystemContext).toContain("interrupt=true");
+    expect(interrupted.dynamicSystemContext).toContain("作废");
+    expect(interrupted.dynamicSystemContext).toContain("紧急新事实");
+    expect(interrupted.messages.at(-1)?.content).toContain("主动表达");
   });
 });

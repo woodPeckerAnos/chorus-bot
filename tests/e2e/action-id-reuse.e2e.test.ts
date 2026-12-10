@@ -16,8 +16,9 @@ describe("actionId 取消墓碑与复用防护", () => {
             triggerEvidence: "请查询旧价格",
           }],
         }),
-        decision("PREEMPT", {
+        decision("DIRECT", {
           intentNature: "PURE_CANCEL",
+          interruptCurrentSpeech: true,
           actionsToCancel: ["shared-action"],
         }),
         decision("BRIDGE", {

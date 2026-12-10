@@ -64,6 +64,7 @@ export function decision(
   return {
     intentNature: "CHAT_OR_VENT",
     posture,
+    interruptCurrentSpeech: false,
     holdTimeoutMs: 0,
     actionsToSpawn: [],
     actionsToCancel: [],

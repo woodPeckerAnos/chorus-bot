@@ -342,6 +342,114 @@ describe("DefaultSpeechGate", () => {
     await gate.dispose();
   });
 
+  it("interrupt=true + BRIDGE（改口重做）：先熔断旧流截断对账，再发起新 BRIDGE 流", async () => {
+    const first = async function* (request: TalkerRequest): AsyncIterable<string> {
+      yield "旧暖场前半句。";
+      await new Promise<void>((resolve) => {
+        if (request.signal.aborted) {
+          resolve();
+          return;
+        }
+        request.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      yield "旧流污染。";
+    };
+    const talker = new MockTalker([first, ["新任务先暖场。"]]);
+    const { gate, gateway, deliveries } = createGate(talker);
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      userText: "画一张水彩",
+      stance: makeStance({ posture: "BRIDGE" }),
+      mindState: makeMindState(),
+    });
+    await vi.waitFor(() => expect(gateway.chunks).toHaveLength(1));
+
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      userText: "别画水彩了，改画赛博朋克",
+      stance: makeStance({
+        posture: "BRIDGE",
+        interruptCurrentSpeech: true,
+        inflightActions: [{ actionId: "a2", capId: "creative_image_gen", intent: "画赛博朋克", etaTier: "LONG" }],
+      }),
+      mindState: makeMindState({ stateVersion: 2 }),
+    });
+    await vi.waitFor(() => expect(deliveries).toHaveLength(2));
+
+    // 阶段 1 熔断：旧流被 INTERRUPT_CURRENT_SPEECH 截断并完成截断对账；
+    // 阶段 2 派发：新流仍按 BRIDGE 姿态开口，inflightActions 完整透传。
+    expect([...gateway.abortReasons.values()]).toContain("INTERRUPT_CURRENT_SPEECH");
+    expect(deliveries[0]?.wasInterrupted).toBe(true);
+    expect(deliveries[0]?.actualSpokenText).toBe("旧暖场前半句。");
+    expect(talker.requests).toHaveLength(2);
+    expect(talker.requests[1]?.stance.posture).toBe("BRIDGE");
+    expect(talker.requests[1]?.stance.interruptCurrentSpeech).toBe(true);
+    expect(talker.requests[1]?.stance.inflightActions).toHaveLength(1);
+    expect(talker.requests[1]?.stance.forbidClaimingIncapacity).toBe(true);
+    expect(deliveries[1]?.actualSpokenText).toBe("新任务先暖场。");
+    expect(gateway.chunks.map((chunk) => chunk.deltaText)).not.toContain("旧流污染。");
+    await gate.dispose();
+  });
+
+  it("interrupt=true + DIRECT（纯叫停）：熔断旧流后自然简短回应停止", async () => {
+    const first = async function* (request: TalkerRequest): AsyncIterable<string> {
+      yield "还在念旧结果。";
+      await new Promise<void>((resolve) => {
+        if (request.signal.aborted) {
+          resolve();
+          return;
+        }
+        request.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    };
+    const talker = new MockTalker([first, ["好，已停。"]]);
+    const { gate, gateway, deliveries } = createGate(talker);
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      userText: "帮我查价格",
+      stance: makeStance({ posture: "BRIDGE" }),
+      mindState: makeMindState(),
+    });
+    await vi.waitFor(() => expect(gateway.chunks).toHaveLength(1));
+
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      userText: "算了，别查了",
+      stance: makeStance({ posture: "DIRECT", interruptCurrentSpeech: true }),
+      mindState: makeMindState({ stateVersion: 2 }),
+    });
+    await vi.waitFor(() => expect(deliveries).toHaveLength(2));
+
+    expect([...gateway.abortReasons.values()]).toContain("INTERRUPT_CURRENT_SPEECH");
+    expect(deliveries[0]?.wasInterrupted).toBe(true);
+    expect(talker.requests[1]?.stance.posture).toBe("DIRECT");
+    expect(deliveries[1]?.actualSpokenText).toBe("好，已停。");
+    await gate.dispose();
+  });
+
+  it("interrupt=true 取消未到期 HOLD 定时器并立即回应，HOLD 降级不再触发", async () => {
+    const talker = new MockTalker([["不等了，直接说。"]]);
+    const { gate, scheduler, deliveries } = createGate(talker);
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      userText: "快查一下",
+      stance: makeStance({ posture: "HOLD", holdTimeoutMs: 1_800 }),
+      mindState: makeMindState(),
+    });
+    expect(scheduler.callbacks.size).toBe(1);
+
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      userText: "别说了",
+      stance: makeStance({ posture: "DIRECT", interruptCurrentSpeech: true }),
+      mindState: makeMindState({ stateVersion: 2 }),
+    });
+    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+    expect(scheduler.callbacks.size).toBe(0);
+    expect(talker.requests[0]?.stance.posture).toBe("DIRECT");
+    await gate.dispose();
+  });
+
   it("高版本事实型 DONE abort 旧流，旧 generation 后续 chunk 不污染新流", async () => {
     const first = async function* (request: TalkerRequest): AsyncIterable<string> {
       yield "旧一。";
@@ -503,7 +611,8 @@ describe("DefaultSpeechGate", () => {
       triggerReason: "SPARK_ADDED",
     });
     await vi.waitFor(() => expect(deliveries).toHaveLength(1));
-    expect(talker.requests[0]?.stance.posture).toBe("PREEMPT");
+    expect(talker.requests[0]?.stance.posture).toBe("DIRECT");
+    expect(talker.requests[0]?.stance.interruptCurrentSpeech).toBe(true);
     expect(deliveries[0]?.consumedSparkIds).toEqual(["urgent"]);
     await gate.dispose();
   });
