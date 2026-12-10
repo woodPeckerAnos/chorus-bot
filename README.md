@@ -182,7 +182,20 @@ pnpm dev            # alias for: pnpm --filter @chorus-bot/bot-cli dev
 
 Inside the CLI: type to chat, `/state` dumps the read-only `MindState`, `/events` shows the session's domain-event count, `/exit` quits. Optional env overrides: `CHORUS_CONFIG_DIR`, `CHORUS_DATA_DIR` (defaults to `.chorus/`), `CHORUS_SESSION_ID`.
 
-### 3. Plug In a New MCP Capability
+### 3. Web Debug Console (Optional)
+
+Beyond the CLI, `apps/bot-web` offers a three-column debug workbench that exposes the kernel's internals (React + Tailwind + Vite frontend, `apps/bot-web-server` Hono + SSE backend, sharing the same `.chorus/` data as the CLI):
+
+```bash
+pnpm dev:web-server   # backend http://localhost:8973 (override via CHORUS_WEB_PORT)
+pnpm dev:web          # frontend http://localhost:5173 (proxies /api and /artifacts)
+```
+
+- **Left rail**: debug-session switching, mounted MCP capability indicators, SSE connection status
+- **Center stage**: streaming chat; the top bar shows the live `MindState` version and per-turn TTFT, and every bot reply carries micro-labels for posture / Step 0 / hot-memory prefetch latency
+- **Right Kernel Inspector**: `StanceFrame` with a segmented latency bar, one-click `Abort` for active workers (the real `AbortSignal` preemption path), the `MindState` projection (hot memories / Pending Sparks / verified facts), and a card-based `EventLog`
+
+### 4. Plug In a New MCP Capability
 
 Registering an external MCP requires **zero changes** to `@chorus-bot/speech` or `@chorus-bot/kernel`—just declare a manifest entry in `config/capabilities.yaml` (supported transports: `mcp_stdio`, `mcp_streamable_http`, `mcp_sse`, plus `local_ts` for in-process executors):
 

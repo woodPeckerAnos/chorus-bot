@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
-const backend = process.env["CHORUS_WEB_PROXY_TARGET"] ?? "http://localhost:8787";
+const backend = process.env["CHORUS_WEB_PROXY_TARGET"] ?? "http://localhost:8973";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],

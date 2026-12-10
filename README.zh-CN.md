@@ -182,7 +182,20 @@ pnpm dev            # 等价于：pnpm --filter @chorus-bot/bot-cli dev
 
 CLI 内直接输入文字即可对话；`/state` 查看只读 `MindState`，`/events` 查看当前会话的领域事件数，`/exit` 退出。可选环境变量：`CHORUS_CONFIG_DIR`、`CHORUS_DATA_DIR`（默认 `.chorus/`）、`CHORUS_SESSION_ID`。
 
-### 3. 零侵入接入新 MCP 能力
+### 3. Web 调试台（可选）
+
+除了 CLI，也可以用 `apps/bot-web` 三栏调试工作台观测内核内部（React + Tailwind + Vite 前端，`apps/bot-web-server` Hono + SSE 后端，与 CLI 共享同一份 `.chorus/` 数据）：
+
+```bash
+pnpm dev:web-server   # 后端 http://localhost:8973（CHORUS_WEB_PORT 可覆盖）
+pnpm dev:web          # 前端 http://localhost:5173（自动代理 /api 与 /artifacts）
+```
+
+- **左栏**：调试会话切换、已挂载 MCP 能力指示灯、SSE 长连接状态
+- **中栏**：流式对话舞台；顶栏实时展示 `MindState` 版本号与本轮 TTFT，每条 Bot 回复下方附带姿态 / Step 0 / 热记忆预取耗时微标签
+- **右栏 Kernel Inspector**：`StanceFrame` 与分段耗时条、Active Workers 一键 `Abort`（走 `AbortSignal` 抢占路径）、`MindState` 投影（热记忆 / Pending Sparks / 已验证事实）与卡片化 `EventLog`
+
+### 4. 零侵入接入新 MCP 能力
 
 接入任何外部创作或检索类 MCP，都**无需修改** `@chorus-bot/speech` 或 `@chorus-bot/kernel`，只需在 `config/capabilities.yaml` 声明能力清单（支持的传输方式：`mcp_stdio`、`mcp_streamable_http`、`mcp_sse`，以及进程内执行的 `local_ts`）：
 

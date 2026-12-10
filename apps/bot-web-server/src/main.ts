@@ -28,7 +28,7 @@ function resolveRepoRoot(): string {
 const repoRoot = resolveRepoRoot();
 const configDirectory = resolve(process.env["CHORUS_CONFIG_DIR"] ?? resolve(repoRoot, "config"));
 const dataDirectory = resolve(process.env["CHORUS_DATA_DIR"] ?? resolve(repoRoot, ".chorus"));
-const port = Number(process.env["CHORUS_WEB_PORT"] ?? "8787");
+const port = Number(process.env["CHORUS_WEB_PORT"] ?? "8973");
 
 if (!Number.isInteger(port) || port <= 0 || port > 65535) {
   throw new Error("CHORUS_WEB_PORT 必须是 1-65535 的整数");
