@@ -18,6 +18,17 @@ const PURE_CANCEL_PATTERN = /^(?:(?:先)?(?:算了|不用了?|不需要了?|别�
 const LOW_SIGNAL_PATTERN = /^(?:嗯+|哦+|噢+|啊+|呀+|哈+|嘿+|呵呵+|嘻嘻+|好的?|好嘞|行|可以|是的?|对|对的|没错|收到|了解|明白|谢谢|谢啦|多谢|ok+|okay|yes|yep|yeah|sure|k)$/iu;
 const FORMAT_CONTINUATION_PATTERN = /(?:整理|排版|格式|列表|表格|分成|分为|第.{0,6}(?:行|点|段)|写上|加上|附上|保留|去掉|语气|简洁|简短|详细|换个说法)/u;
 const NEW_LOOKUP_PATTERN = /(?:查(?!到)|搜|检索|多少钱|是多少|怎么样|为什么|是否|有没有)/u;
+const SINGLE_FACT_LOOKUP_PATTERN = /(?:天气|气温|温度|降雨|下雨|金价|黄金|股价|汇率|价格|报价|比分|赛果)/u;
+const COMPLEX_TASK_PATTERN = /(?:对比|比较|分析|评测|风评|详细|深入|调研|报告|攻略|教程|全部|所有|多个|优缺点|区别|差异|原因|推荐|排行|排名|最强|创作|生成|画|海报|封面|插画|写作|汇总|梳理)/u;
+
+function isSingleQuickLookup(decision: Step0Decision, userText: string): boolean {
+  if (decision.actionsToSpawn.length !== 1) return false;
+  if (decision.intentNature !== "EXPLICIT_TOOL_REQUEST" && decision.intentNature !== "IMPLICIT_FACT_GAP") return false;
+  const action = decision.actionsToSpawn[0];
+  if (action === undefined) return false;
+  const semanticText = `${userText}\n${action.intent}`;
+  return SINGLE_FACT_LOOKUP_PATTERN.test(semanticText) && !COMPLEX_TASK_PATTERN.test(semanticText);
+}
 
 function isFormattingContinuation(userText: string): boolean {
   const lines = userText.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
@@ -97,6 +108,7 @@ export function sanitizeStep0Decision(
     ? decision.actionsToCancel.length > 0 ? "PREEMPT" : "DIRECT"
     : decision.posture;
   if (actionsToSpawn.length === 0 && posture !== "PREEMPT") posture = "DIRECT";
+  if (actionsToSpawn.length > 0 && posture !== "PREEMPT" && isSingleQuickLookup(decision, userText)) posture = "HOLD";
 
   return {
     ...decision,
