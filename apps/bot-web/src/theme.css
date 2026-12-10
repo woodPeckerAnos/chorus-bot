@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+/*
+ * chorus-bot Web 调试台视觉体系：暖象牙白画布 + 爱琴海蓝 + 陶土红 + 橄榄绿。
+ * Token 与设计稿一一对应，组件内一律用语义色而非裸色值。
+ */
+@theme {
+  /* 画布与浮层 */
+  --color-canvas: #faf8f5;
+  --color-card: #ffffff;
+  --color-line: #eae6df;
+  --color-line-strong: #ddd6cb;
+
+  /* 主强调：爱琴海蓝（BRIDGE 姿态 / 主按钮 / 活跃焦点） */
+  --color-aegean: #2e6f95;
+  --color-aegean-soft: #e8f0f5;
+
+  /* 完成与健康：橄榄绿（DONE / SSE 已连接 / Prefetch 色段） */
+  --color-olive: #4e8568;
+  --color-olive-soft: #eaf2ed;
+
+  /* 打断与警告：陶土红（Abort / PREEMPT / 错误事件） */
+  --color-terracotta: #c85d44;
+  --color-terracotta-soft: #f8ebe7;
+
+  /* 灵感与提醒：暖金（DEV 徽标 / Spark 队列 / 点缀） */
+  --color-gold: #d49b3e;
+  --color-gold-soft: #f9f2e3;
+
+  /* 文字墨色 */
+  --color-ink: #2b2823;
+  --color-ink-soft: #6b655c;
+  --color-ink-faint: #9a938a;
+
+  --font-sans:
+    "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC",
+    -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 细滚动条，保持调试台低密度视觉 */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--color-line-strong);
+  border-radius: 3px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
