@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import { getCurrentTurnTrace } from "@chorus-bot/contracts";
+import { getCurrentTurnTrace, type Tier1RouterCard } from "@chorus-bot/contracts";
 import type { LlmClient } from "@chorus-bot/llm";
 import { Step0DecisionSchema, type Step0Decision, type Step0Router } from "./silent-kernel.js";
 
@@ -22,12 +22,17 @@ const QUOTE_PREFIX_PATTERN = /^\s*\[(?:引用|转发消息)/u;
 const VAGUE_REFERENCE_PATTERN = /(?:这个|那个|这段|那条|这张|这位|那位|它|其)/u;
 const QUOTED_MEDIA_PLACEHOLDER_PATTERN = /\[(?:图片|视频|文件|附件|语音)\]/u;
 const EXPLICIT_REVISION_PATTERN = /(?:不对|不是这个|还是改成|还是改为)/u;
+const PREEMPTIVE_CONTEXT_PATTERN = /(?:不对|不是这个|还是改成|还是改为|换个话题|换话题|说点别的|聊点别的|先说别的|先聊别的|先看这个|先弄这个|先做另一|推翻)/u;
 
 function isFormattingContinuation(userText: string): boolean {
   const lines = userText.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
   return lines.length > 0
     && lines.every((line) => FORMAT_CONTINUATION_PATTERN.test(line))
     && !NEW_LOOKUP_PATTERN.test(userText);
+}
+
+function hasPureCancelCue(userText: string): boolean {
+  return userText.split(/\r?\n/u).some((line) => PURE_CANCEL_PATTERN.test(compactText(line)));
 }
 
 function compactText(text: string): string {
@@ -88,6 +93,7 @@ export function sanitizeStep0Decision(
   decision: Step0Decision,
   knownCapIds: readonly string[],
   userText: string,
+  routerCards: readonly Tier1RouterCard[] = [],
 ): Step0Decision {
   const known = new Set(knownCapIds);
   const source = withoutWhitespace(userText);
@@ -110,6 +116,17 @@ export function sanitizeStep0Decision(
     // 明确否定旧请求后的新可执行请求仍是 PREEMPT；新动作允许保留，
     // 旧活跃动作由 kernel 按 PREEMPT 语义统一取消。
     posture = "PREEMPT";
+  } else if (
+    !chatOrCancel
+    && decision.posture === "PREEMPT"
+    && decision.actionsToCancel.length === 0
+    && actionsToSpawn.length > 0
+    && !PREEMPTIVE_CONTEXT_PATTERN.test(userText)
+    && !hasPureCancelCue(userText)
+  ) {
+    // “重新/再次”本身不是取消或改口。无取消证据的新请求回到能力默认姿态。
+    const firstCapId = actionsToSpawn[0]?.capId;
+    posture = routerCards.find((card) => card.capId === firstCapId)?.defaultPosture ?? "BRIDGE";
   }
   if (actionsToSpawn.length === 0 && posture !== "PREEMPT") posture = "DIRECT";
 
@@ -206,6 +223,7 @@ export class DefaultStep0Router implements Step0Router {
         decision,
         params.routerCards.map((card) => card.capId),
         params.userText,
+        params.routerCards,
       );
     } catch {
       // 格式抖动、上游错误与超时均 deterministic fallback；ALS 记录降级标记，

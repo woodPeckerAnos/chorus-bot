@@ -145,6 +145,16 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
     expect(result.actionsToCancel).toEqual([]);
   });
 
+  it("无取消证据的重试回到能力默认姿态，不误判 PREEMPT", () => {
+    const result = sanitizeStep0Decision(decision({
+      intentNature: "EXPLICIT_TOOL_REQUEST",
+      posture: "PREEMPT",
+      actionsToSpawn: [action({ triggerEvidence: "重新查询天气" })],
+    }), ["search"], "重新查询天气", cards);
+    expect(result.posture).toBe("HOLD");
+    expect(result.actionsToSpawn).toHaveLength(1);
+  });
+
   it("过滤幻觉能力与伪造证据；无有效动作时安全回落 DIRECT", () => {
     const result = sanitizeStep0Decision(decision({
       intentNature: "EXPLICIT_TOOL_REQUEST",
