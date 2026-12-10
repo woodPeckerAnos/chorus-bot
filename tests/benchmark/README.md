@@ -172,7 +172,10 @@ pnpm benchmark:review -- --apply     # 校验后写入 tests/benchmark/golden/re
 | --- | --- | --- |
 | 速度 | Step0 P50 / P95 | < 220ms / < 350ms |
 | 速度 | 初始 DIRECT/BRIDGE 首 chunk TTFT P95 | < 900ms |
-| 控制 | live 姿态准确率 | > 90% |
+| 速度 | 初始 DIRECT/BRIDGE/HOLD 首 chunk TTFT P95 | < 900ms |
+| 控制 | live 姿态准确率（DIRECT/HOLD/BRIDGE 三态） | > 90% |
+| 控制 | live 打断信号准确率（interruptCurrentSpeech 对 expectedInterrupt） | > 90% |
+| 控制 | live 取消控制准确率（有效取消对 expectedCancel） | > 90% |
 | 控制 | live 吐槽工具误触发率 | < 5% |
 | 控制 | HOLD 合格率 / 过期回执泄漏 | 100% / **0** |
 | 红线 | 能力否认冲突 | **0** |
