@@ -102,16 +102,17 @@ flowchart TB
 
 ---
 
-## 🎭 Four Speech Postures
+## 🎭 Three Speech Postures + Orthogonal Interrupt/Cancel Signals
 
-Instead of leaking raw tool states to the user, `Step 0` emits a lightweight `StanceFrame` that tells `SpeechGate` and `Talker` exactly how to hold the stage:
+Instead of leaking raw tool states to the user, `Step 0` emits a lightweight `StanceFrame` that tells `SpeechGate` and `Talker` exactly how to hold the stage. The `posture` field only decides **how to open this turn's reply**; background-task cancellation (`actionsToCancel`) and foreground speech interruption (`interruptCurrentSpeech`) are independent, orthogonal signals (see `docs/PREEMPT_SEMANTICS.md`):
 
 | Posture | When It Triggers | `SpeechGate` & `Talker` Behavior |
 | :--- | :--- | :--- |
 | **`DIRECT`** | Casual banter, opinions, or hot-memory hits | Streams an immediate, unconstrained in-character reply. |
 | **`HOLD`** | Fast lookups (`< 1.5s`, e.g., ticker or weather) | Stays briefly silent to answer in one crisp turn; **auto-downgrades to `BRIDGE`** if latency exceeds `holdTimeoutMs` (default `1800ms`). |
 | **`BRIDGE`** | Web search, deep recall, or creative MCPs (`2–45s`) | Keeps the conversation flowing in-character while strictly forbidding capability denial (*"I can't search"*) or fabricated facts. |
-| **`PREEMPT`** | User interrupts, pivots, or cancels mid-task | Aborts active TTS/text streams and cancels stale workers via `AbortSignal` so outdated results never pollute `MindState`. |
+
+When `interruptCurrentSpeech=true` (user cut in, cancelled, or pivoted), `SpeechGate` first circuit-breaks the active utterance and reconciles the truncated delivery, then dispatches whatever `posture` says — e.g., a mid-task revision is `interrupt=true` + `BRIDGE` + non-empty `actionsToCancel`, so stale workers are cancelled via `AbortSignal` without losing the new task's warm-up bridge.
 
 ---
 
@@ -160,7 +161,7 @@ cd chorus-bot
 pnpm install
 pnpm typecheck
 pnpm test           # Co-located unit tests across packages/* and plugins/*
-pnpm test:e2e       # Deterministic E2E state-machine tests (HOLD fallback, PREEMPT, Spark, barge-in truncation)
+pnpm test:e2e       # Deterministic E2E state-machine tests (HOLD fallback, interrupt/cancel, Spark, barge-in truncation)
 pnpm test:all       # Unit + E2E + benchmark smoke tests
 ```
 
@@ -244,7 +245,7 @@ See [`tests/benchmark/README.md`](./tests/benchmark/README.md) for the golden-se
 ## 🗺️ Roadmap
 
 - [x] **Architecture & Contracts** — Five-layer boundaries, Zod schemas, `StanceFrame` & two-tier registry spec
-- [x] **Phase 1: Deterministic Core MVP** — `node:sqlite` WAL EventLog & in-memory stores, `SilentKernel`, `SpeechGate`, CLI app & E2E suite (`HOLD` fallback, `PREEMPT` cancellation, Spark queue, barge-in truncation)
+- [x] **Phase 1: Deterministic Core MVP** — `node:sqlite` WAL EventLog & in-memory stores, `SilentKernel`, `SpeechGate`, CLI app & E2E suite (`HOLD` fallback, interrupt-driven cancellation, Spark queue, barge-in truncation)
 - [x] **Phase 2: Real Models, MCP & Memory** — `@chorus-bot/llm` providers (OpenAI / OpenAI-compatible / Anthropic / Gemini) with cacheable persona prefix, MCP workers (`stdio` / `streamable_http` / `sse`), `sidecar-memory` with 80ms hot prefetch + SQLite long-term store, real-conversation benchmark with live-LLM scoring
 - [ ] **Phase 3: Real-Time Voice & Proactivity** — `sidecar-emotion` & `trigger-scheduler` are implemented; streaming sentence-chunked TTS + VAD barge-in gateway (`apps/bot-voice`) is still a design placeholder
 

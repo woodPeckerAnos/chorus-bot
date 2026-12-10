@@ -102,16 +102,17 @@ flowchart TB
 
 ---
 
-## 🎭 四种姿态帧
+## 🎭 三种姿态帧 + 正交打断/取消信号
 
-`Step 0` 不向用户暴露原始工具状态，而是下发轻量级 `StanceFrame`（姿态帧），由 `SpeechGate` 与 `Talker` 确定性执行：
+`Step 0` 不向用户暴露原始工具状态，而是下发轻量级 `StanceFrame`（姿态帧），由 `SpeechGate` 与 `Talker` 确定性执行。`posture` 只决定**本轮如何开口**；后台任务取消（`actionsToCancel`）与前台发声打断（`interruptCurrentSpeech`）是相互独立的正交信号（见 `docs/PREEMPT_SEMANTICS.md`）：
 
 | 姿态（`posture`） | 触发场景 | `SpeechGate` 与 `Talker` 行为 |
 | :--- | :--- | :--- |
 | **`DIRECT`** | 日常闲聊、情绪互动、热记忆已命中 | 立即流式输出，按人设自由表达。 |
 | **`HOLD`** | 预计耗时 `< 1.5s` 的单一快查（行情、天气等） | 暂短静默，等结果回来一次性答透；**超过 `holdTimeoutMs`（默认 `1800ms`）自动降级为 `BRIDGE` 暖场**。 |
 | **`BRIDGE`** | 耗时 `2–45s` 的联网搜索、深度回忆或创作类 MCP | 立即顺着话题与人设自然接茬；**强禁“我查不了”等否认能力的表述及事实编造**。 |
-| **`PREEMPT`** | 用户中途打断、撤回或转向新话题 | 立即熔断当前文本/TTS 输出流，并通过 `AbortSignal` 取消后台旧 Worker，防止过期结果污染状态。 |
+
+当 `interruptCurrentSpeech=true`（用户打断、叫停或改口）时，`SpeechGate` 先熔断当前活跃表达流并完成截断对账，再按 `posture` 派发本轮发声——例如“任务在途时改口重做”是 `interrupt=true` + `BRIDGE` + 非空 `actionsToCancel`：旧 Worker 经 `AbortSignal` 取消、过期结果不污染状态，同时新任务的暖场保护不丢失。
 
 ---
 
@@ -160,7 +161,7 @@ cd chorus-bot
 pnpm install
 pnpm typecheck
 pnpm test           # 运行 packages/* 与 plugins/* 的就近单元测试
-pnpm test:e2e       # 确定性 E2E 状态机测试（HOLD 降级、PREEMPT、Spark、打断截断）
+pnpm test:e2e       # 确定性 E2E 状态机测试（HOLD 降级、打断/取消、Spark、打断截断）
 pnpm test:all       # 单元 + E2E + benchmark 冒烟测试
 ```
 
@@ -244,7 +245,7 @@ pnpm test:benchmark                                          # Benchmark 自有�
 ## 🗺️ 路线图
 
 - [x] **架构与契约设计** — 五层物理边界、Zod 契约、`StanceFrame` 与两层能力注册表规范
-- [x] **阶段一：确定性核心 MVP** — `node:sqlite` WAL EventLog 与内存存储、`SilentKernel`、`SpeechGate`、CLI 入口及 E2E 测试（`HOLD` 自动降级、`PREEMPT` 取消、Spark 队列、语音截断对账）
+- [x] **阶段一：确定性核心 MVP** — `node:sqlite` WAL EventLog 与内存存储、`SilentKernel`、`SpeechGate`、CLI 入口及 E2E 测试（`HOLD` 自动降级、打断驱动的取消、Spark 队列、语音截断对账）
 - [x] **阶段二：真模型、MCP 与记忆侧车** — `@chorus-bot/llm` 多厂商适配（OpenAI / OpenAI 兼容 / Anthropic / Gemini）与角色卡缓存前缀、MCP Worker（`stdio` / `streamable_http` / `sse`）、`sidecar-memory` 80ms 热预取 + SQLite 长期记忆、真实会话 Benchmark 与 live 评分
 - [ ] **阶段三：实时语音与主动交互** — `sidecar-emotion` 与 `trigger-scheduler` 已实现；流式标点切句 TTS + VAD 打断网关（`apps/bot-voice`）仍为设计占位
 

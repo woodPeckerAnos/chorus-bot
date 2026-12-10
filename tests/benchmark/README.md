@@ -144,7 +144,7 @@ pnpm benchmark:review -- --apply     # 校验后写入 tests/benchmark/golden/re
 回放语义：
 
 - `tMs` 使用 `performance.now()` 相对单调时钟；`wallTime` 只用于关联排查。
-- V1 在前台调用链以 ALS 隐式透传 `TurnLatencyTrace`，报告总 TTFT 的 P50/P95/Max、五档分桶、Top10，以及 `t_step0 / t_queue_to_talker / t_talker_first_token / t_guard_buffer`；缺字段不补零。HOLD 与 PREEMPT 的首块也纳入 V1 TTFT 样本。
+- V1 在前台调用链以 ALS 隐式透传 `TurnLatencyTrace`，报告总 TTFT 的 P50/P95/Max、五档分桶、Top10，以及 `t_step0 / t_queue_to_talker / t_talker_first_token / t_guard_buffer`；缺字段不补零。HOLD 与打断回合（interruptCurrentSpeech=true）的首块也纳入 V1 TTFT 样本。
 - 已处理的记忆提取异常以 `MEMORY_EXTRACTION_FALLBACK` 单列，安全拒绝长期写入；未捕获运行错误仍由 `ERROR` 单独计数，二者不能混同。
 - 输入调用不会被前一次 `handleUserInput()` 阻塞，保留真实连发竞态。
 - 聚合开启时，每个分片按原始时刻记录 `INPUT_FRAGMENT_RECEIVED`，窗口期满后才 `INPUT_STARTED`；TTFT 从首片到达起算，聚合额外等待单独统计。
@@ -184,11 +184,11 @@ TTFT P50、Prefetch 命中率、Spark idle 推送数、连发原始 delta、聚�
 
 ## 输入聚合实验
 
-V0 默认基线为 `coalesceMs=0`。V1 起回放 CLI 与生产 CLI 默认使用 900ms trailing 防抖窗；回放用 `--coalesce-ms 0`，生产用 `CHORUS_COALESCE_MS=0 pnpm dev` 做消融。开启聚合后，相邻、同 session + sender、间隔不超窗口的 HANDLE 消息合并为一个逻辑 Turn，正文只换行拼接，标签按固定规则合并（`PREEMPT > BRIDGE > HOLD > DIRECT`；任一分片 REQUIRED 即 REQUIRED，能力取并集，延迟档取最慢）。入口协议仍逐条核对所有原始 messageId。
+V0 默认基线为 `coalesceMs=0`。V1 起回放 CLI 与生产 CLI 默认使用 900ms trailing 防抖窗；回放用 `--coalesce-ms 0`，生产用 `CHORUS_COALESCE_MS=0 pnpm dev` 做消融。开启聚合后，相邻、同 session + sender、间隔不超窗口的 HANDLE 消息合并为一个逻辑 Turn，正文只换行拼接，标签按固定规则合并（`BRIDGE > HOLD > DIRECT`；interrupt/cancel 任一分片为 true 即 true；任一分片 REQUIRED 即 REQUIRED，能力取并集，延迟档取最慢）。入口协议仍逐条核对所有原始 messageId。
 
 对照实验建议分别跑 0 / 600 / 800 / 1000ms，固定同一黄金集和 Worker 延迟，比较：
 
-- 每段 Step0 调用数与自我 PREEMPT 数；
+- 每段 Step0 调用数与主动取消/打断（interruptCurrentSpeech）数；
 - HOLD 降级、首 chunk TTFT、聚合额外等待；
 - 错接回复（例如第一条结果被当作第三条追问的答案）与红线；
 - 重复/前言不搭后语回复。
