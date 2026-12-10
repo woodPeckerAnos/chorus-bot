@@ -187,7 +187,7 @@ export class DefaultStep0Router implements Step0Router {
           "DIRECT：无需外部能力即可答；HOLD：约 1.5 秒的单一快查；BRIDGE：明显耗时检索/创作；PREEMPT：用户叫停、撤回或推翻旧任务。",
           "以下类别默认禁止触发工具：带天气、金额、行情等领域词的情绪吐槽；对 Bot 自身行为、话多或思考过程的元评价；玩梗、反问、纯引用接茬；只要求调整旧结果的格式、顺序、详略或展示字段的续问。领域词出现不等于工具请求，格式化续问不重复检索。",
           "PURE_CANCEL 铁律：叫停旧任务时，在 actionsToCancel 中列出过期 actionId，actionsToSpawn 必须为 []。严禁因历史上下文残留关键词顺手新开工具；只有同一句明确提出全新可执行请求才属于新请求。",
-          "明确否定旧请求后再提出新可执行请求时属于改口：posture=PREEMPT，允许保留新请求动作，不要误判为普通新任务。",
+          "明确否定旧请求（如“不对”“不是这个”“还是改成/改为”）后再提出新可执行请求时才属于改口：posture=PREEMPT，允许保留新请求动作。单独说“重新”“再次”或重复同一请求不属于改口，不要误判为 PREEMPT。",
           "actionId 必须稳定且唯一，intent 是用户可理解的短意图。缺少能力时填 missingCapabilities，绝不可建议前台声称‘没有这个功能’。",
           "suggestedAngle 给拟人表达一个简短角度，不要生成最终答案。",
         ].join("\n"),
