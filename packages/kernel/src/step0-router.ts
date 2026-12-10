@@ -19,7 +19,7 @@ const LOW_SIGNAL_PATTERN = /^(?:嗯+|哦+|噢+|啊+|呀+|哈+|嘿+|呵呵+|嘻�
 const FORMAT_CONTINUATION_PATTERN = /(?:整理|排版|格式|列表|表格|分成|分为|第.{0,6}(?:行|点|段)|写上|加上|附上|保留|去掉|语气|简洁|简短|详细|换个说法)/u;
 const NEW_LOOKUP_PATTERN = /(?:查(?!到)|搜|检索|多少钱|是多少|怎么样|为什么|是否|有没有)/u;
 const QUOTE_PREFIX_PATTERN = /^\s*\[(?:引用|转发消息)/u;
-const VAGUE_REFERENCE_PATTERN = /(?:这个|那个|这段|那条|这张|它|其)/u;
+const VAGUE_REFERENCE_PATTERN = /(?:这个|那个|这段|那条|这张|这位|那位|它|其)/u;
 
 function isFormattingContinuation(userText: string): boolean {
   const lines = userText.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);

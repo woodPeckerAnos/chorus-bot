@@ -96,6 +96,10 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
       activeActions: [],
     })).toMatchObject({ posture: "DIRECT", actionsToSpawn: [] });
     expect(tryFastPreFilter({
+      userText: "[引用] [图片]\n以这位为基础补图",
+      activeActions: [],
+    })).toMatchObject({ posture: "DIRECT", actionsToSpawn: [] });
+    expect(tryFastPreFilter({
       userText: "[引用] 一些历史背景\n帮我查一下这个出处",
       activeActions: [],
     })).toBeNull();
