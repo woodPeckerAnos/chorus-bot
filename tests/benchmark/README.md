@@ -6,6 +6,8 @@
 
 V0 基线（annotated）已跑通：50 段、0 错误、0 红线违规；关键数字与轨迹暴露的问题见 [reports/v0/notes.md](reports/v0/notes.md)。DeepSeek Flash live（真实 LLM + 受控 Worker）也已跑完 50 段，结果与真实/合成拆分见 [reports/live-deepseek-flash-v0/notes.md](reports/live-deepseek-flash-v0/notes.md)。
 
+V1 的 V1-a/b/c live 消融、TTFT 五档分布、四段耗时、Top10 与未达项统一见 [reports/v1-comparison.md](reports/v1-comparison.md)；最终 V1-c 为 54 段（含 4 条 HOLD 探针）。
+
 - 50 段黄金切片，每段 5–15 个目标用户回合（总消息数上限 30），覆盖 `burst / intent / preempt / memory / idle / noise`。
 - 保留原始时间戳和 `deltaMs`；超过 30,000ms 的间隔压缩到 20,000ms，其余不缩放。
 - 默认执行真实 `DefaultSilentKernel`、`DefaultStep0Router`、`LlmTalker`、`MemorySidecar` 和 `DefaultSpeechGate`。
