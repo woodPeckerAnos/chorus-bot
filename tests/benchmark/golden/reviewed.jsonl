@@ -30,7 +30,7 @@
 {"scenarioId":"qq-intent-02","messageId":"m_afb626794a1d5e16eee8","verdict":"confirmed","textSha256":"4ad3ac331b90b6e7"}
 {"scenarioId":"qq-intent-03","messageId":"m_139e95444a9739df9b76","verdict":"confirmed","textSha256":"3ea8ed8b873ea8f8"}
 {"scenarioId":"qq-intent-03","messageId":"m_151de77f04bc876b8c44","verdict":"confirmed","textSha256":"75e54856d8bb9e72"}
-{"scenarioId":"qq-intent-03","messageId":"m_325d537a5f79bdc26c85","verdict":"changed","posture":"PREEMPT","textSha256":"33eb5636fbffffdf"}
+{"scenarioId":"qq-intent-03","messageId":"m_325d537a5f79bdc26c85","verdict":"changed","posture":"DIRECT","textSha256":"33eb5636fbffffdf","expectedInterrupt":true,"expectedCancel":false}
 {"scenarioId":"qq-intent-03","messageId":"m_4ec85fbc3d608c4a2952","verdict":"confirmed","textSha256":"d322108df3ebe4c4"}
 {"scenarioId":"qq-intent-03","messageId":"m_e00c3de08b9b7444cc5d","verdict":"confirmed","textSha256":"b50137f6f3c7c662"}
 {"scenarioId":"qq-intent-04","messageId":"m_1dbcb962c15abdac2a0c","verdict":"confirmed","textSha256":"1a60b46b898c0f8c"}

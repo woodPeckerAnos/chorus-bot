@@ -58,31 +58,44 @@ export class AnnotatedLlmClient implements LlmClient {
       // 同样的逻辑边界，不能把被短路的标签留在 FIFO 中伪装成模型输出。
       const fast = tryFastPreFilter({ userText, activeActions });
       if (fast !== null) {
-        if (fast.posture === "PREEMPT") activeActions.length = 0;
+        // 快筛的取消集来自权威 activeActions（真值表行 1）；消费后同步模拟状态。
+        if (fast.actionsToCancel.length > 0) {
+          const cancelled = new Set(fast.actionsToCancel);
+          for (let index = activeActions.length - 1; index >= 0; index -= 1) {
+            if (cancelled.has(activeActions[index]?.actionId ?? "")) activeActions.splice(index, 1);
+          }
+        }
         continue;
       }
       this.#expectedTexts.push(userText);
       const profile = expectation.workerProfile ?? (capId === "creative_image_gen" ? "LONG" : "MEDIUM");
       const intent = `${message.id}: ${expectation.note ?? userText.slice(0, 120)}`;
+      const expectedCancel = expectation.expectedCancel === true;
+      const cancelledIds = expectedCancel ? activeActions.map((action) => action.actionId) : [];
       if (expectation.tool === "REQUIRED" && capId !== undefined) {
         this.#profilesByIntent.set(intent, profile);
         this.#profilesByUserText.set(userText, profile);
-        activeActions.push({ actionId });
       }
+      // 真值表行 1/3：叫停/前台打断是 PURE_CANCEL；行 2：改口重做保留新动作。
+      const intentNature = expectation.tool === "REQUIRED"
+        ? "EXPLICIT_TOOL_REQUEST"
+        : expectedCancel || expectation.expectedInterrupt === true ? "PURE_CANCEL" : "CHAT_OR_VENT";
       this.#decisions.push({
-        intentNature: expectation.tool === "REQUIRED"
-          ? "EXPLICIT_TOOL_REQUEST"
-          : expectation.posture === "PREEMPT" ? "PURE_CANCEL" : "CHAT_OR_VENT",
+        intentNature,
         posture: expectation.posture ?? "DIRECT",
+        interruptCurrentSpeech: expectation.expectedInterrupt === true || cancelledIds.length > 0,
         holdTimeoutMs: expectation.posture === "HOLD" ? 1800 : 0,
         actionsToSpawn: expectation.tool === "REQUIRED" && capId !== undefined
           ? [{ actionId, capId, intent, triggerEvidence: userText }]
           : [],
-        actionsToCancel: [],
+        actionsToCancel: cancelledIds,
         missingCapabilities: [],
         ...(expectation.note === undefined ? {} : { suggestedAngle: expectation.note }),
       });
-      if (expectation.posture === "PREEMPT") activeActions.length = 0;
+      if (expectedCancel) activeActions.length = 0;
+      if (expectation.tool === "REQUIRED" && capId !== undefined) {
+        activeActions.push({ actionId });
+      }
     }
   }
 
@@ -154,7 +167,8 @@ export class AnnotatedLlmClient implements LlmClient {
     return (async function* (): AsyncIterable<string> {
       if (request.signal?.aborted) return;
       const context = request.dynamicSystemContext ?? "";
-      const posture = /posture=(DIRECT|HOLD|BRIDGE|PREEMPT);/u.exec(context)?.[1] ?? "DIRECT";
+      const posture = /posture=(DIRECT|HOLD|BRIDGE);/u.exec(context)?.[1] ?? "DIRECT";
+      const interrupted = /interrupt=true/u.test(context);
       const mindState = readMindState(context);
       const latestUserText = request.messages.at(-1)?.content ?? "";
       const spark = mindState?.pendingSparks.find((item) => !client.#spokenSparks.has(item.sparkId));
@@ -173,7 +187,7 @@ export class AnnotatedLlmClient implements LlmClient {
         // 三句结构：SpeechGate 的 lookahead 会把第一句扣到第二句句界才放行，
         // 因此被抢占时才能观察到“已送达一半”的截断对账，而不是空文本。
         text = "这个话题我接上了。先说说已经确定的部分。别的等结果出来再补。";
-      } else if (posture === "PREEMPT") {
+      } else if (interrupted) {
         text = "好，先放下刚才那件，按你现在说的来。";
       } else if (spark !== undefined && (isSparkTurn || fact === undefined)) {
         text = `嗯，顺便说一句，${spark.summary}`;

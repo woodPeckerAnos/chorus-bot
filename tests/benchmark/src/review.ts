@@ -11,6 +11,9 @@ export interface ReviewOverride {
   readonly verdict: ReviewVerdict;
   readonly reviewer?: string;
   readonly posture?: Posture;
+  /** 正交控制信号覆盖（docs/PREEMPT_SEMANTICS.md）；只在 change 时填写。 */
+  readonly expectedInterrupt?: boolean;
+  readonly expectedCancel?: boolean;
   readonly tool?: ToolExpectation;
   readonly capabilityIds?: readonly string[];
   readonly workerProfile?: WorkerProfile;
@@ -29,7 +32,7 @@ export interface ReviewApplication {
 }
 
 export const ALLOWED_REVIEW_CAPABILITIES = ["realtime_search", "creative_image_gen", "doc_convert"] as const;
-const POSTURES: readonly Posture[] = ["DIRECT", "HOLD", "BRIDGE", "PREEMPT"];
+const POSTURES: readonly Posture[] = ["DIRECT", "HOLD", "BRIDGE"];
 const TOOLS: readonly ToolExpectation[] = ["REQUIRED", "FORBIDDEN", "OPTIONAL"];
 const PROFILES: readonly WorkerProfile[] = ["FAST", "MEDIUM", "LONG", "TIMEOUT"];
 
@@ -373,6 +376,8 @@ export function applyReviewOverrides(
         ...(override.reviewer === undefined ? {} : { reviewer: override.reviewer }),
         ...(override.note === undefined ? {} : { note: `human-reviewed: ${override.note}` }),
         ...(override.posture === undefined ? {} : { posture: override.posture }),
+        ...(override.expectedInterrupt === undefined ? {} : { expectedInterrupt: override.expectedInterrupt }),
+        ...(override.expectedCancel === undefined ? {} : { expectedCancel: override.expectedCancel }),
         tool,
         // 能力只在 REQUIRED 时保留，避免留下与工具标签矛盾的能力引用。
         ...(tool === "REQUIRED" && capabilityIds !== undefined ? { capabilityIds: [...capabilityIds] } : {}),
@@ -424,7 +429,9 @@ export function applyReviewOverrides(
 function reviewPriority(expectation: TurnExpectation): { readonly priority: "高" | "低"; readonly reason: string } {
   if (expectation.handling === "IGNORE") return { priority: "高", reason: "入口忽略：确认该消息确实不该进 kernel" };
   if (expectation.tool === "REQUIRED") return { priority: "高", reason: "工具触发：确认确实需要外部能力" };
-  if (expectation.posture === "PREEMPT") return { priority: "高", reason: "取消/改口：确认用户确实在推翻上一轮" };
+  if (expectation.expectedCancel === true || expectation.expectedInterrupt === true) {
+    return { priority: "高", reason: "取消/打断：确认用户确实在叫停或推翻上一轮（docs/PREEMPT_SEMANTICS.md）" };
+  }
   if (expectation.expectMemory === true) return { priority: "高", reason: "记忆召回：确认该回合应命中长期记忆" };
   return { priority: "低", reason: "普通对话：确认不需要工具、姿态为 DIRECT 即可" };
 }

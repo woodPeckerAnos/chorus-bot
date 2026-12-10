@@ -99,6 +99,7 @@ function stance(turnId: string, posture: StanceFrame["posture"]): StanceFrame {
     stateVersion: 0,
     posture,
     holdTimeoutMs: posture === "HOLD" ? 100 : 0,
+    interruptCurrentSpeech: false,
     inflightActions: [],
     missingCapabilities: [],
     forbidClaimingIncapacity: true,
@@ -166,10 +167,10 @@ describe("nearest-rank 与场景时延", () => {
     expect(nearestRankPercentile([], 0.5)).toBeNull();
   });
 
-  it("计算 INPUT_STARTED→STANCE_READY 的 P50/P95，初始 DIRECT/BRIDGE/HOLD/PREEMPT 均进入 TTFT", () => {
+  it("计算 INPUT_STARTED→STANCE_READY 的 P50/P95，初始 DIRECT/BRIDGE/HOLD 均进入 TTFT", () => {
     const scenario = makeScenario({ deltas: [0, 100, 100, 100] });
     const timeline: TraceEvent[] = [];
-    const postures = ["DIRECT", "BRIDGE", "HOLD", "PREEMPT"] as const;
+    const postures = ["DIRECT", "BRIDGE", "HOLD", "DIRECT"] as const;
     for (const [index, posture] of postures.entries()) {
       const turnId = `turn-m${index + 1}`;
       const started = index * 1_000;
@@ -234,7 +235,7 @@ describe("V1-a TTFT 分解、分桶与慢回合诊断", () => {
           },
         }),
         input("m3", 2_000),
-        trace("STANCE_READY", 2_010, { turnId: "turn-m3", payload: { stance: stance("turn-m3", "PREEMPT") } }),
+        trace("STANCE_READY", 2_010, { turnId: "turn-m3", payload: { stance: stance("turn-m3", "BRIDGE") } }),
         trace("GATEWAY_CHUNK", 2_600, {
           turnId: "turn-m3",
           payload: {
@@ -453,6 +454,7 @@ describe("live/annotated 评测有效性", () => {
     timestamp: "2026-01-01T00:00:00.020Z",
     turnId: "turn-m1",
     posture: "DIRECT",
+    interruptCurrentSpeech: false,
     spawnedActionIds: ["action-forbidden"],
     cancelledActionIds: [],
   };

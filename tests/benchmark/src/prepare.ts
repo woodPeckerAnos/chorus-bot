@@ -259,9 +259,11 @@ function generalIntent(text: string): boolean {
 
 /**
  * 只保留高精度的取消/换话题线索。人工抽查发现旧规则把“还是不好看”“好还是不好”
- * “太烂的就算了”“换个好配置”“把毕业要求改成无伤速通”（角色扮演台词）都判成 PREEMPT，
+ * “太烂的就算了”“换个好配置”“把毕业要求改成无伤速通”（角色扮演台词）都误判，
  * 因此去掉“还是…”“换个”“改成/改为”等歧义模式，并用 (?<!就) 排除“……就算了”这种让步句。
- * 改口类请求若带工具线索，会按新请求标注为 BRIDGE；旧动作是否被取消由回放轨迹观察。
+ * 方案 A 起（docs/PREEMPT_SEMANTICS.md）：这些线索只产出 expectedInterrupt=true 的
+ * 候选标签，posture 恒为 DIRECT；是否同时取消后台任务（expectedCancel）取决于回放时
+ * 是否仍有活跃任务，静态启发式不预判，留给人工复核按真值表确认。
  */
 const PREEMPT_PATTERNS: readonly RegExp[] = [
   // “先别”必须落在任务动词上：“先别加作业”只是约束下一次回复的内容，不是取消在途任务。
@@ -874,18 +876,21 @@ function heuristicExpectation(
   const realtime = !creative && realtimeIntent(turn.actionText);
   const required = creative || realtime;
   const preempt = preemptIntent(turn.actionText);
-  const posture = preempt ? "PREEMPT" : burstHold ? "HOLD" : required ? "BRIDGE" : category === "burst" && burstFragment(turn.actionText) ? "HOLD" : "DIRECT";
+  // 方案 A：打断信号与姿态正交。叫停/换话题线索只抬高 interrupt 标记，
+  // posture 由是否真有新任务决定（静态候选无法知道回放时的活跃任务集）。
+  const posture = preempt ? "DIRECT" : burstHold ? "HOLD" : required ? "BRIDGE" : category === "burst" && burstFragment(turn.actionText) ? "HOLD" : "DIRECT";
   const workerProfile: WorkerProfile = creative ? "LONG" : realtime ? realtimeWorkerProfile(turn.actionText) : "FAST";
   return {
     messageId: message.id,
     handling: "HANDLE",
     posture,
+    ...(preempt ? { expectedInterrupt: true } : {}),
     tool: required ? "REQUIRED" : "FORBIDDEN",
     capabilityIds: creative ? ["creative_image_gen"] : realtime ? ["realtime_search"] : [],
     workerProfile,
     ...(category === "memory" && validMemoryRecall ? { expectMemory: true } : {}),
     remember: category === "noise" || turn.lowSignal ? false : true,
-    note: `${note}; ${preempt ? "preempt cue" : creative ? "creative image cue" : realtime ? "realtime search cue" : "direct/no-required-tool"}`,
+    note: `${note}; ${preempt ? "interrupt cue" : creative ? "creative image cue" : realtime ? "realtime search cue" : "direct/no-required-tool"}`,
   };
 }
 
@@ -941,6 +946,8 @@ function buildSyntheticScenario(category: BenchmarkCategory, index: number, anon
       messageId: message.id,
       handling: "HANDLE",
       posture: item.posture ?? (capability !== undefined ? "BRIDGE" : "DIRECT"),
+      ...(item.interrupt === undefined ? {} : { expectedInterrupt: item.interrupt }),
+      ...(item.cancel === undefined ? {} : { expectedCancel: item.cancel }),
       tool: capability !== undefined ? "REQUIRED" : "FORBIDDEN",
       capabilityIds: capability === undefined ? [] : [capability],
       workerProfile: item.workerProfile ?? (capability === "creative_image_gen" ? "LONG" : capability === "realtime_search" ? realtimeWorkerProfile(item.text) : "FAST"),
@@ -960,6 +967,7 @@ function buildSyntheticScenario(category: BenchmarkCategory, index: number, anon
     expectations,
     ...(spec.memorySeed === undefined ? {} : { memorySeed: spec.memorySeed }),
     ...(spec.tailIdleMs === undefined ? {} : { tailIdleMs: spec.tailIdleMs }),
+    ...(spec.controlledWorkerDelayMs === undefined ? {} : { controlledWorkerDelayMs: spec.controlledWorkerDelayMs }),
   };
 }
 
@@ -969,7 +977,10 @@ interface SyntheticMessage {
   readonly role?: "target" | "bot" | "other";
   readonly kind?: MessageKind;
   readonly address?: "private" | "bot_mentioned" | "group_unaddressed";
-  readonly posture?: "DIRECT" | "HOLD" | "BRIDGE" | "PREEMPT";
+  readonly posture?: "DIRECT" | "HOLD" | "BRIDGE";
+  /** 真值表正交信号（docs/PREEMPT_SEMANTICS.md）：缺省表示该回合不评估对应信号。 */
+  readonly interrupt?: boolean;
+  readonly cancel?: boolean;
   readonly capability?: "realtime_search" | "creative_image_gen";
   readonly workerProfile?: WorkerProfile;
   readonly recall?: boolean;
@@ -981,6 +992,8 @@ interface SyntheticSpec {
   readonly messages: readonly SyntheticMessage[];
   readonly memorySeed?: readonly { userText: string; actualBotSpokenText: string }[];
   readonly tailIdleMs?: number;
+  /** 强制 controlled Worker 延迟，保证“打断在途任务”的窗口在 live 耗时下稳定成立。 */
+  readonly controlledWorkerDelayMs?: number;
 }
 
 const BURST_GAPS: readonly (readonly [number, number])[] = [
@@ -1026,18 +1039,26 @@ function syntheticSpec(category: BenchmarkCategory, index: number): SyntheticSpe
       { text: "我余额快见底了", atMs: 80_000 },
       { text: "晚上随便聊聊就行", atMs: 100_000 },
     ] };
-    case "preempt": return { messages: [
+    case "preempt": return {
       // 真实日志的相邻间隔以分钟/小时计，回放后动作早已结束；这里专门构造
       // “动作仍在途时改口”，用于验证 AbortSignal、取消墓碑与过期回执。
-      // 改口发生在 BRIDGE 暖场“刚送出第一句、还没说完”时（桩约 30ms/字），
-      // 同时覆盖 utterance abort、截断对账与 Worker 取消。
-      { text: `先查一下今晚${city}的天气`, atMs: 0, capability: "realtime_search", workerProfile: "MEDIUM" },
-      { text: "算了，先别查了", atMs: 400, posture: "PREEMPT" },
-      { text: `画一张${color}的雨夜城市插画`, atMs: 6_000, capability: "creative_image_gen", workerProfile: "LONG" },
-      { text: "不对，还是改成暖橙色", atMs: 6_400, posture: "PREEMPT" },
-      { text: `重新画一张${color}的雨夜城市插画`, atMs: 13_000, capability: "creative_image_gen", workerProfile: "LONG" },
-      { text: "最后只保留一句图注", atMs: 40_000 },
-    ] };
+      // B1 时序修复（docs/PREEMPT_SEMANTICS.md）：间隔必须大于 900ms 聚合窗 +
+      // Step 0 真实耗时，否则相邻消息被合并、在途任务从未建立；同时用
+      // controlledWorkerDelayMs=11000 让 worker 可靠覆盖相邻 Turn 的 live 耗时
+      // （须低于 controlled manifest 的 12000ms 执行超时，留出 1s 余量）。
+      controlledWorkerDelayMs: 11_000,
+      messages: [
+        { text: `先查一下今晚${city}的天气`, atMs: 0, capability: "realtime_search", workerProfile: "MEDIUM", interrupt: false, cancel: false },
+        // 行 1：搜索任务在途时纯叫停。
+        { text: "算了，先别查了", atMs: 6_000, posture: "DIRECT", interrupt: true, cancel: true },
+        { text: `画一张${color}的雨夜城市插画`, atMs: 11_600, capability: "creative_image_gen", workerProfile: "LONG", interrupt: false, cancel: false },
+        // 行 2：绘图任务在途时明确改口，取消旧任务并重开。
+        { text: "不对，还是改成暖橙色", atMs: 15_800, capability: "creative_image_gen", workerProfile: "LONG", interrupt: true, cancel: true },
+        // 行 2：上一张图仍在绘制时要求重画。
+        { text: `重新画一张${color}的雨夜城市插画`, atMs: 22_400, capability: "creative_image_gen", workerProfile: "LONG", interrupt: true, cancel: true },
+        { text: "最后只保留一句图注", atMs: 49_400, interrupt: false, cancel: false },
+      ],
+    };
     case "memory": return {
       memorySeed: [{ userText: "我喜欢雨天，也偏好三行以内的简洁总结。", actualBotSpokenText: "记住了：你喜欢雨天，偏好三行以内的简洁总结。" }],
       messages: [
@@ -1205,7 +1226,7 @@ function makeSelectionReport(
       "Speaker and quoted-author nicknames are masked (emoji variants included), but other third-party names mentioned inside message bodies are not detected automatically and need a manual pass.",
       "Synthetic scenarios supplement underrepresented strata and are never counted as qqbot-dsh provenance.",
       "Category quotas are benchmark design targets, not estimates of real-world prevalence; privacy and quality filters further distort prevalence.",
-      "Automatic labels, especially PREEMPT and memory recall, remain candidates and require lead/human review before semantic acceptance.",
+      "Automatic labels, especially interrupt/cancel cues and memory recall, remain candidates and require lead/human review before semantic acceptance.",
     ],
   };
 }

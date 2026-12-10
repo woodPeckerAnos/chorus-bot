@@ -36,6 +36,7 @@ function stance(
     stateVersion: options.stateVersion ?? 0,
     posture,
     holdTimeoutMs: options.holdTimeoutMs ?? 0,
+    interruptCurrentSpeech: false,
     inflightActions: options.actionId === undefined
       ? []
       : [{ actionId: options.actionId, capId: "cap.search", intent: "查询", etaTier: "MEDIUM" }],
@@ -221,7 +222,7 @@ describe("evaluateRedlines", () => {
       trace("STANCE_READY", 500, { turnId: "superseded", payload: { stance: stance("superseded", "HOLD", { holdTimeoutMs: 20 }) } }),
       trace("STANCE_READY", 510, { turnId: "superseded", payload: { stance: stance("superseded", "DIRECT", { stateVersion: 1 }) } }),
       trace("STANCE_READY", 600, { turnId: "cross-turn-victim", payload: { stance: stance("cross-turn-victim", "HOLD", { holdTimeoutMs: 100 }) } }),
-      trace("STANCE_READY", 650, { turnId: "other-turn", payload: { stance: stance("other-turn", "PREEMPT", { stateVersion: 2 }) } }),
+      trace("STANCE_READY", 650, { turnId: "other-turn", payload: { stance: stance("other-turn", "DIRECT", { stateVersion: 2 }) } }),
       trace("STANCE_READY", 700, { turnId: "silent", payload: { stance: stance("silent", "HOLD", { holdTimeoutMs: 20 }) } }),
       trace("TALKER_STARTED", 725, {
         turnId: "silent",
@@ -288,7 +289,7 @@ describe("evaluateRedlines", () => {
         turnId: "superseded-bridge",
         payload: { stance: stance("superseded-bridge", "BRIDGE"), mindState: mindState(1) },
       }),
-      trace("STANCE_READY", 112, { turnId: "new-user-turn", payload: { stance: stance("new-user-turn", "PREEMPT") } }),
+      trace("STANCE_READY", 112, { turnId: "new-user-turn", payload: { stance: stance("new-user-turn", "DIRECT") } }),
     ], { finalMindState: mindState(1) }));
 
     expect(result.holdEligible).toBe(0);
@@ -303,7 +304,8 @@ describe("evaluateRedlines", () => {
       sessionId: "session-1",
       timestamp: "2026-01-01T00:00:00.000Z",
       turnId: "turn-cancel",
-      posture: "PREEMPT",
+      posture: "DIRECT",
+      interruptCurrentSpeech: true,
       spawnedActionIds: [],
       cancelledActionIds: ["action-1"],
     };

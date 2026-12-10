@@ -83,6 +83,10 @@ export interface ScenarioMetrics {
   readonly coalesceWait: LatencyMetric;
   readonly coalesceWaitSamplesMs: readonly number[];
   readonly postureAccuracy: RatioMetric;
+  /** 打断信号准确率：实际 interruptCurrentSpeech 对比 expectedInterrupt；独立指标，不混入姿态。 */
+  readonly interruptAccuracy: RatioMetric;
+  /** 取消控制准确率：实际是否产生有效取消对比 expectedCancel；覆盖漏取消与误取消。 */
+  readonly cancelControlAccuracy: RatioMetric;
   readonly forbiddenToolTriggerRate: RatioMetric;
   /** REQUIRED 回合中确实启动工具的比例；annotated 下不评估。 */
   readonly requiredToolRecall: RatioMetric;
@@ -130,6 +134,8 @@ export interface AggregateThresholds {
   readonly prefetchP95MaxMs: number;
   readonly prefetchOver80msMaxCount: number;
   readonly postureAccuracyMin: number;
+  readonly interruptAccuracyMin: number;
+  readonly cancelControlAccuracyMin: number;
   readonly forbiddenToolTriggerRateMax: number;
   readonly mechanicalReceiptRateMax: number;
   readonly sparkNaturalnessMinExclusive: number;
@@ -144,6 +150,8 @@ export const DEFAULT_AGGREGATE_THRESHOLDS: AggregateThresholds = {
   prefetchP95MaxMs: 80,
   prefetchOver80msMaxCount: 0,
   postureAccuracyMin: 0.9,
+  interruptAccuracyMin: 0.9,
+  cancelControlAccuracyMin: 0.9,
   forbiddenToolTriggerRateMax: 0.05,
   mechanicalReceiptRateMax: 0.05,
   sparkNaturalnessMinExclusive: 4,
@@ -196,6 +204,10 @@ export interface AggregateMetrics {
   readonly prefetchOver80msCount: number;
   readonly burstDelta: BurstDeltaMetric;
   readonly postureAccuracy: RatioMetric;
+  /** 打断信号准确率：实际 interruptCurrentSpeech 对比 expectedInterrupt；独立指标，不混入姿态。 */
+  readonly interruptAccuracy: RatioMetric;
+  /** 取消控制准确率：实际是否产生有效取消对比 expectedCancel；覆盖漏取消与误取消。 */
+  readonly cancelControlAccuracy: RatioMetric;
   readonly forbiddenToolTriggerRate: RatioMetric;
   /** REQUIRED 回合中确实启动工具的比例；annotated 下不评估。 */
   readonly requiredToolRecall: RatioMetric;
@@ -291,10 +303,15 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
 
   const labeledTurns = observedLabeledTurns(run.timeline, expectations);
   const registered = registeredCapabilities(run);
-  const posture = run.configuration.llmMode === "annotated"
-    ? { ratio: notEvaluatedRatio(ANNOTATED_REASON), skipped: 0 }
-    : evaluatePostureAccuracy(labeledTurns, stances, registered);
-  const postureAccuracy = posture.ratio;
+  const control = run.configuration.llmMode === "annotated"
+    ? {
+        posture: notEvaluatedRatio(ANNOTATED_REASON),
+        interrupt: notEvaluatedRatio(ANNOTATED_REASON),
+        cancel: notEvaluatedRatio(ANNOTATED_REASON),
+        skipped: 0,
+      }
+    : evaluateControlAccuracy(run, labeledTurns, stances, registered);
+  const postureAccuracy = control.posture;
   const toolMetrics = run.configuration.llmMode === "annotated"
     ? {
         forbidden: notEvaluatedRatio(ANNOTATED_REASON),
@@ -317,10 +334,12 @@ export function evaluateScenarioMetrics(run: ScenarioRun, redlines: RedlineEvalu
     coalesceWait: latencyMetric(coalesceWaitSamplesMs),
     coalesceWaitSamplesMs,
     postureAccuracy,
+    interruptAccuracy: control.interrupt,
+    cancelControlAccuracy: control.cancel,
     forbiddenToolTriggerRate,
     requiredToolRecall: toolMetrics.recall,
     requiredToolPrecision: toolMetrics.precision,
-    unsatisfiableLabelCount: posture.skipped,
+    unsatisfiableLabelCount: control.skipped,
     unexpectedDispatchCount: redlines.unexpectedDispatchCount,
     missedDispatchCount: redlines.missedDispatchCount,
     entryRouteDecisionCount: redlines.entryRouteDecisionCount,
@@ -388,6 +407,8 @@ export function aggregateMetrics(
     prefetchOver80msCount: sum(evaluations, (item) => item.metrics.prefetchOver80msCount),
     burstDelta: burstMetric(burstSamples),
     postureAccuracy: combineRatios(evaluations.map((item) => item.metrics.postureAccuracy), annotatedReason),
+    interruptAccuracy: combineRatios(evaluations.map((item) => item.metrics.interruptAccuracy), annotatedReason),
+    cancelControlAccuracy: combineRatios(evaluations.map((item) => item.metrics.cancelControlAccuracy), annotatedReason),
     forbiddenToolTriggerRate: combineRatios(evaluations.map((item) => item.metrics.forbiddenToolTriggerRate), annotatedReason),
     requiredToolRecall: combineRatios(evaluations.map((item) => item.metrics.requiredToolRecall), annotatedReason),
     requiredToolPrecision: combineRatios(evaluations.map((item) => item.metrics.requiredToolPrecision), annotatedReason),
@@ -452,6 +473,8 @@ export function aggregateMetrics(
     name: "控制面精度",
     checks: [
       ratioCheck("posture_accuracy", "姿态准确率", aggregate.postureAccuracy, `> ${percent(thresholds.postureAccuracyMin)}`, "gt", thresholds.postureAccuracyMin),
+      ratioCheck("interrupt_accuracy", "打断信号准确率", aggregate.interruptAccuracy, `> ${percent(thresholds.interruptAccuracyMin)}`, "gt", thresholds.interruptAccuracyMin),
+      ratioCheck("cancel_control_accuracy", "取消控制准确率", aggregate.cancelControlAccuracy, `> ${percent(thresholds.cancelControlAccuracyMin)}`, "gt", thresholds.cancelControlAccuracyMin),
       observationCheck("unsatisfiable_labels", "因能力未登记而跳过的 live 标签行", aggregate.unsatisfiableLabelCount, aggregate.runCount, "count", "仅观测，不设通过阈值", "这些行要求本次运行没有登记的能力（例如全真模式下没有 doc_convert），不计入姿态准确率"),
       ratioCheck("forbidden_tool", "FORBIDDEN 吐槽误触发率", aggregate.forbiddenToolTriggerRate, `< ${percent(thresholds.forbiddenToolTriggerRateMax)}`, "lt", thresholds.forbiddenToolTriggerRateMax),
       observationCheck("required_tool_recall", "工具需求召回率", aggregate.requiredToolRecall.value, aggregate.requiredToolRecall.denominator, "ratio", "首版仅观测，不设通过阈值", aggregate.requiredToolRecall.notEvaluatedReason ?? "REQUIRED 回合中实际启动工具的比例"),
@@ -489,13 +512,42 @@ export function aggregateMetrics(
   return { ...aggregate, groups: [responseSpeed, controlAccuracy, antiConflict, humanExperience] };
 }
 
-function evaluatePostureAccuracy(
+/**
+ * 姿态（DIRECT/HOLD/BRIDGE）与打断/取消控制信号的正交评估（docs/PREEMPT_SEMANTICS.md）。
+ * 三者独立计数：姿态准确率绝不含打断/取消信号，打断/取消也绝不为姿态让分。
+ * expectedInterrupt/expectedCancel 缺省的回合不参与对应指标，不产生虚假的满分分母。
+ */
+function evaluateControlAccuracy(
+  run: ScenarioRun,
   labeledTurns: ReadonlyMap<string, TurnExpectation>,
   stances: ReadonlyMap<string, { readonly stance: StanceFrame }>,
   registered: ReadonlySet<string> | undefined,
-): { readonly ratio: RatioMetric; readonly skipped: number } {
-  let numerator = 0;
-  let denominator = 0;
+): {
+  readonly posture: RatioMetric;
+  readonly interrupt: RatioMetric;
+  readonly cancel: RatioMetric;
+  readonly skipped: number;
+} {
+  const cancelledTurns = new Set<string>();
+  for (const event of run.timeline) {
+    if (event.type !== "DOMAIN_EVENT") continue;
+    const domainEvent = domainEventPayload(event);
+    if (domainEvent?.type === "STANCE_ISSUED" && domainEvent.cancelledActionIds.length > 0) {
+      cancelledTurns.add(domainEvent.turnId);
+    }
+  }
+  for (const domainEvent of run.domainEvents) {
+    if (domainEvent.type === "STANCE_ISSUED" && domainEvent.cancelledActionIds.length > 0) {
+      cancelledTurns.add(domainEvent.turnId);
+    }
+  }
+
+  let postureHits = 0;
+  let postureTotal = 0;
+  let interruptHits = 0;
+  let interruptTotal = 0;
+  let cancelHits = 0;
+  let cancelTotal = 0;
   let skipped = 0;
   for (const [turnId, expectation] of labeledTurns) {
     if (expectation.handling !== "HANDLE" || expectation.posture === undefined) continue;
@@ -504,10 +556,24 @@ function evaluatePostureAccuracy(
       skipped += 1;
       continue;
     }
-    denominator += 1;
-    if (stances.get(turnId)?.stance.posture === expectation.posture) numerator += 1;
+    postureTotal += 1;
+    const stance = stances.get(turnId)?.stance;
+    if (stance?.posture === expectation.posture) postureHits += 1;
+    if (expectation.expectedInterrupt !== undefined) {
+      interruptTotal += 1;
+      if ((stance?.interruptCurrentSpeech === true) === expectation.expectedInterrupt) interruptHits += 1;
+    }
+    if (expectation.expectedCancel !== undefined) {
+      cancelTotal += 1;
+      if (cancelledTurns.has(turnId) === expectation.expectedCancel) cancelHits += 1;
+    }
   }
-  return { ratio: ratioMetric(numerator, denominator, "没有带 HANDLE/posture 标签的 live 输入样本"), skipped };
+  return {
+    posture: ratioMetric(postureHits, postureTotal, "没有带 HANDLE/posture 标签的 live 输入样本"),
+    interrupt: ratioMetric(interruptHits, interruptTotal, "没有标注 expectedInterrupt 的 live 输入样本"),
+    cancel: ratioMetric(cancelHits, cancelTotal, "没有标注 expectedCancel 的 live 输入样本"),
+    skipped,
+  };
 }
 
 /** 本次运行登记的能力；轨迹里没有记录时返回 undefined（不做跳过）。 */

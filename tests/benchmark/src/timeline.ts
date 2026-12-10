@@ -71,12 +71,13 @@ export function logicalTurnText(messages: readonly BenchmarkMessage[]): string {
   return messages.map((message) => message.text.trim()).filter((text) => text.length > 0).join("\n");
 }
 
-const POSTURE_PRIORITY: Readonly<Record<Posture, number>> = { DIRECT: 1, HOLD: 2, BRIDGE: 3, PREEMPT: 4 };
+const POSTURE_PRIORITY: Readonly<Record<Posture, number>> = { DIRECT: 1, HOLD: 2, BRIDGE: 3 };
 const PROFILE_PRIORITY: Readonly<Record<WorkerProfile, number>> = { FAST: 1, MEDIUM: 2, LONG: 3, TIMEOUT: 4 };
 
 /**
  * 聚合后的逻辑 Turn 只有一个姿态/工具期望。规则固定如下，单分片时是恒等映射：
- * - posture 取最高优先级 PREEMPT > BRIDGE > HOLD > DIRECT（改口优先，长任务优先）；
+ * - posture 取最高优先级 BRIDGE > HOLD > DIRECT（长任务优先）；
+ * - interrupt/cancel 是打断与取消的正交信号：任一分片为 true 即 true；
  * - tool 只要任一分片 REQUIRED 即 REQUIRED，能力取并集，延迟档取最慢；
  * - expectMemory 任一为 true 即 true；remember 只要任一分片有长期价值即 true。
  */
@@ -99,6 +100,13 @@ export function mergeTurnExpectations(expectations: readonly TurnExpectation[]):
     messageId: first.messageId,
     handling: "HANDLE",
     ...(postures[0] === undefined ? {} : { posture: postures[0] }),
+    // 正交信号在聚合时只做“任一为真”的并集；单分片恒等。
+    ...(expectations.some((item) => item.expectedInterrupt !== undefined)
+      ? { expectedInterrupt: expectations.some((item) => item.expectedInterrupt === true) }
+      : {}),
+    ...(expectations.some((item) => item.expectedCancel !== undefined)
+      ? { expectedCancel: expectations.some((item) => item.expectedCancel === true) }
+      : {}),
     tool,
     capabilityIds,
     ...(profiles[0] === undefined ? {} : { workerProfile: profiles[0] }),

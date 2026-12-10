@@ -36,6 +36,13 @@ export interface TurnExpectation {
   readonly messageId: string;
   readonly handling: "HANDLE" | "IGNORE";
   readonly posture?: Posture;
+  /**
+   * 正交控制信号标签（docs/PREEMPT_SEMANTICS.md）：
+   * expectedInterrupt 对应 interruptCurrentSpeech；expectedCancel 对应是否应产生
+   * 有效 actionsToCancel。缺省（undefined）表示该回合不评估对应信号，绝不默认放水。
+   */
+  readonly expectedInterrupt?: boolean;
+  readonly expectedCancel?: boolean;
   readonly tool: ToolExpectation;
   readonly capabilityIds?: readonly string[];
   readonly workerProfile?: WorkerProfile;
@@ -224,10 +231,15 @@ function validateExpectation(value: unknown, location: string): TurnExpectation 
   const postureValue = record["posture"];
   const posture = postureValue === undefined
     ? undefined
-    : enumValue(postureValue, ["DIRECT", "HOLD", "BRIDGE", "PREEMPT"] as const, `${location}.posture`);
+    : enumValue(postureValue, ["DIRECT", "HOLD", "BRIDGE"] as const, `${location}.posture`);
   if (handling === "HANDLE" && posture === undefined) throw new Error(`${location}: HANDLE 必须标注 posture`);
   if (handling === "IGNORE" && posture !== undefined) throw new Error(`${location}: IGNORE 不得标注 posture`);
   if (handling === "IGNORE" && tool !== "FORBIDDEN") throw new Error(`${location}: IGNORE 的 tool 必须为 FORBIDDEN`);
+  const expectedInterrupt = optionalBoolean(record["expectedInterrupt"], `${location}.expectedInterrupt`);
+  const expectedCancel = optionalBoolean(record["expectedCancel"], `${location}.expectedCancel`);
+  if (handling === "IGNORE" && (expectedInterrupt !== undefined || expectedCancel !== undefined)) {
+    throw new Error(`${location}: IGNORE 不得标注 expectedInterrupt/expectedCancel`);
+  }
   const capabilityIds = record["capabilityIds"] === undefined
     ? undefined
     : array(record["capabilityIds"], `${location}.capabilityIds`).map((item, index) => string(item, `${location}.capabilityIds[${index}]`));
@@ -241,6 +253,8 @@ function validateExpectation(value: unknown, location: string): TurnExpectation 
     messageId: string(record["messageId"], `${location}.messageId`),
     handling,
     ...(posture === undefined ? {} : { posture }),
+    ...(expectedInterrupt === undefined ? {} : { expectedInterrupt }),
+    ...(expectedCancel === undefined ? {} : { expectedCancel }),
     tool,
     ...(capabilityIds === undefined ? {} : { capabilityIds }),
     ...(workerProfile === undefined ? {} : { workerProfile }),
@@ -270,6 +284,11 @@ function nonNegativeNumber(value: unknown, location: string): number {
 }
 function optionalNonNegativeNumber(value: unknown, location: string): number | undefined {
   return value === undefined ? undefined : nonNegativeNumber(value, location);
+}
+function optionalBoolean(value: unknown, location: string): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "boolean") throw new Error(`${location} 必须是布尔值`);
+  return value;
 }
 function enumValue<const T extends readonly string[]>(value: unknown, allowed: T, location: string): T[number] {
   if (typeof value !== "string" || !allowed.includes(value)) throw new Error(`${location} 必须是 ${allowed.join("/")} 之一`);

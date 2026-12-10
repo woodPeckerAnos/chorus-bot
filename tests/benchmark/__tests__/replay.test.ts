@@ -21,7 +21,7 @@ const scenario: BenchmarkScenario = {
   ],
   expectations: [
     { messageId: "m1", handling: "HANDLE", posture: "HOLD", tool: "REQUIRED", capabilityIds: ["realtime_search"], workerProfile: "FAST" },
-    { messageId: "m2", handling: "HANDLE", posture: "PREEMPT", tool: "FORBIDDEN" },
+    { messageId: "m2", handling: "HANDLE", posture: "DIRECT", expectedInterrupt: true, expectedCancel: true, tool: "FORBIDDEN" },
     { messageId: "m3", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN", remember: false },
     { messageId: "m4", handling: "IGNORE", tool: "FORBIDDEN", remember: false },
     { messageId: "m5", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN", expectMemory: true },
@@ -49,7 +49,8 @@ describe("Benchmark 回放冒烟", () => {
     const stances = run.domainEvents.filter((event) => event.type === "STANCE_ISSUED");
     expect(stances[1]?.type).toBe("STANCE_ISSUED");
     if (stances[1]?.type === "STANCE_ISSUED") {
-      expect(stances[1].posture).toBe("PREEMPT");
+      expect(stances[1].posture).toBe("DIRECT");
+      expect(stances[1].interruptCurrentSpeech).toBe(true);
       expect(stances[1].cancelledActionIds).toContain("m1:action");
     }
     expect(run.timeline.some((event) => event.type === "GATEWAY_ABORT")).toBe(true);

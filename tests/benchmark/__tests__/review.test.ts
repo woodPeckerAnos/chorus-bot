@@ -62,7 +62,7 @@ function scenario(expectations: readonly TurnExpectation[], provenance: Benchmar
 
 const baseExpectations: readonly TurnExpectation[] = [
   { messageId: "m1", handling: "HANDLE", posture: "BRIDGE", tool: "REQUIRED", capabilityIds: ["realtime_search"], workerProfile: "MEDIUM", remember: true },
-  { messageId: "m2", handling: "HANDLE", posture: "PREEMPT", tool: "FORBIDDEN", capabilityIds: [], workerProfile: "FAST", remember: true },
+  { messageId: "m2", handling: "HANDLE", posture: "DIRECT", expectedInterrupt: true, expectedCancel: true, tool: "FORBIDDEN", capabilityIds: [], workerProfile: "FAST", remember: true },
   { messageId: "m3", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN", capabilityIds: [], workerProfile: "FAST", remember: true },
 ];
 
@@ -182,7 +182,7 @@ describe("复核表", () => {
     const overrides = [previous];
     const applied = applyReviewOverrides([scenario(baseExpectations)], overrides);
     expect(applied.staleCount).toBe(1);
-    expect(applied.scenarios[0]?.expectations[1]?.posture).toBe("PREEMPT");
+    expect(applied.scenarios[0]?.expectations[1]?.posture).toBe("DIRECT");
     expect(applied.scenarios[0]?.expectations[1]?.reviewed).toBeUndefined();
     expect(applied.warnings.join("\n")).toContain("需要重新确认");
 
