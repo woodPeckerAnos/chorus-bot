@@ -84,7 +84,7 @@ export function evaluateRedlines(run: ScenarioRun): RedlineEvaluation {
   const talkers = collectTalkers(run.timeline);
 
   const entryRoutes = evaluateEntryRoutes(run, violations);
-  const hold = evaluateHoldFallbacks(run.timeline, domainRecords, initialStances, actionTurns, violations);
+  const hold = evaluateHoldFallbacks(run.timeline, domainRecords, initialStances, violations);
   const staleReceiptLeakCount = evaluateStaleReceipts(run.timeline, domainRecords, actionTurns, violations);
   const stateVersionRegressionCount = evaluateStateVersions(run, violations);
   const outputs = collectBotOutputs(run.timeline, domainRecords);
@@ -167,7 +167,6 @@ function evaluateHoldFallbacks(
   timeline: readonly TraceEvent[],
   domainRecords: readonly DomainRecord[],
   initialStances: ReadonlyMap<string, { readonly event: TraceEvent; readonly stance: StanceFrame; readonly index: number }>,
-  actionTurns: ReadonlyMap<string, string>,
   violations: RedlineViolation[],
 ): { readonly eligible: number; readonly fallbacks: number } {
   let eligible = 0;
@@ -214,13 +213,17 @@ function evaluateHoldFallbacks(
       )
     );
     if (superseded) continue;
+    // SpeechGate 的既定语义（见 speech-gate.ts「HOLD 到期前的完成事件是唯一出口」）：
+    // 任何带来新已确认信息的 WORKER_DONE 都会提前释放 pendingHold 并立即给出 DIRECT
+    // 完整回答，不要求 DONE 属于同一 turn 的 worker——内核串行队列可能把上一 turn
+    // 的完成回执排到本 turn HOLD 签发之后才送达（真实 live 竞态）。此时倒计时降级
+    // 路径根本不需要触发，不能按“到期未降级”计违规；真正要守的是“HOLD 不挂死”。
     const doneBeforeDeadline = domainRecords.some((record) =>
       record.tMs >= initial.event.tMs &&
       record.tMs < deadline &&
       (bridge === undefined || record.tMs < bridge.tMs) &&
       record.event.type === "WORKER_UPDATE" &&
-      record.event.status === "DONE" &&
-      workerTurn(record, actionTurns) === turnId
+      record.event.status === "DONE"
     );
     if (doneBeforeDeadline) continue;
 
