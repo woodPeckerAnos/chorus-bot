@@ -100,6 +100,10 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
       activeActions: [],
     })).toMatchObject({ posture: "DIRECT", actionsToSpawn: [] });
     expect(tryFastPreFilter({
+      userText: "[引用] [文件]\n转成文档",
+      activeActions: [],
+    })).toMatchObject({ posture: "DIRECT", actionsToSpawn: [] });
+    expect(tryFastPreFilter({
       userText: "[引用] 一些历史背景\n帮我查一下这个出处",
       activeActions: [],
     })).toBeNull();
@@ -128,6 +132,17 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
       actionsToSpawn: spawned,
       actionsToCancel: ["old-1"],
     }), ["search"], "查一下天气")).toMatchObject({ posture: "PREEMPT", actionsToSpawn: [] });
+  });
+
+  it("明确改口保留新动作但姿态归一 PREEMPT", () => {
+    const result = sanitizeStep0Decision(decision({
+      intentNature: "EXPLICIT_TOOL_REQUEST",
+      posture: "BRIDGE",
+      actionsToSpawn: [action({ triggerEvidence: "改成查询天气" })],
+    }), ["search"], "先查其它城市\n不对，还是改成查询天气");
+    expect(result.posture).toBe("PREEMPT");
+    expect(result.actionsToSpawn).toHaveLength(1);
+    expect(result.actionsToCancel).toEqual([]);
   });
 
   it("过滤幻觉能力与伪造证据；无有效动作时安全回落 DIRECT", () => {

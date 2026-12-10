@@ -20,6 +20,8 @@ const FORMAT_CONTINUATION_PATTERN = /(?:整理|排版|格式|列表|表格|分�
 const NEW_LOOKUP_PATTERN = /(?:查(?!到)|搜|检索|多少钱|是多少|怎么样|为什么|是否|有没有)/u;
 const QUOTE_PREFIX_PATTERN = /^\s*\[(?:引用|转发消息)/u;
 const VAGUE_REFERENCE_PATTERN = /(?:这个|那个|这段|那条|这张|这位|那位|它|其)/u;
+const QUOTED_MEDIA_PLACEHOLDER_PATTERN = /\[(?:图片|视频|文件|附件|语音)\]/u;
+const EXPLICIT_REVISION_PATTERN = /(?:不对|不是这个|还是改成|还是改为)/u;
 
 function isFormattingContinuation(userText: string): boolean {
   const lines = userText.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
@@ -54,9 +56,9 @@ export function tryFastPreFilter(input: FastPreFilterInput): Step0Decision | nul
     return directDecision();
   }
   if (QUOTE_PREFIX_PATTERN.test(input.userText)
-    && VAGUE_REFERENCE_PATTERN.test(input.userText)
+    && (VAGUE_REFERENCE_PATTERN.test(input.userText) || QUOTED_MEDIA_PLACEHOLDER_PATTERN.test(input.userText))
     && !NEW_LOOKUP_PATTERN.test(input.userText)) {
-    // 引用背景中的模糊指代需要先澄清，不能替用户自行发起出处检索。
+    // 模糊引用或只有媒体占位符时没有可执行实体，不能替用户自行检索/转换。
     return directDecision();
   }
   if (input.activeActions.length > 0 && PURE_CANCEL_PATTERN.test(compact)) {
@@ -104,6 +106,11 @@ export function sanitizeStep0Decision(
   let posture = chatOrCancel
     ? decision.actionsToCancel.length > 0 ? "PREEMPT" : "DIRECT"
     : decision.posture;
+  if (!chatOrCancel && actionsToSpawn.length > 0 && EXPLICIT_REVISION_PATTERN.test(userText)) {
+    // 明确否定旧请求后的新可执行请求仍是 PREEMPT；新动作允许保留，
+    // 旧活跃动作由 kernel 按 PREEMPT 语义统一取消。
+    posture = "PREEMPT";
+  }
   if (actionsToSpawn.length === 0 && posture !== "PREEMPT") posture = "DIRECT";
 
   return {
@@ -174,11 +181,13 @@ export class DefaultStep0Router implements Step0Router {
           "默认保守：无法证明需要外部能力时，必须输出 intentNature=CHAT_OR_VENT、posture=DIRECT、actionsToSpawn=[]。",
           "输出必须只是一个 JSON 对象，不要 Markdown 或解释。字段严格使用 posture、intentNature、holdTimeoutMs、actionsToSpawn、actionsToCancel、missingCapabilities、suggestedAngle。",
           "intentNature 只能是 CHAT_OR_VENT、PURE_CANCEL、EXPLICIT_TOOL_REQUEST、IMPLICIT_FACT_GAP。EXPLICIT_TOOL_REQUEST 是同句明确可执行请求；IMPLICIT_FACT_GAP 是确实缺少外部事实才能回答，二者才可规划工具。",
+          "用户询问可核验的外部设定、剧情、产品或商业事实，或明确要求基于外部资料论证时，若当前上下文不足，应选 IMPLICIT_FACT_GAP，不能因默认保守而压成 CHAT_OR_VENT。单纯如何评价、怎么看、有感觉吗等主观讨论仍选 CHAT_OR_VENT。",
           "posture 只能是 DIRECT、HOLD、BRIDGE、PREEMPT；holdTimeoutMs 是非负整数毫秒。actionsToSpawn 每项只能含 actionId、capId、intent、triggerEvidence，不要添加 params。triggerEvidence 必须逐字摘录当前用户原话中直接触发该能力的连续片段。没有内容的数组输出 []。",
           "无工具示例：{\"posture\":\"DIRECT\",\"intentNature\":\"CHAT_OR_VENT\",\"holdTimeoutMs\":0,\"actionsToSpawn\":[],\"actionsToCancel\":[],\"missingCapabilities\":[],\"suggestedAngle\":\"简短自然回应\"}。",
           "DIRECT：无需外部能力即可答；HOLD：约 1.5 秒的单一快查；BRIDGE：明显耗时检索/创作；PREEMPT：用户叫停、撤回或推翻旧任务。",
           "以下类别默认禁止触发工具：带天气、金额、行情等领域词的情绪吐槽；对 Bot 自身行为、话多或思考过程的元评价；玩梗、反问、纯引用接茬；只要求调整旧结果的格式、顺序、详略或展示字段的续问。领域词出现不等于工具请求，格式化续问不重复检索。",
           "PURE_CANCEL 铁律：叫停旧任务时，在 actionsToCancel 中列出过期 actionId，actionsToSpawn 必须为 []。严禁因历史上下文残留关键词顺手新开工具；只有同一句明确提出全新可执行请求才属于新请求。",
+          "明确否定旧请求后再提出新可执行请求时属于改口：posture=PREEMPT，允许保留新请求动作，不要误判为普通新任务。",
           "actionId 必须稳定且唯一，intent 是用户可理解的短意图。缺少能力时填 missingCapabilities，绝不可建议前台声称‘没有这个功能’。",
           "suggestedAngle 给拟人表达一个简短角度，不要生成最终答案。",
         ].join("\n"),
