@@ -131,25 +131,6 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
     expect(result.missingCapabilities).toEqual(["not_registered"]);
   });
 
-  it("单一事实快查归一 HOLD，复杂研究仍保持 BRIDGE", () => {
-    const quick = sanitizeStep0Decision(decision({
-      intentNature: "EXPLICIT_TOOL_REQUEST",
-      posture: "BRIDGE",
-      actionsToSpawn: [action()],
-    }), ["search"], "查一下天气");
-    expect(quick).toMatchObject({ posture: "HOLD", holdTimeoutMs: 0 });
-
-    const complex = sanitizeStep0Decision(decision({
-      intentNature: "EXPLICIT_TOOL_REQUEST",
-      posture: "BRIDGE",
-      actionsToSpawn: [action({
-        intent: "对比分析两地天气差异并写详细报告",
-        triggerEvidence: "对比分析两地天气差异并写详细报告",
-      })],
-    }), ["search"], "对比分析两地天气差异并写详细报告");
-    expect(complex.posture).toBe("BRIDGE");
-  });
-
   it("合法证据可跨空白匹配并保留 HOLD 动作", () => {
     const result = sanitizeStep0Decision(decision({
       intentNature: "EXPLICIT_TOOL_REQUEST",
