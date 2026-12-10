@@ -74,6 +74,22 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
     }
   });
 
+  it("旧任务在途时纯格式续问保持 DIRECT，不取消也不重复检索", () => {
+    expect(tryFastPreFilter({
+      userText: "请整理成三行\n把温度范围也写上",
+      activeActions: [{ actionId: "active-1" }],
+    })).toMatchObject({
+      intentNature: "CHAT_OR_VENT",
+      posture: "DIRECT",
+      actionsToSpawn: [],
+      actionsToCancel: [],
+    });
+    expect(tryFastPreFilter({
+      userText: "帮我查天气并整理成三行",
+      activeActions: [{ actionId: "active-1" }],
+    })).toBeNull();
+  });
+
   it("取消词必须整句匹配，不能误伤让步句或新请求", () => {
     for (const userText of ["太烂的就算了", "算了先帮我查天气", "不用了，换个新查询"]) {
       expect(tryFastPreFilter({

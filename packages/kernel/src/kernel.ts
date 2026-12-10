@@ -61,6 +61,7 @@ export class DefaultSilentKernel implements SilentKernel {
   private readonly sessionTails = new Map<string, Promise<void>>();
   private readonly activeActions = new Map<string, Map<string, ActiveAction>>();
   private readonly settledActions = new Set<string>();
+  private readonly issuedActionIds = new Set<string>();
   private readonly turnUserText = new Map<string, string>();
 
   public constructor(options: SilentKernelOptions) {
@@ -130,8 +131,11 @@ export class DefaultSilentKernel implements SilentKernel {
       }
 
       const sessionActions = this.getSessionActions(params.sessionId);
+      const actionsToSpawn = decision.actionsToSpawn.map((action) =>
+        this.reserveActionId(action, params.turnId)
+      );
       const spawnedActionIds: string[] = [];
-      for (const action of decision.actionsToSpawn) {
+      for (const action of actionsToSpawn) {
         const spec = this.registry.getSpec(action.capId);
         const active: ActiveAction = { ...action, etaTier: spec.latencyTier };
         sessionActions.set(action.actionId, active);
@@ -181,7 +185,7 @@ export class DefaultSilentKernel implements SilentKernel {
         stance,
         mindState,
       });
-      for (const action of decision.actionsToSpawn) {
+      for (const action of actionsToSpawn) {
         const savedTrace = getCurrentTurnTrace();
         void this.orchestrator.spawnAction({
           sessionId: params.sessionId,
@@ -433,6 +437,23 @@ export class DefaultSilentKernel implements SilentKernel {
       this.activeActions.set(sessionId, actions);
     }
     return actions;
+  }
+
+  /** 模型只能建议 actionId；全局唯一性由权威内核保证，取消墓碑因此永不被复用。 */
+  private reserveActionId(action: PlannedAction, turnId: string): PlannedAction {
+    if (!this.issuedActionIds.has(action.actionId)) {
+      this.issuedActionIds.add(action.actionId);
+      return action;
+    }
+    const base = `${action.actionId}:turn:${turnId}`;
+    let candidate = base;
+    let sequence = 2;
+    while (this.issuedActionIds.has(candidate)) {
+      candidate = `${base}:${sequence}`;
+      sequence += 1;
+    }
+    this.issuedActionIds.add(candidate);
+    return { ...action, actionId: candidate };
   }
 
   private append(event: DomainEvent): Promise<number> {
