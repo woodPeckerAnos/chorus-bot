@@ -94,7 +94,12 @@ export function sanitizeStep0Decision(
   knownCapIds: readonly string[],
   userText: string,
   routerCards: readonly Tier1RouterCard[] = [],
+  activeActions?: Parameters<Step0Router["decide"]>[0]["activeActions"],
 ): Step0Decision {
+  const activeIds = new Set((activeActions ?? []).map((action) => action.actionId));
+  const actionsToCancel = activeActions === undefined
+    ? decision.actionsToCancel
+    : decision.actionsToCancel.filter((actionId) => activeIds.has(actionId));
   const known = new Set(knownCapIds);
   const source = withoutWhitespace(userText);
   const missing = new Set(decision.missingCapabilities);
@@ -110,7 +115,7 @@ export function sanitizeStep0Decision(
   const chatOrCancel = decision.intentNature === "CHAT_OR_VENT" || decision.intentNature === "PURE_CANCEL";
   if (chatOrCancel) actionsToSpawn = [];
   let posture = chatOrCancel
-    ? decision.actionsToCancel.length > 0 ? "PREEMPT" : "DIRECT"
+    ? actionsToCancel.length > 0 ? "PREEMPT" : "DIRECT"
     : decision.posture;
   if (!chatOrCancel && actionsToSpawn.length > 0 && EXPLICIT_REVISION_PATTERN.test(userText)) {
     // 明确否定旧请求后的新可执行请求仍是 PREEMPT；新动作允许保留，
@@ -119,7 +124,7 @@ export function sanitizeStep0Decision(
   } else if (
     !chatOrCancel
     && decision.posture === "PREEMPT"
-    && decision.actionsToCancel.length === 0
+    && actionsToCancel.length === 0
     && actionsToSpawn.length > 0
     && !PREEMPTIVE_CONTEXT_PATTERN.test(userText)
     && !hasPureCancelCue(userText)
@@ -135,6 +140,7 @@ export function sanitizeStep0Decision(
     posture,
     holdTimeoutMs: posture === "HOLD" ? decision.holdTimeoutMs : 0,
     actionsToSpawn,
+    actionsToCancel,
     missingCapabilities: [...missing],
   };
 }
@@ -224,6 +230,7 @@ export class DefaultStep0Router implements Step0Router {
         params.routerCards.map((card) => card.capId),
         params.userText,
         params.routerCards,
+        params.activeActions,
       );
     } catch {
       // 格式抖动、上游错误与超时均 deterministic fallback；ALS 记录降级标记，

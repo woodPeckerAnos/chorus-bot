@@ -150,9 +150,11 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
       intentNature: "EXPLICIT_TOOL_REQUEST",
       posture: "PREEMPT",
       actionsToSpawn: [action({ triggerEvidence: "重新查询天气" })],
-    }), ["search"], "重新查询天气", cards);
+      actionsToCancel: ["模型编造的历史动作"],
+    }), ["search"], "重新查询天气", cards, []);
     expect(result.posture).toBe("HOLD");
     expect(result.actionsToSpawn).toHaveLength(1);
+    expect(result.actionsToCancel).toEqual([]);
   });
 
   it("过滤幻觉能力与伪造证据；无有效动作时安全回落 DIRECT", () => {
