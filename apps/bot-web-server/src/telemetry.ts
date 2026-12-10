@@ -1,0 +1,85 @@
+import type { TurnLatencyTrace } from "@chorus-bot/contracts";
+
+/** 推送给前端的单 Turn 遥测快照；null 表示该阶段未发生或未打点。 */
+export interface TurnTelemetryPayload {
+  readonly sessionId: string;
+  readonly turnId: string;
+  /** Step 0 快核耗时（tStep0End - tStep0Start）。 */
+  readonly step0Ms: number | null;
+  /** 热记忆预取侧车的实际耗时（多个侧车取最大）；内核最多等待 prefetchBudgetMs。 */
+  readonly prefetchMs: number | null;
+  readonly prefetchBudgetMs: number;
+  /** 任一预取侧车超出预算（其返回值已被内核忽略）。 */
+  readonly prefetchTimedOut: boolean;
+  /** HOLD 姿态实际等待时长。 */
+  readonly holdWaitMs: number;
+  /** 首字耗时（网关首个 chunk - tIngress）。 */
+  readonly ttftMs: number | null;
+  /** Talker 派发耗时（tTalkerDispatch - tIngress）。 */
+  readonly talkerDispatchMs: number | null;
+  readonly step0Attempts: number;
+  readonly step0FallbackUsed: boolean;
+}
+
+/**
+ * 组合根侧的就地遥测聚合器。
+ *
+ * contracts 的 TurnLatencyTrace 只在内核/Speech/Gateway 链路打点；侧车
+ * prefetch 的耗时由 app 层的包装器记录在这里（以 trace 对象为键，绝不修改
+ * 核心包）。trace 对象本身随 ALS 在 turn 内传递， utterance 完结时网关
+ * 调用 snapshot 产出推送 payload。
+ */
+export class TelemetryRecorder {
+  readonly #prefetchDurations = new WeakMap<TurnLatencyTrace, Map<string, number>>();
+
+  /** 由侧车包装器调用；同一侧车同一 turn 只保留最后一次测量。 */
+  public recordPrefetch(
+    trace: TurnLatencyTrace,
+    sidecarId: string,
+    durationMs: number,
+  ): void {
+    let durations = this.#prefetchDurations.get(trace);
+    if (durations === undefined) {
+      durations = new Map();
+      this.#prefetchDurations.set(trace, durations);
+    }
+    durations.set(sidecarId, durationMs);
+  }
+
+  public snapshot(
+    trace: TurnLatencyTrace,
+    prefetchBudgetMs: number,
+  ): TurnTelemetryPayload {
+    const durations = this.#prefetchDurations.get(trace);
+    const prefetchMs =
+      durations !== undefined && durations.size > 0
+        ? Math.max(...durations.values())
+        : null;
+    return {
+      sessionId: trace.sessionId,
+      turnId: trace.turnId,
+      step0Ms:
+        trace.tStep0Start !== undefined && trace.tStep0End !== undefined
+          ? round(trace.tStep0End - trace.tStep0Start)
+          : null,
+      prefetchMs: prefetchMs === null ? null : round(prefetchMs),
+      prefetchBudgetMs,
+      prefetchTimedOut: prefetchMs !== null && prefetchMs > prefetchBudgetMs,
+      holdWaitMs: round(trace.holdWaitMs),
+      ttftMs:
+        trace.tGatewayFirstChunk !== undefined
+          ? round(trace.tGatewayFirstChunk - trace.tIngress)
+          : null,
+      talkerDispatchMs:
+        trace.tTalkerDispatch !== undefined
+          ? round(trace.tTalkerDispatch - trace.tIngress)
+          : null,
+      step0Attempts: trace.step0Attempts,
+      step0FallbackUsed: trace.step0FallbackUsed,
+    };
+  }
+}
+
+function round(value: number): number {
+  return Math.round(value * 10) / 10;
+}

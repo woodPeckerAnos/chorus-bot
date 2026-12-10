@@ -1,0 +1,77 @@
+import type {
+  DomainEvent,
+  MindState,
+  SpeechDeliveryResult,
+  StanceFrame,
+} from "@chorus-bot/contracts";
+import type { ActiveActionRef } from "@chorus-bot/capabilities";
+import type { TurnTelemetryPayload } from "./telemetry.js";
+
+/** 经 SSE 下发给前端的事件全集；全部携带 sessionId 便于多会话复用一条连接。 */
+export type ServerEvent =
+  | {
+      readonly type: "speech.chunk";
+      readonly sessionId: string;
+      readonly turnId: string;
+      readonly utteranceId: string;
+      readonly deltaText: string;
+      readonly isFinal: boolean;
+    }
+  | {
+      readonly type: "utterance.begin";
+      readonly sessionId: string;
+      readonly turnId: string;
+      readonly utteranceId: string;
+    }
+  | {
+      readonly type: "utterance.finish" | "utterance.abort";
+      readonly sessionId: string;
+      readonly reason?: string;
+      readonly result: SpeechDeliveryResult;
+    }
+  | { readonly type: "turn.telemetry"; readonly telemetry: TurnTelemetryPayload }
+  | { readonly type: "stance"; readonly sessionId: string; readonly stance: StanceFrame }
+  | {
+      readonly type: "mindstate";
+      readonly sessionId: string;
+      readonly mindState: MindState;
+      readonly triggerReason?: string;
+    }
+  | {
+      readonly type: "workers";
+      readonly sessionId: string;
+      readonly workers: readonly ActiveActionRef[];
+    }
+  | { readonly type: "event.appended"; readonly sessionId: string; readonly event: DomainEvent };
+
+export type ServerEventListener = (event: ServerEvent) => void;
+
+/** 按 sessionId 扇出的进程内事件总线；只服务调试台，不参与领域一致性。 */
+export class EventBus {
+  readonly #subscribers = new Map<string, Set<ServerEventListener>>();
+
+  public subscribe(sessionId: string, listener: ServerEventListener): () => void {
+    let listeners = this.#subscribers.get(sessionId);
+    if (listeners === undefined) {
+      listeners = new Set();
+      this.#subscribers.set(sessionId, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) this.#subscribers.delete(sessionId);
+    };
+  }
+
+  public publish(sessionId: string, event: ServerEvent): void {
+    const listeners = this.#subscribers.get(sessionId);
+    if (listeners === undefined) return;
+    for (const listener of listeners) {
+      try {
+        listener(event);
+      } catch {
+        // 单个 SSE 写入失败不能影响其他订阅者，更不能反向影响内核链路。
+      }
+    }
+  }
+}

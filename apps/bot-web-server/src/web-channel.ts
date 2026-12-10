@@ -1,0 +1,168 @@
+import { performance } from "node:perf_hooks";
+import {
+  getCurrentTurnTrace,
+  type ChannelGateway,
+  type OutboundSpeechChunk,
+  type SpeechDeliveryResult,
+  type TurnLatencyTrace,
+} from "@chorus-bot/contracts";
+import type { EventBus } from "./event-bus.js";
+import type { TelemetryRecorder } from "./telemetry.js";
+
+interface Utterance {
+  readonly turnId: string;
+  readonly sessionId: string;
+  deliveredText: string;
+  interrupted: boolean;
+  finished: boolean;
+}
+
+export interface WebChannelGatewayOptions {
+  readonly bus: EventBus;
+  readonly telemetry: TelemetryRecorder;
+  /** 与内核 prefetchTimeoutMs 对齐，仅用于遥测展示。 */
+  readonly prefetchBudgetMs: number;
+}
+
+/**
+ * Web 调试台的文本通道：每个 delta 立即经 SSE 推给浏览器，同时承担对账
+ * （actualSpokenText）与单 Turn 遥测快照。
+ *
+ * 由于 utterance 可能被后续 turn 打断（abort 发生在新 turn 的 ALS 上下文里），
+ * trace 不能只在 finish/abort 时读取；首个 chunk 到达时就按 turnId 缓存引用。
+ */
+export class WebChannelGateway implements ChannelGateway {
+  public readonly channelId = "web-text";
+  public readonly modality = "text" as const;
+  public readonly idlePushThresholdMs = 15_000;
+
+  readonly #bus: EventBus;
+  readonly #telemetry: TelemetryRecorder;
+  readonly #prefetchBudgetMs: number;
+  readonly #utterances = new Map<string, Utterance>();
+  readonly #traceByTurn = new Map<string, TurnLatencyTrace>();
+
+  public constructor(options: WebChannelGatewayOptions) {
+    this.#bus = options.bus;
+    this.#telemetry = options.telemetry;
+    this.#prefetchBudgetMs = options.prefetchBudgetMs;
+  }
+
+  public async beginUtterance(utteranceId: string, turnId: string): Promise<void> {
+    const trace = getCurrentTurnTrace();
+    const sessionId = trace?.sessionId ?? this.#parseSessionId(utteranceId);
+    this.#utterances.set(utteranceId, {
+      turnId,
+      sessionId,
+      deliveredText: "",
+      interrupted: false,
+      finished: false,
+    });
+    this.#bus.publish(sessionId, {
+      type: "utterance.begin",
+      sessionId,
+      turnId,
+      utteranceId,
+    });
+  }
+
+  public async pushChunk(chunk: OutboundSpeechChunk): Promise<void> {
+    const trace = getCurrentTurnTrace();
+    if (trace !== undefined && chunk.deltaText.length > 0) {
+      trace.tGatewayFirstChunk ??= performance.now();
+      this.#rememberTrace(chunk.turnId, trace);
+    }
+    const utterance = this.#requireUtterance(chunk.utteranceId);
+    if (utterance.interrupted || utterance.finished) return;
+    if (chunk.deltaText.length > 0) {
+      utterance.deliveredText += chunk.deltaText;
+    }
+    if (chunk.isFinal) utterance.finished = true;
+    this.#bus.publish(utterance.sessionId, {
+      type: "speech.chunk",
+      sessionId: utterance.sessionId,
+      turnId: chunk.turnId,
+      utteranceId: chunk.utteranceId,
+      deltaText: chunk.deltaText,
+      isFinal: chunk.isFinal,
+    });
+  }
+
+  public async abortUtterance(
+    utteranceId: string,
+    reason: string,
+  ): Promise<SpeechDeliveryResult> {
+    const utterance = this.#requireUtterance(utteranceId);
+    utterance.interrupted = true;
+    utterance.finished = true;
+    const result = this.#result(utteranceId, utterance);
+    this.#bus.publish(utterance.sessionId, {
+      type: "utterance.abort",
+      sessionId: utterance.sessionId,
+      reason,
+      result,
+    });
+    this.#publishTelemetry(utterance);
+    this.#dispose(utteranceId, utterance);
+    return result;
+  }
+
+  public async finishUtterance(utteranceId: string): Promise<SpeechDeliveryResult> {
+    const utterance = this.#requireUtterance(utteranceId);
+    utterance.finished = true;
+    const result = this.#result(utteranceId, utterance);
+    this.#bus.publish(utterance.sessionId, {
+      type: "utterance.finish",
+      sessionId: utterance.sessionId,
+      result,
+    });
+    this.#publishTelemetry(utterance);
+    this.#dispose(utteranceId, utterance);
+    return result;
+  }
+
+  #publishTelemetry(utterance: Utterance): void {
+    const trace = this.#traceByTurn.get(utterance.turnId);
+    if (trace === undefined) return;
+    this.#bus.publish(utterance.sessionId, {
+      type: "turn.telemetry",
+      telemetry: this.#telemetry.snapshot(trace, this.#prefetchBudgetMs),
+    });
+  }
+
+  #rememberTrace(turnId: string, trace: TurnLatencyTrace): void {
+    // 上限防御：正常 turn 完结即清理，这里只兜底永不发声的异常路径。
+    if (this.#traceByTurn.size > 256) this.#traceByTurn.clear();
+    this.#traceByTurn.set(turnId, trace);
+  }
+
+  #dispose(utteranceId: string, utterance: Utterance): void {
+    this.#utterances.delete(utteranceId);
+    this.#traceByTurn.delete(utterance.turnId);
+  }
+
+  #result(utteranceId: string, utterance: Utterance): SpeechDeliveryResult {
+    return {
+      utteranceId,
+      turnId: utterance.turnId,
+      actualSpokenText: utterance.deliveredText,
+      wasInterrupted: utterance.interrupted,
+    };
+  }
+
+  /** Spark/空闲破冰等非用户 turn 没有 trace，从 `${channelId}:${sessionId}:${seq}` 还原。 */
+  #parseSessionId(utteranceId: string): string {
+    const prefix = `${this.channelId}:`;
+    const body = utteranceId.startsWith(prefix)
+      ? utteranceId.slice(prefix.length)
+      : utteranceId;
+    const separator = body.lastIndexOf(":");
+    return separator > 0 ? body.slice(0, separator) : body;
+  }
+
+  #requireUtterance(utteranceId: string): Utterance {
+    const utterance = this.#utterances.get(utteranceId);
+    if (utterance === undefined) throw new Error(`未知 utterance：${utteranceId}`);
+    return utterance;
+  }
+}
