@@ -5,7 +5,11 @@ export default defineWorkspace([
     extends: "./vitest.shared.ts",
     test: {
       name: "unit",
-      include: ["packages/*/src/__tests__/**/*.test.ts", "plugins/*/src/__tests__/**/*.test.ts"],
+      include: [
+        "packages/*/src/__tests__/**/*.test.ts",
+        "plugins/*/src/__tests__/**/*.test.ts",
+        "apps/bot-web-server/src/__tests__/**/*.test.ts",
+      ],
     },
   },
   {

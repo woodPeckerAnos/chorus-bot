@@ -9,6 +9,8 @@
   },
   "scripts": {
     "dev": "pnpm --filter @chorus-bot/bot-cli dev",
+    "dev:web": "pnpm --filter @chorus-bot/bot-web dev",
+    "dev:web-server": "pnpm --filter @chorus-bot/bot-web-server dev",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck && tsc --noEmit -p tsconfig.json",
     "test": "vitest run --project unit",
