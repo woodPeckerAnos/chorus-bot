@@ -90,6 +90,17 @@ describe("Step 0 deterministic prefilter and sanitizer", () => {
     })).toBeNull();
   });
 
+  it("引用背景中的模糊指代接茬保持 DIRECT，明确新检索不被拦截", () => {
+    expect(tryFastPreFilter({
+      userText: "[引用] 一些历史背景\n这个出处是何时",
+      activeActions: [],
+    })).toMatchObject({ posture: "DIRECT", actionsToSpawn: [] });
+    expect(tryFastPreFilter({
+      userText: "[引用] 一些历史背景\n帮我查一下这个出处",
+      activeActions: [],
+    })).toBeNull();
+  });
+
   it("取消词必须整句匹配，不能误伤让步句或新请求", () => {
     for (const userText of ["太烂的就算了", "算了先帮我查天气", "不用了，换个新查询"]) {
       expect(tryFastPreFilter({

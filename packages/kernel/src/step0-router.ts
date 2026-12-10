@@ -18,6 +18,8 @@ const PURE_CANCEL_PATTERN = /^(?:(?:先)?(?:算了|不用了?|不需要了?|别�
 const LOW_SIGNAL_PATTERN = /^(?:嗯+|哦+|噢+|啊+|呀+|哈+|嘿+|呵呵+|嘻嘻+|好的?|好嘞|行|可以|是的?|对|对的|没错|收到|了解|明白|谢谢|谢啦|多谢|ok+|okay|yes|yep|yeah|sure|k)$/iu;
 const FORMAT_CONTINUATION_PATTERN = /(?:整理|排版|格式|列表|表格|分成|分为|第.{0,6}(?:行|点|段)|写上|加上|附上|保留|去掉|语气|简洁|简短|详细|换个说法)/u;
 const NEW_LOOKUP_PATTERN = /(?:查(?!到)|搜|检索|多少钱|是多少|怎么样|为什么|是否|有没有)/u;
+const QUOTE_PREFIX_PATTERN = /^\s*\[(?:引用|转发消息)/u;
+const VAGUE_REFERENCE_PATTERN = /(?:这个|那个|这段|那条|这张|它|其)/u;
 
 function isFormattingContinuation(userText: string): boolean {
   const lines = userText.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
@@ -49,6 +51,12 @@ export function tryFastPreFilter(input: FastPreFilterInput): Step0Decision | nul
   const compact = compactText(input.userText);
   if (input.activeActions.length > 0 && isFormattingContinuation(input.userText)) {
     // 只调整旧结果的呈现方式，不取消旧动作，也不重复发起事实检索。
+    return directDecision();
+  }
+  if (QUOTE_PREFIX_PATTERN.test(input.userText)
+    && VAGUE_REFERENCE_PATTERN.test(input.userText)
+    && !NEW_LOOKUP_PATTERN.test(input.userText)) {
+    // 引用背景中的模糊指代需要先澄清，不能替用户自行发起出处检索。
     return directDecision();
   }
   if (input.activeActions.length > 0 && PURE_CANCEL_PATTERN.test(compact)) {
