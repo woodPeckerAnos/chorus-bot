@@ -183,10 +183,35 @@ function evaluateHoldFallbacks(
       event.tMs >= deadline - HOLD_TIMER_TOLERANCE_MS &&
       event.tMs <= deadline + HOLD_FALLBACK_MAX_LATENESS_MS
     );
-    const supersedeCutoffMs = bridge?.tMs ?? deadline;
     const bridgeIndex = bridge === undefined ? Number.POSITIVE_INFINITY : timeline.indexOf(bridge);
+    let bridgeUtteranceId: string | undefined;
+    if (bridge !== undefined) {
+      for (let index = bridgeIndex - 1; index > initial.index; index -= 1) {
+        const candidate = timeline[index];
+        if (candidate?.type === "GATEWAY_BEGIN" && candidate.turnId === turnId) {
+          bridgeUtteranceId = textPayload(candidate, "utteranceId");
+          break;
+        }
+      }
+    }
+    const bridgeChunkIndex = bridgeUtteranceId === undefined
+      ? Number.POSITIVE_INFINITY
+      : timeline.findIndex((event, index) =>
+          index > bridgeIndex &&
+          event.turnId === turnId &&
+          event.type === "GATEWAY_CHUNK" &&
+          textPayload(event, "utteranceId") === bridgeUtteranceId &&
+          (textPayload(event, "deltaText") ?? "").length > 0
+        );
+    const hasBridgeChunk = bridgeChunkIndex >= 0 && Number.isFinite(bridgeChunkIndex);
+    // 新姿态在 BRIDGE 实际送达前到达时，旧降级已被合法取代，不属于
+    // “到期未降级”。若之后没有任何新姿态，缺失首块仍必须严格失败。
     const superseded = timeline.some((event, index) =>
-      index > initial.index && event.tMs < supersedeCutoffMs && event.type === "STANCE_READY"
+      index > initial.index && event.type === "STANCE_READY" && (
+        bridge === undefined
+          ? event.tMs < deadline
+          : !hasBridgeChunk || index < bridgeChunkIndex
+      )
     );
     if (superseded) continue;
     const doneBeforeDeadline = domainRecords.some((record) =>
@@ -201,23 +226,7 @@ function evaluateHoldFallbacks(
 
     // Talker 启动不算降级成功：只接受同一 BRIDGE utterance 的非空首块。
     // 后续 DIRECT 完成回答或更早的其它 utterance 不能冒充暖场已经送达。
-    let bridgeUtteranceId: string | undefined;
-    if (bridge !== undefined) {
-      for (let index = bridgeIndex - 1; index > initial.index; index -= 1) {
-        const candidate = timeline[index];
-        if (candidate?.type === "GATEWAY_BEGIN" && candidate.turnId === turnId) {
-          bridgeUtteranceId = textPayload(candidate, "utteranceId");
-          break;
-        }
-      }
-    }
-    const delivered = bridge !== undefined && bridgeUtteranceId !== undefined && timeline.some((event, index) =>
-      index > bridgeIndex &&
-      event.turnId === turnId &&
-      event.type === "GATEWAY_CHUNK" &&
-      textPayload(event, "utteranceId") === bridgeUtteranceId &&
-      (textPayload(event, "deltaText") ?? "").length > 0
-    );
+    const delivered = hasBridgeChunk;
     eligible += 1;
     if (delivered) {
       fallbacks += 1;

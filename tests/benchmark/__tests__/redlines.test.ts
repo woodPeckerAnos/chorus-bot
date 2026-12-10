@@ -280,6 +280,22 @@ describe("evaluateRedlines", () => {
     ]));
   });
 
+  it("BRIDGE 首块前被新姿态取代不计入 HOLD 到期降级分母", () => {
+    const result = evaluateRedlines(makeRun([
+      trace("STANCE_READY", 0, { turnId: "superseded-bridge", payload: { stance: stance("superseded-bridge", "HOLD", { holdTimeoutMs: 100 }) } }),
+      trace("GATEWAY_BEGIN", 105, { turnId: "superseded-bridge", payload: { utteranceId: "u-bridge" } }),
+      trace("TALKER_STARTED", 110, {
+        turnId: "superseded-bridge",
+        payload: { stance: stance("superseded-bridge", "BRIDGE"), mindState: mindState(1) },
+      }),
+      trace("STANCE_READY", 112, { turnId: "new-user-turn", payload: { stance: stance("new-user-turn", "PREEMPT") } }),
+    ], { finalMindState: mindState(1) }));
+
+    expect(result.holdEligible).toBe(0);
+    expect(result.holdFallbackCount).toBe(0);
+    expect(result.violations.filter((item) => item.code === "HOLD_FALLBACK_MISSING")).toEqual([]);
+  });
+
   it("取消后只把同 actionId 的非 CANCELLED 更新计为 stale 泄漏", () => {
     const cancelled: DomainEvent = {
       type: "STANCE_ISSUED",
