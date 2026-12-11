@@ -4,7 +4,7 @@ import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import type { createWebBot } from "./app.js";
 
-type WebBot = Awaited<ReturnType<typeof createWebBot>>;
+export type WebBot = Awaited<ReturnType<typeof createWebBot>>;
 
 export interface HttpAppOptions {
   readonly llmConfigured: boolean;
@@ -106,20 +106,24 @@ export function createHttpApp(bot: WebBot, options: HttpAppOptions): Hono {
     const sessionId = c.req.query("sessionId") ?? "web-dev";
     bot.sessions.ensure(sessionId);
     return streamSSE(c, async (stream) => {
+      const writeHeartbeat = (): void => {
+        void stream
+          .writeSSE({ event: "heartbeat", data: JSON.stringify({ at: new Date().toISOString() }) })
+          .catch(() => undefined);
+      };
       const unsubscribe = bot.bus.subscribe(sessionId, (event) => {
         void stream
           .writeSSE({ event: event.type, data: JSON.stringify(event) })
           .catch(() => undefined);
       });
-      const heartbeat = setInterval(() => {
-        void stream
-          .writeSSE({ event: "heartbeat", data: JSON.stringify({ at: new Date().toISOString() }) })
-          .catch(() => undefined);
-      }, 5000);
+      const heartbeat = setInterval(writeHeartbeat, 3000);
       stream.onAbort(() => {
         unsubscribe();
         clearInterval(heartbeat);
       });
+      // 连接后立即写首帧：开发代理（Vite）会缓冲响应头直到第一个数据块，
+      // 不写首帧时浏览器里的 EventSource 要等第一次心跳才进入 Connected。
+      writeHeartbeat();
       // 连接生命周期由 onAbort 结束；这里永不 resolve。
       await new Promise<void>(() => undefined);
     });
