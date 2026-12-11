@@ -1,5 +1,7 @@
 import {
   createContext,
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -21,7 +23,7 @@ import type {
   TurnTelemetry,
 } from "./types";
 
-interface State {
+export interface State {
   readonly sessions: readonly SessionInfo[];
   readonly activeSessionId: string | null;
   readonly sseConnected: boolean;
@@ -70,6 +72,13 @@ type Action =
       workers: readonly ActiveActionRef[];
     }
   | { type: "sse"; connected: boolean }
+  | {
+      type: "resynced";
+      sessionId: string;
+      mindState: MindState;
+      events: readonly DomainEvent[];
+      workers: readonly ActiveActionRef[];
+    }
   | { type: "server-event"; event: ServerEvent }
   | { type: "send.start"; text: string }
   | { type: "send.settled" }
@@ -102,6 +111,19 @@ function messagesFromEvents(events: readonly DomainEvent[]): ChatMessage[] {
     }
   }
   return messages;
+}
+
+/** 重连对齐：EventLog 重建的消息为准，尚未落库的乐观用户消息保留。 */
+function mergeMessages(
+  fromEvents: readonly ChatMessage[],
+  current: readonly ChatMessage[],
+): ChatMessage[] {
+  const optimistic = current.filter(
+    (message) =>
+      message.id.startsWith("pending:") &&
+      !fromEvents.some((event) => event.role === "user" && event.text === message.text),
+  );
+  return [...fromEvents, ...optimistic];
 }
 
 function upsertStreamingBot(
@@ -237,6 +259,15 @@ function reducer(state: State, action: Action): State {
       };
     case "sse":
       return { ...state, sseConnected: action.connected };
+    case "resynced":
+      if (action.sessionId !== state.activeSessionId) return state;
+      return {
+        ...state,
+        messages: mergeMessages(messagesFromEvents(action.events), state.messages),
+        mindState: action.mindState,
+        events: action.events.slice(-MAX_EVENTS),
+        workers: action.workers,
+      };
     case "server-event":
       return reduceServerEvent(state, action.event);
     case "send.start":
@@ -264,7 +295,7 @@ function reducer(state: State, action: Action): State {
   }
 }
 
-interface Store {
+export interface Store {
   readonly state: State;
   readonly activate: (sessionId: string) => void;
   readonly createAndActivate: (sessionId?: string) => Promise<void>;
@@ -273,33 +304,73 @@ interface Store {
   readonly abortWorker: (actionId: string) => Promise<void>;
 }
 
-const StoreContext = createContext<Store | null>(null);
+export const StoreContext = createContext<Store | null>(null);
+
+// 仅开发构建存在：?fixture 以设计稿参考状态渲染界面，用于无 LLM Key 时的视觉校验。
+// 生产构建中 import.meta.env.DEV 为 false，整个分支连同动态 import 都会被摇掉。
+const FixtureProvider = import.meta.env.DEV
+  ? lazy(() => import("./fixture"))
+  : null;
 
 export function StoreProvider({ children }: { children: ReactNode }) {
+  if (FixtureProvider !== null && new URLSearchParams(window.location.search).has("fixture")) {
+    return (
+      <Suspense fallback={null}>
+        <FixtureProvider>{children}</FixtureProvider>
+      </Suspense>
+    );
+  }
+  return <LiveStoreProvider>{children}</LiveStoreProvider>;
+}
+
+function LiveStoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
 
-  const activate = useCallback((sessionId: string) => {
-    void (async () => {
-      const [mindState, eventsResult, workersResult] = await Promise.all([
-        api.fetchState(sessionId),
-        api.fetchEvents(sessionId),
-        api.fetchWorkers(sessionId),
-      ]);
-      dispatch({
-        type: "activated",
-        sessionId,
-        messages: messagesFromEvents(eventsResult.events),
-        mindState,
-        events: eventsResult.events,
-        workers: workersResult.workers,
-      });
-    })().catch((error: unknown) => {
-      dispatch({
-        type: "send.error",
-        message: error instanceof Error ? error.message : String(error),
-      });
+  const fetchSnapshot = useCallback(async (sessionId: string) => {
+    const [mindState, eventsResult, workersResult] = await Promise.all([
+      api.fetchState(sessionId),
+      api.fetchEvents(sessionId),
+      api.fetchWorkers(sessionId),
+    ]);
+    return { mindState, events: eventsResult.events, workers: workersResult.workers };
+  }, []);
+
+  const reportError = useCallback((error: unknown) => {
+    dispatch({
+      type: "send.error",
+      message: error instanceof Error ? error.message : String(error),
     });
   }, []);
+
+  const activate = useCallback(
+    (sessionId: string) => {
+      void fetchSnapshot(sessionId)
+        .then((snapshot) => {
+          dispatch({
+            type: "activated",
+            sessionId,
+            messages: messagesFromEvents(snapshot.events),
+            mindState: snapshot.mindState,
+            events: snapshot.events,
+            workers: snapshot.workers,
+          });
+        })
+        .catch(reportError);
+    },
+    [fetchSnapshot, reportError],
+  );
+
+  // 断线重连后以 REST 全量对齐：EventSource 不带 Last-Event-ID，断线期间的事件会漏掉。
+  const resync = useCallback(
+    (sessionId: string) => {
+      void fetchSnapshot(sessionId)
+        .then((snapshot) => {
+          dispatch({ type: "resynced", sessionId, ...snapshot });
+        })
+        .catch(reportError);
+    },
+    [fetchSnapshot, reportError],
+  );
 
   // 启动：健康检查 + 能力清单 + 会话列表，然后激活默认会话。
   useEffect(() => {
@@ -316,23 +387,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         sessionsResult.sessions.find((s) => s.sessionId === "web-dev") ??
         sessionsResult.sessions[0];
       if (preferred !== undefined) activate(preferred.sessionId);
-    })().catch((error: unknown) => {
-      dispatch({
-        type: "send.error",
-        message: error instanceof Error ? error.message : String(error),
-      });
-    });
-  }, [activate]);
+    })().catch(reportError);
+  }, [activate, reportError]);
 
   // SSE：跟随活跃会话重订阅。
   useEffect(() => {
     if (state.activeSessionId === null) return;
     const sessionId = state.activeSessionId;
+    let opened = false;
     return connectSessionStream(sessionId, {
       onEvent: (event) => dispatch({ type: "server-event", event }),
-      onConnectionChange: (connected) => dispatch({ type: "sse", connected }),
+      onConnectionChange: (connected) => {
+        dispatch({ type: "sse", connected });
+        // 首次连接前 activate 已拉取全量；此后的每次重新打开都视为重连，需要对齐。
+        if (connected && opened) resync(sessionId);
+        if (connected) opened = true;
+      },
     });
-  }, [state.activeSessionId]);
+  }, [state.activeSessionId, resync]);
 
   const createAndActivate = useCallback(
     async (sessionId?: string) => {

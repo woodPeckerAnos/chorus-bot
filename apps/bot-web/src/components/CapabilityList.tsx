@@ -1,50 +1,52 @@
+import { Server } from "lucide-react";
 import { useState } from "react";
 import { useStore } from "../store";
 
-/** 已挂载能力清单：头部带挂载开关（橄榄绿），行内为挂载指示灯 + capId。 */
+/** MCP Servers 小节：标题 + 挂载开关（橄榄绿），行内为指示点 + 能力名。 */
 export function CapabilityList() {
   const { state } = useStore();
   const [mounted, setMounted] = useState(true);
 
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => setMounted((v) => !v)}
-        className="mb-1.5 flex w-full items-center justify-between rounded px-0.5"
-        title="切换能力清单显示"
-      >
-        <span className="text-[11px] text-faint">
-          {state.capabilities.length} 个已挂载
-        </span>
-        <span
-          className={`relative h-[14px] w-[26px] rounded-full transition-colors ${
-            mounted ? "bg-sage" : "bg-dot-idle"
-          }`}
+      <div className="mb-2 flex items-center gap-2">
+        <Server size={14} strokeWidth={1.8} className="shrink-0 text-metric-text" />
+        <h2 className="text-[11px] font-semibold uppercase leading-[1.2] tracking-[0.06em] text-metric-text">
+          MCP Servers
+        </h2>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={mounted}
+          onClick={() => setMounted((v) => !v)}
+          className="relative ml-auto h-3 w-[26px] shrink-0"
+          title="Toggle capability list"
         >
           <span
-            className={`absolute top-[2px] h-[10px] w-[10px] rounded-full bg-white transition-all ${
-              mounted ? "left-[14px]" : "left-[2px]"
+            className={`absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 rounded-full ${
+              mounted ? "bg-sage" : "bg-dot-idle"
             }`}
           />
-        </span>
-      </button>
+          <span
+            className={`absolute top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full transition-all ${
+              mounted ? "left-[16px] bg-sage" : "left-0 bg-faint"
+            }`}
+          />
+        </button>
+      </div>
       {mounted &&
         (state.capabilities.length === 0 ? (
-          <p className="text-[12px] text-faint">capabilities.yaml 为空</p>
+          <p className="text-[12px] text-faint">capabilities.yaml is empty</p>
         ) : (
-          <ul className="space-y-0.5">
+          <ul className="space-y-1">
             {state.capabilities.map((cap) => (
               <li
                 key={cap.capId}
-                title={`${cap.summaryForRouter}\n${cap.transportType} · ${cap.latencyTier}`}
-                className="flex items-center gap-2 rounded px-0.5 py-1 text-[13px] text-soft"
+                title={`${cap.summaryForRouter}\n${cap.transportType} · ${cap.latencyTier} · ${cap.defaultPosture}`}
+                className="flex h-[30px] items-center gap-2.5 px-3 text-[13px] leading-[1.4] text-body"
               >
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-faint" />
-                <span className="min-w-0 flex-1 truncate">{cap.capId}</span>
-                <span className="shrink-0 font-mono text-[10px] text-faint">
-                  {cap.latencyTier}
-                </span>
+                <span className="min-w-0 truncate">{cap.capId}</span>
               </li>
             ))}
           </ul>

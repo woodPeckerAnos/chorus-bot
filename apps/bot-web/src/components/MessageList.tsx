@@ -2,12 +2,14 @@ import { useEffect, useRef } from "react";
 import { useStore } from "../store";
 import { MicroLabels } from "./MicroLabels";
 
-function formatTime(at: number | undefined): string | null {
-  if (at === undefined) return null;
-  return new Date(at).toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
+/** 气泡时间戳：10:24:15 AM */
+function formatClock(at: number | undefined): string | null {
+  if (at === undefined || Number.isNaN(at)) return null;
+  return new Date(at).toLocaleTimeString("en-US", {
+    hour: "numeric",
     minute: "2-digit",
-    hour12: false,
+    second: "2-digit",
+    hour12: true,
   });
 }
 
@@ -27,10 +29,10 @@ export function MessageList() {
           <img
             src="/assets/bot-avatar.png"
             alt=""
-            className="mx-auto h-14 w-14 rounded-full object-cover opacity-90"
+            className="mx-auto h-14 w-14 object-contain opacity-90"
           />
           <p className="mt-3 text-[13px] text-muted">
-            向 chorus-bot 说点什么，观察双速内核如何接话。
+            Send a message to watch the dual-speed kernel respond.
           </p>
         </div>
       </div>
@@ -40,44 +42,60 @@ export function MessageList() {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex max-w-[760px] flex-col gap-6 px-12 pb-6 pt-8">
-        {state.messages.map((message) =>
-          message.role === "user" ? (
-            <div key={message.id} className="flex justify-end">
-              <div className="max-w-[66%] rounded-bubble border border-line bg-user-bubble px-5 pb-3 pt-4">
-                <p className="whitespace-pre-wrap text-[14px] leading-[1.6] text-ink">
-                  {message.text}
-                </p>
-                {formatTime(message.at) !== null && (
-                  <p className="mt-2 text-right text-[11px] text-muted">
-                    {formatTime(message.at)}
+        {state.messages.map((message) => {
+          if (message.role === "user") {
+            const clock = formatClock(message.at);
+            return (
+              <div key={message.id} className="flex justify-end">
+                <div className="max-w-[66%] rounded-bubble border border-line bg-user-bubble px-5 pb-3 pt-4">
+                  <p className="whitespace-pre-wrap text-[14px] leading-[1.6] text-ink">
+                    {message.text}
                   </p>
-                )}
+                  {clock !== null && (
+                    <p className="mt-2 text-right text-[11px] leading-[1.2] text-muted">
+                      {clock}
+                    </p>
+                  )}
+                </div>
               </div>
-            </div>
-          ) : (
+            );
+          }
+          const paragraphs = message.text.split(/\n{2,}/);
+          return (
             <div key={message.id} className="flex items-start gap-3">
               <img
                 src="/assets/bot-avatar.png"
                 alt=""
-                className="mt-1 h-8 w-8 shrink-0 rounded-full object-cover"
+                className="mt-1 h-8 w-8 shrink-0 object-contain"
               />
               <div className="flex min-w-0 max-w-[74%] flex-col items-start">
-                <div className="whitespace-pre-wrap rounded-bubble border border-line-card bg-surface px-[22px] py-[18px] text-[14px] leading-[1.6] text-ink shadow-bubble">
-                  {message.text}
-                  {message.streaming && (
-                    <span className="ml-0.5 inline-block animate-pulse text-aegean">▍</span>
+                <div className="rounded-bubble border border-line-card bg-surface px-[22px] py-[18px] text-[14px] leading-[1.6] text-ink shadow-bubble">
+                  {message.text.length === 0 && !message.streaming ? (
+                    <p className="italic text-muted">No speech delivered</p>
+                  ) : (
+                    paragraphs.map((paragraph, index) => (
+                      <p
+                        key={index}
+                        className={`whitespace-pre-wrap ${index > 0 ? "mt-3" : ""}`}
+                      >
+                        {paragraph}
+                        {message.streaming && index === paragraphs.length - 1 && (
+                          <span className="ml-0.5 inline-block animate-pulse text-aegean">▍</span>
+                        )}
+                      </p>
+                    ))
                   )}
                   {message.wasInterrupted === true && (
-                    <span className="ml-2 rounded-chip border border-terra-border bg-terra-bg px-2 py-px align-middle text-[11px] text-terra-text">
-                      已截断
+                    <span className="mt-2 inline-block rounded-chip border border-terra-border bg-terra-bg px-2 py-px align-middle text-[11px] text-terra-text">
+                      truncated
                     </span>
                   )}
                 </div>
                 <MicroLabels turnId={message.turnId} />
               </div>
             </div>
-          ),
-        )}
+          );
+        })}
         <div ref={bottomRef} />
       </div>
     </div>

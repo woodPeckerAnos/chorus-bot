@@ -78,9 +78,11 @@
     0 6px 20px rgba(35, 32, 29, 0.06), 0 1px 3px rgba(35, 32, 29, 0.04);
 
   --font-sans:
-    "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC",
-    -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+    "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+  --font-mono:
+    "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", ui-monospace, Menlo,
+    monospace;
 }
 
 html,

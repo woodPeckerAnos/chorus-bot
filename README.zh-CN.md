@@ -193,7 +193,9 @@ pnpm dev:web          # 前端 http://localhost:5173（自动代理 /api 与 /ar
 
 - **左栏**：调试会话切换、已挂载 MCP 能力指示灯、SSE 长连接状态
 - **中栏**：流式对话舞台；顶栏实时展示 `MindState` 版本号与本轮 TTFT，每条 Bot 回复下方附带姿态 / Step 0 / 热记忆预取耗时微标签
-- **右栏 Kernel Inspector**：`StanceFrame` 与分段耗时条、Active Workers 一键 `Abort`（走 `AbortSignal` 抢占路径）、`MindState` 投影（热记忆 / Pending Sparks / 已验证事实）与卡片化 `EventLog`
+- **右栏 Kernel Inspector**：`[MindState]` / `[Workers]` / `[EventLog]` 三个标签页；`StanceFrame` 与分段耗时条、Active Workers（运行中可一键 `Abort`，走 `AbortSignal` 抢占路径；已终结显示耗时）、`MindState` 投影与卡片化 `EventLog`。面板右上角可展开宽度、在新窗口单独打开或关闭
+
+开发预览：`http://localhost:5173/?fixture` 以设计稿参考状态渲染界面（仅 dev 构建、交互为 no-op，未配置 LLM Key 时可用于校验视觉还原度；生产构建不包含该模块）。
 
 ### 4. 零侵入接入新 MCP 能力
 

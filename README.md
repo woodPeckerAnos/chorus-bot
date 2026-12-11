@@ -193,7 +193,9 @@ pnpm dev:web          # frontend http://localhost:5173 (proxies /api and /artifa
 
 - **Left rail**: debug-session switching, mounted MCP capability indicators, SSE connection status
 - **Center stage**: streaming chat; the top bar shows the live `MindState` version and per-turn TTFT, and every bot reply carries micro-labels for posture / Step 0 / hot-memory prefetch latency
-- **Right Kernel Inspector**: `StanceFrame` with a segmented latency bar, one-click `Abort` for active workers (the real `AbortSignal` preemption path), the `MindState` projection (hot memories / Pending Sparks / verified facts), and a card-based `EventLog`
+- **Right Kernel Inspector**: `[MindState]` / `[Workers]` / `[EventLog]` tabs; `StanceFrame` with a segmented latency bar, Active Workers (one-click `Abort` for running workers via the real `AbortSignal` preemption path; settled workers show elapsed time), the `MindState` projection, and a card-based `EventLog`. The header actions expand the panel, pop it out into its own window, or close it
+
+Dev preview: `http://localhost:5173/?fixture` renders the design-reference state (dev builds only, all actions are no-ops) for visual QA without an LLM key; the module is tree-shaken out of production builds.
 
 ### 4. Plug In a New MCP Capability
 

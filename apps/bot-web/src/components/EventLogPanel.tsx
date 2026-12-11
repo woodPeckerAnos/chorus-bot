@@ -1,77 +1,110 @@
+import { useEffect, useRef } from "react";
+import { shortId } from "../lib/derive";
 import { useStore } from "../store";
 import type { DomainEvent } from "../types";
 
 function eventDot(event: DomainEvent): string {
   switch (event.type) {
     case "USER_SPOKE":
-      return "bg-aegean";
+      return "bg-sage";
     case "BOT_SPOKE":
       return event.wasInterrupted ? "bg-terra" : "bg-sage";
     case "STANCE_ISSUED":
-      return event.interruptCurrentSpeech ? "bg-terra" : "bg-gold";
-    case "WORKER_UPDATE":
-      if (event.status === "DONE") return "bg-sage";
-      if (event.status === "FAILED" || event.status === "CANCELLED") return "bg-terra";
       return "bg-aegean";
+    case "WORKER_UPDATE":
+      // DONE 橄榄绿；STEP_CLUE（运行中）/ FAILED / CANCELLED 均为陶土红。
+      return event.status === "DONE" ? "bg-sage" : "bg-terra";
     case "PROACTIVE_TRIGGER":
       return "bg-gold";
   }
 }
 
-function eventSummary(event: DomainEvent): string {
+/** 行内摘要（对齐设计稿的短字段）与悬停可见的完整信息。 */
+function eventDetail(event: DomainEvent): { detail: string; full: string } {
   switch (event.type) {
     case "USER_SPOKE":
-      return event.text;
-    case "BOT_SPOKE":
-      return event.actualSpokenText;
-    case "STANCE_ISSUED": {
-      const parts: string[] = [event.posture];
-      if (event.spawnedActionIds.length > 0) parts.push(`spawn ×${event.spawnedActionIds.length}`);
-      if (event.cancelledActionIds.length > 0) parts.push(`cancel ×${event.cancelledActionIds.length}`);
-      return parts.join(" · ");
+      return { detail: shortId(event.turnId), full: event.text };
+    case "BOT_SPOKE": {
+      const parts = [shortId(event.turnId)];
+      if (event.wasInterrupted) parts.push("[INTERRUPTED]");
+      if (event.consumedSparkIds.length > 0) {
+        parts.push(`sparks ×${event.consumedSparkIds.length}`);
+      }
+      return { detail: parts.join(" "), full: event.actualSpokenText };
     }
-    case "WORKER_UPDATE":
-      return `${event.capId} ${event.status}：${event.summary}`;
+    case "STANCE_ISSUED": {
+      const extras: string[] = [];
+      if (event.spawnedActionIds.length > 0) extras.push(`spawn ×${event.spawnedActionIds.length}`);
+      if (event.cancelledActionIds.length > 0) {
+        extras.push(`cancel ×${event.cancelledActionIds.length}`);
+      }
+      const detail = `posture: ${event.posture}`;
+      return { detail, full: extras.length > 0 ? `${detail} · ${extras.join(" · ")}` : detail };
+    }
+    case "WORKER_UPDATE": {
+      const detail = `${event.capId} [${event.status}]`;
+      const code = event.errorCode !== undefined ? ` (${event.errorCode})` : "";
+      return { detail, full: `${detail} ${event.summary}${code}` };
+    }
     case "PROACTIVE_TRIGGER":
-      return `${event.source} ${JSON.stringify(event.payload)}`;
+      return { detail: event.source, full: JSON.stringify(event.payload) };
   }
 }
 
-const MAX_VISIBLE = 120;
+const MAX_VISIBLE = 200;
 
-/** 追加式领域事件流：mono 行、固定宽度类型列（116px）、语义指示点。 */
+/** 追加式领域事件流：mono 行、固定宽度类型列（116px）、语义指示点，按时间正序。 */
 export function EventLogPanel() {
   const { state } = useStore();
-  const visible = state.events.slice(-MAX_VISIBLE).reverse();
+  const listRef = useRef<HTMLUListElement>(null);
+  const visible = state.events.slice(-MAX_VISIBLE);
+
+  // 追加式日志：保持滚动在最新一条。
+  useEffect(() => {
+    const list = listRef.current;
+    if (list !== null) list.scrollTop = list.scrollHeight;
+  }, [state.events.length]);
 
   return (
-    <section className="rounded-card border border-line-card bg-surface p-[16px_18px] shadow-card">
-      <div className="flex items-baseline gap-2">
-        <h3 className="text-[13px] font-semibold leading-[1.35]">EventLog</h3>
-        <span className="ml-auto font-mono text-[10px] text-muted">
-          {state.events.length} events
-        </span>
-      </div>
+    <section className="rounded-card border border-line-card bg-surface px-[18px] py-4 shadow-card">
+      <h3 className="text-[13px] font-semibold leading-[1.35] text-ink">EventLog</h3>
       {visible.length === 0 ? (
-        <p className="mt-2 text-[12px] text-muted">暂无领域事件</p>
+        <p className="mt-2 text-[12px] text-muted">No domain events yet</p>
       ) : (
-        <ul className="mt-3 space-y-[10px] font-mono text-[11px] leading-[1.45]">
-          {visible.map((event, index) => (
-            <li key={`${event.seqId ?? "x"}:${index}`} className="flex items-start gap-2">
-              <span
-                className={`mt-[5px] h-[6px] w-[6px] shrink-0 rounded-full ${eventDot(event)}`}
-              />
-              <span className="w-[116px] shrink-0 truncate font-semibold text-ink">
-                {event.type}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-soft" title={eventSummary(event)}>
-                {eventSummary(event)}
-              </span>
-              <span className="shrink-0 text-muted">
-                {new Date(event.timestamp).toLocaleTimeString("zh-CN", { hour12: false })}
-              </span>
-            </li>
-          ))}
+        <ul
+          ref={listRef}
+          className="mt-1.5 max-h-[320px] overflow-y-auto font-mono text-[11px] leading-[1.45]"
+        >
+          {visible.map((event, index) => {
+            const { detail, full } = eventDetail(event);
+            return (
+              <li
+                key={`${event.seqId ?? "x"}:${index}`}
+                className={`flex items-start gap-2 py-[5px] ${
+                  index > 0 ? "border-t border-line" : ""
+                }`}
+              >
+                <span
+                  className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${eventDot(event)}`}
+                />
+                <span className="w-[116px] shrink-0 truncate font-semibold text-ink">
+                  {event.type}
+                </span>
+                {/* 详情列允许折行而不是截断：capId + [STATUS] 是排障最关键的信息。 */}
+                <span className="min-w-0 flex-1 break-words text-body" title={full}>
+                  {detail}
+                </span>
+                <span className="shrink-0 text-muted">
+                  {new Date(event.timestamp).toLocaleTimeString("en-US", {
+                    hourCycle: "h23",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  })}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>

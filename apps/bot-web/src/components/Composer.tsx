@@ -35,14 +35,14 @@ export function Composer() {
             }
           }}
           placeholder={
-            state.activeSessionId === null ? "正在连接…" : "Message chorus-bot..."
+            state.activeSessionId === null ? "Connecting…" : "Message chorus-bot..."
           }
           className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-placeholder"
         />
         <button
           type="button"
           className="shrink-0 rounded p-1 text-metric-text transition-colors hover:text-soft"
-          title="附件（预留）"
+          title="Attach (reserved)"
         >
           <Paperclip size={18} strokeWidth={1.8} />
         </button>
@@ -51,7 +51,7 @@ export function Composer() {
             type="button"
             onClick={() => void bargeIn()}
             className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-send border border-terra-border bg-terra-bg text-terra-text transition-colors hover:bg-terra-border"
-            title="打断当前发声（barge-in）"
+            title="Interrupt current speech (barge-in)"
           >
             <Square size={14} strokeWidth={2.2} fill="currentColor" />
           </button>
@@ -59,11 +59,11 @@ export function Composer() {
         <button
           type="button"
           onClick={submit}
-          disabled={disabled || draft.trim().length === 0}
+          disabled={disabled}
           className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-send bg-aegean text-white transition-colors hover:bg-aegean-hover disabled:cursor-not-allowed disabled:opacity-40"
-          title="发送"
+          title="Send"
         >
-          <Send size={16} strokeWidth={2} />
+          <Send size={16} strokeWidth={2} fill="currentColor" />
         </button>
       </div>
     </div>
