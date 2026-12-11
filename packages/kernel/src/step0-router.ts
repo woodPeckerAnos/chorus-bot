@@ -7,7 +7,16 @@ const DEFAULT_STEP0_TIMEOUT_MS = 5_000;
 
 export interface DefaultStep0RouterOptions {
   readonly timeoutMs?: number;
+  /**
+   * 降级到确定性 DIRECT 时的观测回调，收到导致降级的原始错误。
+   * 默认只打一行 warn；组合根可据此把原因送到调试台或遥测。
+   */
+  readonly onFallback?: (error: unknown) => void;
 }
+
+const defaultFallbackReporter = (error: unknown): void => {
+  console.warn("[step0] 降级为确定性 DIRECT：", error instanceof Error ? error.message : error);
+};
 
 export interface FastPreFilterInput {
   readonly userText: string;
@@ -175,6 +184,7 @@ export function sanitizeStep0Decision(
  */
 export class DefaultStep0Router implements Step0Router {
   private readonly timeoutMs: number;
+  private readonly onFallback: (error: unknown) => void;
 
   public constructor(
     private readonly llm: LlmClient,
@@ -184,6 +194,7 @@ export class DefaultStep0Router implements Step0Router {
     if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0) {
       throw new RangeError("Step 0 timeoutMs 必须是正有限数");
     }
+    this.onFallback = options.onFallback ?? defaultFallbackReporter;
   }
 
   public async decide(params: Parameters<Step0Router["decide"]>[0]): Promise<Step0Decision> {
@@ -259,15 +270,26 @@ export class DefaultStep0Router implements Step0Router {
         params.routerCards,
         params.activeActions,
       );
-    } catch {
+    } catch (error) {
       // 格式抖动、上游错误与超时均 deterministic fallback；ALS 记录降级标记，
       // 绝不能让单个 Turn 以未捕获 StructuredOutputError 终止。
+      // 但降级原因必须留痕：静默 fallback 会把"模型不可用"伪装成"无需工具的 DIRECT"。
       if (trace !== undefined) trace.step0FallbackUsed = true;
+      this.reportFallback(error);
       return directDecision();
     } finally {
       clearTimeout(timer);
       params.signal?.removeEventListener("abort", abortFromCaller);
       if (trace !== undefined) trace.tStep0End ??= performance.now();
+    }
+  }
+
+  /** 观测回调自身出错也不能破坏确定性降级。 */
+  private reportFallback(error: unknown): void {
+    try {
+      this.onFallback(error);
+    } catch {
+      // 忽略：降级语义优先于观测。
     }
   }
 }

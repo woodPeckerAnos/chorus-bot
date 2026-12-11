@@ -103,6 +103,15 @@ export interface SpeechScheduler {
   clearTimeout(handle: unknown): void;
 }
 
+/** onError 的定位信息：让组合根能把失败投递到正确的会话与轮次，而不是只打日志。 */
+export interface SpeechErrorContext {
+  readonly sessionId: string;
+  readonly turnId?: string;
+  readonly utteranceId?: string;
+}
+
+export type SpeechErrorReporter = (error: unknown, context?: SpeechErrorContext) => void;
+
 export interface DefaultSpeechGateOptions {
   readonly gateway: ChannelGateway;
   readonly talker: Talker;
@@ -110,7 +119,7 @@ export interface DefaultSpeechGateOptions {
   readonly recentTurns: RecentTurnsProvider;
   readonly outputGuard?: OutputGuard;
   readonly scheduler?: SpeechScheduler;
-  readonly onError?: (error: unknown) => void;
+  readonly onError?: SpeechErrorReporter;
 }
 
 interface PendingHold {
@@ -183,7 +192,7 @@ export class DefaultSpeechGate implements SpeechGate {
   private readonly recentTurns: RecentTurnsProvider;
   private readonly outputGuard: OutputGuard;
   private readonly scheduler: SpeechScheduler;
-  private readonly onError?: (error: unknown) => void;
+  private readonly onError?: SpeechErrorReporter;
   private readonly sessions = new Map<string, SessionState>();
   private readonly pendingDeliveries = new Set<Promise<void>>();
   private utteranceSequence = 0;
@@ -519,7 +528,9 @@ export class DefaultSpeechGate implements SpeechGate {
           });
         }),
       );
-      run.catch(this.reportError);
+      run.catch((error: unknown) => {
+        this.reportError(error, { sessionId: session.sessionId, turnId: stance.turnId });
+      });
     }, stance.holdTimeoutMs);
     pending.timerHandle = timerHandle;
     session.pendingHold = pending;
@@ -646,7 +657,7 @@ export class DefaultSpeechGate implements SpeechGate {
         );
         this.scheduleDelivery(session, active, result, true);
       } catch (error) {
-        this.reportError(error);
+        this.reportError(error, DefaultSpeechGate.contextOf(active));
       } finally {
         active.resolveDone();
       }
@@ -661,7 +672,7 @@ export class DefaultSpeechGate implements SpeechGate {
     // 不 await pump：否则协调队列会被整个模型流占住，版本更新无法及时
     // abort。pump 内部的 finally 只负责自己的生命周期，不递归启动新流。
     void this.pump(session, active).catch((error: unknown) => {
-      this.reportError(error);
+      this.reportError(error, DefaultSpeechGate.contextOf(active));
       active.resolveDone();
       if (session.active === active) {
         session.active = undefined;
@@ -763,11 +774,11 @@ export class DefaultSpeechGate implements SpeechGate {
           active.resolveDone();
           this.scheduleDelivery(session, active, result, true);
         } catch (abortError) {
-          this.reportError(abortError);
+          this.reportError(abortError, DefaultSpeechGate.contextOf(active));
         }
       }
       if (!active.controller.signal.aborted) {
-        this.reportError(error);
+        this.reportError(error, DefaultSpeechGate.contextOf(active));
       }
     } finally {
       if (session.active === active && !active.finalizing) {
@@ -803,7 +814,7 @@ export class DefaultSpeechGate implements SpeechGate {
     try {
       result = await this.gateway.abortUtterance(active.utteranceId, reason);
     } catch (error) {
-      this.reportError(error);
+      this.reportError(error, DefaultSpeechGate.contextOf(active));
       // abort 失败也不能伪造“旧写流已退出”。仍等待 pump 的 generation
       // 检查与 finally，避免新 begin 和旧 push 在渠道故障时交错。
       await active.done;
@@ -838,7 +849,9 @@ export class DefaultSpeechGate implements SpeechGate {
     const delivery = this.deliver(session, active, result, wasInterrupted);
     this.pendingDeliveries.add(delivery);
     void delivery
-      .catch(this.reportError)
+      .catch((error: unknown) => {
+        this.reportError(error, DefaultSpeechGate.contextOf(active));
+      })
       .finally(() => this.pendingDeliveries.delete(delivery));
   }
 
@@ -891,11 +904,19 @@ export class DefaultSpeechGate implements SpeechGate {
     );
   }
 
-  private readonly reportError = (error: unknown): void => {
+  private readonly reportError = (error: unknown, context?: SpeechErrorContext): void => {
     if (this.onError !== undefined) {
-      this.onError(error);
+      this.onError(error, context);
     }
   };
+
+  private static contextOf(active: ActiveUtterance): SpeechErrorContext {
+    return {
+      sessionId: active.sessionId,
+      turnId: active.turnId,
+      utteranceId: active.utteranceId,
+    };
+  }
 }
 
 function hasNewVerifiedInformation(

@@ -6,22 +6,34 @@ import type { createWebBot } from "./app.js";
 
 export type WebBot = Awaited<ReturnType<typeof createWebBot>>;
 
-export interface HttpAppOptions {
-  readonly llmConfigured: boolean;
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 /** Web 调试台的 REST + SSE 入口；全部只读/控制操作都经由组合根暴露的能力完成。 */
-export function createHttpApp(bot: WebBot, options: HttpAppOptions): Hono {
+export function createHttpApp(bot: WebBot): Hono {
   const app = new Hono();
   app.use("/api/*", cors());
 
-  app.get("/api/health", (c) =>
-    c.json({ ok: true, llmConfigured: options.llmConfigured }),
-  );
+  app.get("/api/health", (c) => {
+    // 启动时已 fail-fast：进程能起来就说明四个档位的 key/端点都解析成功。
+    // 这里按 profile 报告最终生效的 provider/model/端点（只含变量名，不含密钥），
+    // 并带上热重载状态：最近一次重载失败时 reloadError 非空，profiles 仍是旧路由。
+    const llm = bot.llm.status();
+    return c.json({ ok: true, llmConfigured: llm.profiles.length > 0, llm });
+  });
+
+  app.post("/api/llm/reload", async (c) => {
+    const outcome = await bot.llm.reload();
+    const llm = bot.llm.status();
+    if (!outcome.ok) {
+      return c.json(
+        { error: outcome.error, hint: "已保留旧路由；修正 config/models.yaml 后重试。", llm },
+        422,
+      );
+    }
+    return c.json({ ok: true, changed: outcome.changed, llm });
+  });
 
   app.get("/api/sessions", (c) => c.json({ sessions: bot.sessions.list() }));
 

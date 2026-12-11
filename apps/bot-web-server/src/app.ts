@@ -33,7 +33,8 @@ import {
   type MindStateStore,
 } from "@chorus-bot/store";
 import { EventBus } from "./event-bus.js";
-import { createModelRouter } from "./model-router.js";
+import { describeError, formatErrorForConsole } from "./errors.js";
+import { ReloadableModelRouter } from "./reloadable-router.js";
 import { TelemetryRecorder } from "./telemetry.js";
 import { WebChannelGateway } from "./web-channel.js";
 
@@ -41,6 +42,8 @@ export interface WebBotOptions {
   readonly configDirectory: string;
   readonly dataDirectory: string;
   readonly onError?: (error: unknown) => void;
+  /** 是否监听 config/models.yaml 并热重载路由；默认 true。 */
+  readonly watchModels?: boolean;
 }
 
 export interface SessionInfo {
@@ -81,13 +84,28 @@ const PREFETCH_BUDGET_MS = 80;
 export async function createWebBot(options: WebBotOptions) {
   await mkdir(options.dataDirectory, { recursive: true });
   const config = options.configDirectory;
-  const reportError = options.onError ?? ((error: unknown) => console.error(error));
+  const reportError = options.onError ?? ((error: unknown) => console.error(formatErrorForConsole(error)));
   const bus = new EventBus();
   const telemetry = new TelemetryRecorder();
   const sessions = new SessionRegistry();
   sessions.ensure(process.env["CHORUS_SESSION_ID"] ?? DEFAULT_SESSION_ID);
 
-  const llm = await createModelRouter(resolve(config, "models.yaml"));
+  // 启动时 fail-fast；运行期 models.yaml 变更后整体替换路由快照（见 ReloadableModelRouter）。
+  const modelsPath = resolve(config, "models.yaml");
+  const llm = await ReloadableModelRouter.load(modelsPath, {
+    watch: options.watchModels ?? true,
+    onReloaded: (profiles) => {
+      console.log(`[llm] ${modelsPath} 已变更，路由热重载生效：`);
+      for (const profile of profiles) {
+        console.log(
+          `  ${profile.profile} → ${profile.provider}/${profile.model} @ ${profile.baseUrl}（key: ${profile.apiKeyEnv}）`,
+        );
+      }
+    },
+    onReloadError: (error) => {
+      reportError(new Error(`LLM 路由热重载失败，继续使用旧路由\n${formatErrorForConsole(error)}`));
+    },
+  });
   const registry = new DefaultCapabilityRegistry();
   await registry.loadManifestFromYaml(resolve(config, "capabilities.yaml"));
   const mcp = new McpAdapter();
@@ -120,6 +138,31 @@ export async function createWebBot(options: WebBotOptions) {
   });
   registry.registerSidecar(timedSidecar(memory));
   registry.registerSidecar(timedSidecar(new EmotionSidecar()));
+
+  /**
+   * 表达链路的失败既进终端也进 SSE：Step 0 静默降级与 Talker 抛错原本都只
+   * 留在后端日志里，前端只能看到一个空气泡。这里把原因（含量上游响应体）
+   * 推给对应会话，让调试台直接显示“本轮为什么没有回复”。
+   */
+  const publishTurnError = (input: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly stage: "step0" | "speech";
+    readonly error: unknown;
+    readonly utteranceId?: string;
+  }): void => {
+    reportError(input.error);
+    const { message, detail } = describeError(input.error);
+    bus.publish(input.sessionId, {
+      type: "turn.error",
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      stage: input.stage,
+      message,
+      ...(detail === undefined ? {} : { detail }),
+      ...(input.utteranceId === undefined ? {} : { utteranceId: input.utteranceId }),
+    });
+  };
 
   const publishWorkers = (sessionId: string): void => {
     bus.publish(sessionId, {
@@ -203,7 +246,21 @@ export async function createWebBot(options: WebBotOptions) {
     mindStates,
     registry,
     orchestrator,
-    step0: new DefaultStep0Router(llm),
+    step0: new DefaultStep0Router(llm, {
+      onFallback: (error) => {
+        const trace = getCurrentTurnTrace();
+        if (trace === undefined) {
+          reportError(error);
+          return;
+        }
+        publishTurnError({
+          sessionId: trace.sessionId,
+          turnId: trace.turnId,
+          stage: "step0",
+          error,
+        });
+      },
+    }),
     sink,
     prefetchTimeoutMs: PREFETCH_BUDGET_MS,
     onBackgroundError: reportError,
@@ -216,7 +273,19 @@ export async function createWebBot(options: WebBotOptions) {
       sessions.touch(delivery.sessionId);
       return kernel.handleBotSpoke(delivery);
     },
-    onError: reportError,
+    onError: (error, context) => {
+      if (context?.turnId === undefined) {
+        reportError(error);
+        return;
+      }
+      publishTurnError({
+        sessionId: context.sessionId,
+        turnId: context.turnId,
+        stage: "speech",
+        error,
+        ...(context.utteranceId === undefined ? {} : { utteranceId: context.utteranceId }),
+      });
+    },
   });
 
   return {
@@ -225,12 +294,14 @@ export async function createWebBot(options: WebBotOptions) {
     gateway,
     bus,
     sessions,
+    llm,
     registry: registry as CapabilityRegistry,
     workers,
     mindStates: innerMindStates,
     eventLog: innerEventLog,
     artifactsDirectory: resolve(options.dataDirectory, "artifacts"),
     dispose: async () => {
+      llm.dispose();
       await gate.dispose();
       memory.dispose();
       innerEventLog.close();

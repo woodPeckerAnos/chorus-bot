@@ -2,6 +2,7 @@ import type {
   ActiveActionRef,
   CapabilityInfo,
   DomainEvent,
+  LlmProfileInfo,
   MindState,
   SessionInfo,
   StanceFrame,
@@ -20,7 +21,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
-export function fetchHealth(): Promise<{ ok: boolean; llmConfigured: boolean }> {
+export interface HealthInfo {
+  ok: boolean;
+  llmConfigured: boolean;
+  /** 各档位实际解析到的 provider/model/端点；后端启动时已 fail-fast 校验。 */
+  llm: { profiles: LlmProfileInfo[] };
+}
+
+export function fetchHealth(): Promise<HealthInfo> {
   return request("/api/health");
 }
 

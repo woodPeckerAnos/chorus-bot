@@ -36,6 +36,9 @@ export function MicroLabels({ turnId }: { turnId: string | undefined }) {
   if (turnId === undefined) return null;
   const stance = state.stanceByTurn[turnId];
   const telemetry = state.telemetryByTurn[turnId];
+  const step0Error = state.turnErrors.find(
+    (error) => error.turnId === turnId && error.stage === "step0",
+  );
   if (stance === undefined && telemetry === undefined) return null;
 
   return (
@@ -69,7 +72,14 @@ export function MicroLabels({ turnId }: { turnId: string | undefined }) {
             <MetricPill label="HOLD" value={telemetry.holdWaitMs} />
           )}
           {telemetry.step0FallbackUsed && (
-            <span className="rounded-full border border-gold-border bg-gold-bg px-[10px] py-[4px] leading-[1.2] text-gold-text">
+            <span
+              title={
+                step0Error === undefined
+                  ? "Step 0 fell back to the deterministic DIRECT decision"
+                  : [step0Error.message, step0Error.detail].filter((part) => part !== undefined).join("\n")
+              }
+              className="rounded-full border border-gold-border bg-gold-bg px-[10px] py-[4px] leading-[1.2] text-gold-text"
+            >
               Step 0 fallback
             </span>
           )}

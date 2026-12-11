@@ -23,6 +23,25 @@ export function Composer() {
           {state.sendError}
         </div>
       )}
+      {state.turnError !== null && (
+        <div
+          className={`mx-auto mb-2 max-w-[660px] rounded-card border px-3 py-2 text-[12px] ${
+            state.turnError.stage === "speech"
+              ? "border-terra-border bg-terra-bg text-terra-text"
+              : "border-gold-border bg-gold-bg text-gold-text"
+          }`}
+        >
+          <p className="font-medium">
+            {state.turnError.stage === "speech" ? "Reply failed" : "Step 0 fell back to DIRECT"}:{" "}
+            {state.turnError.message}
+          </p>
+          {state.turnError.detail !== undefined && (
+            <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.5] opacity-80">
+              {state.turnError.detail}
+            </pre>
+          )}
+        </div>
+      )}
       <div className="mx-auto flex h-[52px] max-w-[660px] items-center gap-2.5 rounded-full border border-line-input bg-surface py-[6px] pl-4 pr-[10px] shadow-composer">
         <Mic size={18} strokeWidth={1.8} className="shrink-0 text-metric-text" />
         <input

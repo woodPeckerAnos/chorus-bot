@@ -5,11 +5,31 @@ import {
   ModelRouter,
   openAICompatibleProvider,
   openAIProvider,
+  type LlmProviderFactory,
   type ModelProfile,
 } from "@chorus-bot/llm";
 import { parse } from "yaml";
 
 const profiles: readonly ModelProfile[] = ["step0_fast", "slow_planner", "talker_chat", "sidecar_extract"];
+
+const PROVIDERS: Readonly<Record<string, LlmProviderFactory>> = {
+  openai: openAIProvider,
+  openai_compatible: openAICompatibleProvider,
+  anthropic: anthropicProvider,
+  gemini: geminiProvider,
+};
+
+/**
+ * 这些 provider 在缺 baseUrl 时会默认打到 api.openai.com。曾经的静默回退把
+ * “没配端点”伪装成“模型不可用”，因此启动时必须显式提供，不再兜底。
+ */
+const REQUIRES_EXPLICIT_BASE_URL = new Set(["openai", "openai_compatible"]);
+
+/** 厂商官方端点；只用于 anthropic / gemini 这类不会串到别家服务的默认值。 */
+const VENDOR_DEFAULT_BASE_URLS: Readonly<Record<string, string>> = {
+  anthropic: "https://api.anthropic.com/v1",
+  gemini: "https://generativelanguage.googleapis.com/v1beta",
+};
 
 interface YamlProfile {
   readonly provider: string;
@@ -18,23 +38,58 @@ interface YamlProfile {
   readonly apiKeyEnv?: string;
 }
 
-/** 与 apps/bot-cli 相同的 ModelRouter 构造；密钥只从环境变量读取。 */
-export async function createModelRouter(modelsYamlPath: string): Promise<ModelRouter> {
+/** 单个档位最终生效的路由；只含环境变量名与端点，绝不含密钥值。 */
+export interface ResolvedProfile {
+  readonly profile: ModelProfile;
+  readonly provider: string;
+  readonly model: string;
+  readonly apiKeyEnv: string;
+  readonly baseUrlEnv?: string;
+  /** 实际请求端点（已去掉尾部斜杠）。 */
+  readonly baseUrl: string;
+}
+
+export interface ModelRouterSetup {
+  readonly router: ModelRouter;
+  readonly profiles: readonly ResolvedProfile[];
+}
+
+/** 启动期配置错误：聚合所有档位的问题一次性报出，避免逐个修。 */
+export class LlmConfigError extends Error {
+  public readonly problems: readonly string[];
+
+  public constructor(problems: readonly string[]) {
+    super(
+      `LLM 配置无效（config/models.yaml + 环境变量）：\n${problems.map((problem) => `  - ${problem}`).join("\n")}`,
+    );
+    this.name = "LlmConfigError";
+    this.problems = problems;
+  }
+}
+
+/**
+ * 与 apps/bot-cli 相同的 ModelRouter 构造，但把密钥/端点缺失改为启动即失败：
+ * 不再回退到 OPENAI_API_KEY 或 api.openai.com。密钥只从环境变量读取。
+ */
+export async function createModelRouter(modelsYamlPath: string): Promise<ModelRouterSetup> {
   const document = parse(await readFile(modelsYamlPath, "utf8")) as unknown;
   if (!isRecord(document) || !isRecord(document["profiles"])) {
     throw new Error("models.yaml 必须包含 profiles 映射。");
   }
   const yamlProfiles = document["profiles"];
-  const router = new ModelRouter()
-    .registerProvider("openai", openAIProvider)
-    .registerProvider("openai_compatible", openAICompatibleProvider)
-    .registerProvider("anthropic", anthropicProvider)
-    .registerProvider("gemini", geminiProvider);
+  const router = new ModelRouter();
+  for (const [name, factory] of Object.entries(PROVIDERS)) {
+    router.registerProvider(name, factory);
+  }
+
+  const problems: string[] = [];
+  const resolved: ResolvedProfile[] = [];
 
   for (const profile of profiles) {
     const value = yamlProfiles[profile];
     if (!isRecord(value) || typeof value["provider"] !== "string" || typeof value["model"] !== "string") {
-      throw new Error(`models.yaml 缺少有效档位 ${profile}。`);
+      problems.push(`${profile}：缺少有效的 provider / model`);
+      continue;
     }
     const config: YamlProfile = {
       provider: value["provider"],
@@ -42,16 +97,58 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
       ...(typeof value["baseUrlEnv"] === "string" ? { baseUrlEnv: value["baseUrlEnv"] } : {}),
       ...(typeof value["apiKeyEnv"] === "string" ? { apiKeyEnv: value["apiKeyEnv"] } : {}),
     };
-    const apiKey = readEnvironment(config.apiKeyEnv) ?? readEnvironment(defaultApiKeyEnv(config.provider));
-    const baseUrl = readEnvironment(config.baseUrlEnv);
-    router.registerProfile(profile, {
+
+    if (!(config.provider in PROVIDERS)) {
+      problems.push(`${profile}：未注册的 provider "${config.provider}"（可选：${Object.keys(PROVIDERS).join(" / ")}）`);
+      continue;
+    }
+    if (config.model.trim().length === 0) {
+      problems.push(`${profile}：model 不能为空`);
+      continue;
+    }
+
+    const apiKey = readEnvironment(config.apiKeyEnv);
+    if (apiKey === undefined) {
+      problems.push(
+        config.apiKeyEnv === undefined
+          ? `${profile}：未配置 apiKeyEnv`
+          : `${profile}：环境变量 ${config.apiKeyEnv} 未设置或为空`,
+      );
+    }
+
+    const configuredBaseUrl = readEnvironment(config.baseUrlEnv);
+    let baseUrl: string | undefined;
+    if (configuredBaseUrl !== undefined) {
+      const normalized = configuredBaseUrl.replace(/\/+$/, "");
+      if (isHttpUrl(normalized)) {
+        baseUrl = normalized;
+      } else {
+        problems.push(`${profile}：${config.baseUrlEnv ?? "baseUrl"} 不是合法的 http(s) URL（${configuredBaseUrl}）`);
+      }
+    } else if (REQUIRES_EXPLICIT_BASE_URL.has(config.provider)) {
+      problems.push(
+        config.baseUrlEnv === undefined
+          ? `${profile}：provider ${config.provider} 必须配置 baseUrlEnv（不再默认 api.openai.com）`
+          : `${profile}：环境变量 ${config.baseUrlEnv} 未设置或为空（provider ${config.provider} 不再默认 api.openai.com）`,
+      );
+    } else {
+      baseUrl = VENDOR_DEFAULT_BASE_URLS[config.provider];
+    }
+
+    if (apiKey === undefined || config.apiKeyEnv === undefined || baseUrl === undefined) continue;
+    router.registerProfile(profile, { provider: config.provider, model: config.model, apiKey, baseUrl });
+    resolved.push({
+      profile,
       provider: config.provider,
       model: config.model,
-      ...(apiKey === undefined ? {} : { apiKey }),
-      ...(baseUrl === undefined ? {} : { baseUrl }),
+      apiKeyEnv: config.apiKeyEnv,
+      ...(config.baseUrlEnv === undefined ? {} : { baseUrlEnv: config.baseUrlEnv }),
+      baseUrl,
     });
   }
-  return router;
+
+  if (problems.length > 0) throw new LlmConfigError(problems);
+  return { router, profiles: resolved };
 }
 
 function readEnvironment(name: string | undefined): string | undefined {
@@ -60,17 +157,12 @@ function readEnvironment(name: string | undefined): string | undefined {
   return value === "" ? undefined : value;
 }
 
-function defaultApiKeyEnv(provider: string): string | undefined {
-  switch (provider) {
-    case "openai":
-    case "openai_compatible":
-      return "OPENAI_API_KEY";
-    case "anthropic":
-      return "ANTHROPIC_API_KEY";
-    case "gemini":
-      return "GEMINI_API_KEY";
-    default:
-      return undefined;
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
   }
 }
 

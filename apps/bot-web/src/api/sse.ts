@@ -11,6 +11,7 @@ const EVENT_TYPES = [
   "utterance.finish",
   "utterance.abort",
   "turn.telemetry",
+  "turn.error",
   "stance",
   "mindstate",
   "workers",

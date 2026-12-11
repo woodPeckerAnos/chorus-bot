@@ -192,6 +192,8 @@ const state: State = {
   capabilities,
   sending: false,
   sendError: null,
+  turnErrors: [],
+  turnError: null,
 };
 
 const noop = (): void => undefined;

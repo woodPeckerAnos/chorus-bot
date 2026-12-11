@@ -117,6 +117,29 @@ export interface TurnTelemetry {
   step0FallbackUsed: boolean;
 }
 
+/** /api/health 中单个档位最终生效的路由；只含环境变量名，不含密钥。 */
+export interface LlmProfileInfo {
+  profile: string;
+  provider: string;
+  model: string;
+  apiKeyEnv: string;
+  baseUrlEnv?: string;
+  baseUrl: string;
+}
+
+/**
+ * 单轮失败原因（来自 SSE turn.error）。
+ * step0：快核降级为确定性 DIRECT，本轮仍会回复；speech：Talker/渠道失败，本轮无回复。
+ */
+export interface TurnError {
+  sessionId: string;
+  turnId: string;
+  stage: "step0" | "speech";
+  message: string;
+  detail?: string;
+  utteranceId?: string;
+}
+
 export type ServerEvent =
   | { type: "speech.chunk"; sessionId: string; turnId: string; utteranceId: string; deltaText: string; isFinal: boolean }
   | { type: "utterance.begin"; sessionId: string; turnId: string; utteranceId: string }
@@ -127,6 +150,15 @@ export type ServerEvent =
       result: { utteranceId: string; turnId: string; actualSpokenText: string; wasInterrupted: boolean };
     }
   | { type: "turn.telemetry"; telemetry: TurnTelemetry }
+  | {
+      type: "turn.error";
+      sessionId: string;
+      turnId: string;
+      stage: "step0" | "speech";
+      message: string;
+      detail?: string;
+      utteranceId?: string;
+    }
   | { type: "stance"; sessionId: string; stance: StanceFrame }
   | { type: "mindstate"; sessionId: string; mindState: MindState; triggerReason?: string }
   | { type: "workers"; sessionId: string; workers: readonly ActiveActionRef[] }

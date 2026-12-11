@@ -6,7 +6,7 @@ import {
   type TurnLatencyTrace,
 } from "@chorus-bot/contracts";
 import { describe, expect, it, vi } from "vitest";
-import type { TalkerRequest } from "../speech-gate.js";
+import type { TalkerRequest, SpeechErrorContext } from "../speech-gate.js";
 import {
   DefaultSpeechGate,
   type BotSpokeDelivery,
@@ -643,5 +643,48 @@ describe("DefaultSpeechGate", () => {
       mindState: makeMindState({ sessionId: "session-2" }),
     });
     expect(scheduler.callbacks.size).toBe(0);
+  });
+
+  it("Talker 抛错时截断渠道，并通过 onError 报告会话/轮次/utterance 定位", async () => {
+    const talker = new MockTalker();
+    talker.enqueueHandler(() => (async function* (): AsyncIterable<string> {
+      yield "半句";
+      throw new Error("upstream 401");
+    })());
+    const gateway = new MockChannelGateway({ idlePushThresholdMs: 100 });
+    const deliveries: BotSpokeDelivery[] = [];
+    const errors: { error: unknown; context: SpeechErrorContext | undefined }[] = [];
+    const gate = new DefaultSpeechGate({
+      gateway,
+      talker,
+      scheduler: new FakeScheduler(),
+      recentTurns: () => [],
+      onBotSpoke: async (delivery) => {
+        deliveries.push(delivery);
+      },
+      onError: (error, context) => {
+        errors.push({ error, context });
+      },
+    });
+
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      userText: "hi",
+      stance: makeStance(),
+      mindState: makeMindState(),
+    });
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+
+    expect(gateway.abortReasons.get("mock-channel:session-1:1")).toBe("TALKER_OR_GATEWAY_ERROR");
+    expect(errors[0]?.error).toBeInstanceOf(Error);
+    expect(errors[0]?.context).toEqual({
+      sessionId: "session-1",
+      turnId: "turn-1",
+      utteranceId: "mock-channel:session-1:1",
+    });
+    // 已送达的半句仍按渠道实际文本对账，不因生成失败而丢失。
+    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+    expect(deliveries[0]).toMatchObject({ actualSpokenText: "半句", wasInterrupted: true });
+    await gate.dispose();
   });
 });

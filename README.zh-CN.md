@@ -191,6 +191,8 @@ pnpm dev:web-server   # 后端 http://localhost:8973（CHORUS_WEB_PORT 可覆盖
 pnpm dev:web          # 前端 http://localhost:5173（自动代理 /api 与 /artifacts）
 ```
 
+后端启动时会校验 `config/models.yaml` 中每个档位的 `apiKeyEnv` / `baseUrlEnv`：任一环境变量缺失即报错退出，不再回退到 `OPENAI_API_KEY` 或 `https://api.openai.com/v1`。运行期保存 `config/models.yaml` 即热重载路由（供应商 / 模型 / 端点 / 环境变量名），进行中的流不受影响；重载校验失败时保留旧路由，并把原因写进 `GET /api/health` 的 `llm.reloadError`，也可 `POST /api/llm/reload` 手动触发。密钥只在启动时从环境变量读取，换密钥仍需重启。`GET /api/health` 按档位返回实际生效的 provider / model / 端点（只含变量名，不含密钥）。Step 0 降级或 Talker 失败时，后端通过 SSE `turn.error` 事件把原因（含量上游响应体）推给前端，调试台会直接显示本轮为什么没有回复。
+
 - **左栏**：调试会话切换、已挂载 MCP 能力指示灯、SSE 长连接状态
 - **中栏**：流式对话舞台；顶栏实时展示 `MindState` 版本号与本轮 TTFT，每条 Bot 回复下方附带姿态 / Step 0 / 热记忆预取耗时微标签
 - **右栏 Kernel Inspector**：`[MindState]` / `[Workers]` / `[EventLog]` 三个标签页；`StanceFrame` 与分段耗时条、Active Workers（运行中可一键 `Abort`，走 `AbortSignal` 抢占路径；已终结显示耗时）、`MindState` 投影与卡片化 `EventLog`。面板右上角可展开宽度、在新窗口单独打开或关闭

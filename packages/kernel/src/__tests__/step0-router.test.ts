@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createTurnLatencyTrace,
   getCurrentTurnTrace,
@@ -287,7 +287,9 @@ describe("DefaultStep0Router", () => {
   it("结构化校验失败时安全降级并写入 trace，不向上抛异常", async () => {
     const llm = new FakeLlmClient({ structured: [{ not: "a decision" }] });
     const trace = createTurnLatencyTrace("session-fallback", "turn-fallback");
-    const result = await runWithTurnTrace(trace, () => new DefaultStep0Router(llm).decide({
+    const result = await runWithTurnTrace(trace, () => new DefaultStep0Router(llm, {
+      onFallback: () => undefined,
+    }).decide({
       userText: "随便聊聊",
       recentTurns: [],
       activeActions: [],
@@ -311,12 +313,54 @@ describe("DefaultStep0Router", () => {
 
   it("Step 0 超时同样确定性降级，不产生未捕获异常", async () => {
     const llm = new FakeLlmClient({ delayMs: 100, structured: [{ posture: "HOLD" }] });
-    const result = await new DefaultStep0Router(llm, { timeoutMs: 5 }).decide({
+    const result = await new DefaultStep0Router(llm, { timeoutMs: 5, onFallback: () => undefined }).decide({
       userText: "天气如何",
       recentTurns: [],
       activeActions: [],
       routerCards: cards,
     });
+    expect(result.posture).toBe("DIRECT");
+    expect(result.actionsToSpawn).toEqual([]);
+  });
+
+  it("降级原因不再静默：onFallback 收到原始错误，默认实现记录 warn", async () => {
+    const params = {
+      userText: "随便聊聊",
+      recentTurns: [],
+      activeActions: [],
+      routerCards: cards,
+    };
+    const onFallback = vi.fn();
+    const result = await new DefaultStep0Router(
+      new FakeLlmClient({ structured: [{ not: "a decision" }] }),
+      { onFallback },
+    ).decide(params);
+
+    expect(result.posture).toBe("DIRECT");
+    expect(onFallback).toHaveBeenCalledTimes(1);
+    expect(onFallback.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await new DefaultStep0Router(new FakeLlmClient({ structured: [{ not: "a decision" }] })).decide(params);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("降级");
+  });
+
+  it("观测回调自身抛错也不能破坏确定性降级", async () => {
+    const result = await new DefaultStep0Router(
+      new FakeLlmClient({ structured: [{ not: "a decision" }] }),
+      {
+        onFallback: () => {
+          throw new Error("observer failed");
+        },
+      },
+    ).decide({
+      userText: "随便聊聊",
+      recentTurns: [],
+      activeActions: [],
+      routerCards: cards,
+    });
+
     expect(result.posture).toBe("DIRECT");
     expect(result.actionsToSpawn).toEqual([]);
   });

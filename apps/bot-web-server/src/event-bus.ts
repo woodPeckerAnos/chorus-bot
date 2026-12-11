@@ -30,6 +30,20 @@ export type ServerEvent =
       readonly result: SpeechDeliveryResult;
     }
   | { readonly type: "turn.telemetry"; readonly telemetry: TurnTelemetryPayload }
+  | {
+      readonly type: "turn.error";
+      readonly sessionId: string;
+      readonly turnId: string;
+      /**
+       * step0：快核调用失败，已降级为确定性 DIRECT（本轮仍会回复）；
+       * speech：Talker 生成或渠道交付失败（本轮不会有真实回复）。
+       */
+      readonly stage: "step0" | "speech";
+      readonly message: string;
+      /** 上游响应体 / 模型原始输出 / cause 链，已截断；可能缺省。 */
+      readonly detail?: string;
+      readonly utteranceId?: string;
+    }
   | { readonly type: "stance"; readonly sessionId: string; readonly stance: StanceFrame }
   | {
       readonly type: "mindstate";

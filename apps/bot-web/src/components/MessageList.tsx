@@ -61,6 +61,14 @@ export function MessageList() {
             );
           }
           const paragraphs = message.text.split(/\n{2,}/);
+          const empty = message.text.length === 0 && !message.streaming;
+          // 空气泡的成因优先显示后端推来的真实失败原因，而不是误导性的 truncated。
+          const failure =
+            message.turnId === undefined
+              ? undefined
+              : state.turnErrors.find(
+                  (error) => error.turnId === message.turnId && error.stage === "speech",
+                );
           return (
             <div key={message.id} className="flex items-start gap-3">
               <img
@@ -70,8 +78,19 @@ export function MessageList() {
               />
               <div className="flex min-w-0 max-w-[74%] flex-col items-start">
                 <div className="rounded-bubble border border-line-card bg-surface px-[22px] py-[18px] text-[14px] leading-[1.6] text-ink shadow-bubble">
-                  {message.text.length === 0 && !message.streaming ? (
-                    <p className="italic text-muted">No speech delivered</p>
+                  {empty ? (
+                    failure !== undefined ? (
+                      <div className="text-terra-text">
+                        <p className="font-medium">Reply failed: {failure.message}</p>
+                        {failure.detail !== undefined && (
+                          <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.5] text-muted">
+                            {failure.detail}
+                          </pre>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="italic text-muted">No speech delivered</p>
+                    )
                   ) : (
                     paragraphs.map((paragraph, index) => (
                       <p
@@ -85,7 +104,8 @@ export function MessageList() {
                       </p>
                     ))
                   )}
-                  {message.wasInterrupted === true && (
+                  {/* 一个字都没送达时不是“被截断”而是生成失败；truncated 只标注真实截断。 */}
+                  {message.wasInterrupted === true && !empty && (
                     <span className="mt-2 inline-block rounded-chip border border-terra-border bg-terra-bg px-2 py-px align-middle text-[11px] text-terra-text">
                       truncated
                     </span>

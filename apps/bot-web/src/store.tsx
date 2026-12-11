@@ -20,6 +20,7 @@ import type {
   ServerEvent,
   SessionInfo,
   StanceFrame,
+  TurnError,
   TurnTelemetry,
 } from "./types";
 
@@ -38,6 +39,10 @@ export interface State {
   readonly capabilities: readonly CapabilityInfo[];
   readonly sending: boolean;
   readonly sendError: string | null;
+  /** 按到达顺序保留的 turn.error，供气泡回查本轮失败原因。 */
+  readonly turnErrors: readonly TurnError[];
+  /** 最近一次 turn.error；输入框上方的横幅据此显示。 */
+  readonly turnError: TurnError | null;
 }
 
 const initialState: State = {
@@ -55,9 +60,12 @@ const initialState: State = {
   capabilities: [],
   sending: false,
   sendError: null,
+  turnErrors: [],
+  turnError: null,
 };
 
 const MAX_EVENTS = 300;
+const MAX_TURN_ERRORS = 50;
 
 type Action =
   | { type: "health"; llmConfigured: boolean }
@@ -219,6 +227,12 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
           [event.telemetry.turnId]: event.telemetry,
         },
       };
+    case "turn.error":
+      return {
+        ...state,
+        turnErrors: [...state.turnErrors, event].slice(-MAX_TURN_ERRORS),
+        turnError: event,
+      };
     case "stance":
       return {
         ...state,
@@ -256,6 +270,8 @@ function reducer(state: State, action: Action): State {
         workers: action.workers,
         latestStance: null,
         sendError: null,
+        turnErrors: [],
+        turnError: null,
       };
     case "sse":
       return { ...state, sseConnected: action.connected };
@@ -275,6 +291,7 @@ function reducer(state: State, action: Action): State {
         ...state,
         sending: true,
         sendError: null,
+        turnError: null,
         messages: [
           ...state.messages,
           {
