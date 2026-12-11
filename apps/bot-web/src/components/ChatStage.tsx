@@ -19,18 +19,26 @@ export function ChatStage() {
   })();
 
   return (
-    <main className="flex h-full min-w-0 flex-col">
-      <header className="flex items-center gap-2 border-b border-line bg-canvas px-5 py-2.5">
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
+    <main className="flex h-full min-w-[560px] flex-1 flex-col bg-stage">
+      <header className="flex h-[68px] shrink-0 items-center gap-2.5 border-b border-line px-7">
+        <img
+          src="/assets/bot-avatar.png"
+          alt="chorus-bot 头像"
+          className="h-[34px] w-[34px] shrink-0 rounded-full object-cover"
+        />
+        <span className="min-w-0 flex-1 truncate text-[16px] font-semibold leading-[1.3] tracking-[-0.01em]">
           {state.activeSessionId ?? "…"}
         </span>
         {state.mindState !== null && (
-          <span className="rounded-full border border-line bg-card px-2 py-0.5 font-mono text-[11px] text-ink-soft">
+          <span
+            className="rounded-full border border-line-pill bg-surface px-3 py-[5px] text-[12px] text-soft"
+            title={`MindState 更新时间 ${new Date(state.mindState.updatedAt).toLocaleTimeString("zh-CN", { hour12: false })}`}
+          >
             MindState v{state.mindState.stateVersion}
           </span>
         )}
         {latestTelemetry?.ttftMs != null && (
-          <span className="rounded-full border border-aegean/40 bg-aegean-soft px-2 py-0.5 font-mono text-[11px] text-aegean">
+          <span className="rounded-full bg-aegean px-[13px] py-[5px] text-[12px] font-semibold text-white">
             TTFT {latestTelemetry.ttftMs}ms
           </span>
         )}

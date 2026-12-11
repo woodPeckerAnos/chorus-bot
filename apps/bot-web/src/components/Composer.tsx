@@ -1,7 +1,8 @@
+import { Mic, Paperclip, Send, Square } from "lucide-react";
 import { useState } from "react";
 import { useStore } from "../store";
 
-/** 底部输入区：Enter 发送，Shift+Enter 换行；流式期间可一键打断当前发声。 */
+/** 底部悬浮胶囊输入区：Mic / 附件 / 发送（圆角方块），流式期间可一键打断。 */
 export function Composer() {
   const { state, send, bargeIn } = useStore();
   const [draft, setDraft] = useState("");
@@ -16,45 +17,53 @@ export function Composer() {
   };
 
   return (
-    <div className="border-t border-line bg-canvas px-6 py-3">
+    <div className="shrink-0 px-6 pb-6">
       {state.sendError !== null && (
-        <div className="mx-auto mb-2 max-w-2xl rounded-lg border border-terracotta/40 bg-terracotta-soft px-3 py-2 text-xs text-terracotta">
+        <div className="mx-auto mb-2 max-w-[660px] rounded-card border border-terra-border bg-terra-bg px-3 py-2 text-[12px] text-terra-text">
           {state.sendError}
         </div>
       )}
-      <div className="mx-auto flex max-w-2xl items-end gap-2">
-        <textarea
+      <div className="mx-auto flex h-[52px] max-w-[660px] items-center gap-2.5 rounded-full border border-line-input bg-surface py-[6px] pl-4 pr-[10px] shadow-composer">
+        <Mic size={18} strokeWidth={1.8} className="shrink-0 text-metric-text" />
+        <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();
             }
           }}
-          rows={Math.min(6, Math.max(1, draft.split("\n").length))}
           placeholder={
-            state.activeSessionId === null ? "正在连接…" : `对 ${state.activeSessionId} 说…`
+            state.activeSessionId === null ? "正在连接…" : "Message chorus-bot..."
           }
-          className="min-w-0 flex-1 resize-none rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13.5px] leading-relaxed outline-none placeholder:text-ink-faint focus:border-aegean"
+          className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-placeholder"
         />
+        <button
+          type="button"
+          className="shrink-0 rounded p-1 text-metric-text transition-colors hover:text-soft"
+          title="附件（预留）"
+        >
+          <Paperclip size={18} strokeWidth={1.8} />
+        </button>
         {anyStreaming && (
           <button
             type="button"
             onClick={() => void bargeIn()}
-            className="rounded-xl border border-terracotta/50 px-3 py-2.5 text-[13px] font-medium text-terracotta transition-colors hover:bg-terracotta-soft"
+            className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-send border border-terra-border bg-terra-bg text-terra-text transition-colors hover:bg-terra-border"
             title="打断当前发声（barge-in）"
           >
-            打断
+            <Square size={14} strokeWidth={2.2} fill="currentColor" />
           </button>
         )}
         <button
           type="button"
           onClick={submit}
           disabled={disabled || draft.trim().length === 0}
-          className="rounded-xl bg-aegean px-4 py-2.5 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-send bg-aegean text-white transition-colors hover:bg-aegean-hover disabled:cursor-not-allowed disabled:opacity-40"
+          title="发送"
         >
-          {state.sending ? "…" : "发送"}
+          <Send size={16} strokeWidth={2} />
         </button>
       </div>
     </div>

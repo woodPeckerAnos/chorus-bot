@@ -137,6 +137,8 @@ export interface ChatMessage {
   role: "user" | "bot";
   text: string;
   streaming: boolean;
+  /** 消息到达时间（epoch ms），用于气泡时间戳。 */
+  at?: number;
   turnId?: string;
   utteranceId?: string;
   wasInterrupted?: boolean;

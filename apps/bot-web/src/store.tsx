@@ -86,6 +86,7 @@ function messagesFromEvents(events: readonly DomainEvent[]): ChatMessage[] {
         role: "user",
         text: event.text,
         streaming: false,
+        at: Date.parse(event.timestamp),
         turnId: event.turnId,
       });
     } else if (event.type === "BOT_SPOKE") {
@@ -94,6 +95,7 @@ function messagesFromEvents(events: readonly DomainEvent[]): ChatMessage[] {
         role: "bot",
         text: event.actualSpokenText,
         streaming: false,
+        at: Date.parse(event.timestamp),
         turnId: event.turnId,
         wasInterrupted: event.wasInterrupted,
       });
@@ -117,6 +119,7 @@ function upsertStreamingBot(
         role: "bot",
         text: deltaText,
         streaming: true,
+        at: Date.now(),
         turnId,
         utteranceId,
       },
@@ -136,18 +139,29 @@ function settleBot(
   wasInterrupted: boolean,
 ): ChatMessage[] {
   const index = messages.findIndex((m) => m.utteranceId === utteranceId);
-  const settled: ChatMessage = {
-    id: `live:${utteranceId}`,
-    role: "bot",
+  if (index === -1) {
+    return [
+      ...messages,
+      {
+        id: `live:${utteranceId}`,
+        role: "bot",
+        text: actualSpokenText,
+        streaming: false,
+        at: Date.now(),
+        turnId,
+        utteranceId,
+        wasInterrupted,
+      },
+    ];
+  }
+  const next = [...messages];
+  const existing = next[index]!;
+  next[index] = {
+    ...existing,
     text: actualSpokenText,
     streaming: false,
-    turnId,
-    utteranceId,
     wasInterrupted,
   };
-  if (index === -1) return [...messages, settled];
-  const next = [...messages];
-  next[index] = settled;
   return next;
 }
 
@@ -237,6 +251,7 @@ function reducer(state: State, action: Action): State {
             role: "user",
             text: action.text,
             streaming: false,
+            at: Date.now(),
           },
         ],
       };

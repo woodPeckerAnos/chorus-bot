@@ -1,41 +1,86 @@
 @import "tailwindcss";
 
 /*
- * chorus-bot Web 调试台视觉体系：暖象牙白画布 + 爱琴海蓝 + 陶土红 + 橄榄绿。
- * Token 与设计稿一一对应，组件内一律用语义色而非裸色值。
+ * chorus-bot Dev Studio 设计真值（design-truth-v1）：
+ * 暖白编辑式工作台 + 古希腊语义点缀（爱琴海蓝 / 橄榄绿 / 陶土红 / 暖金）+ 细发丝分隔线。
+ * 组件内一律使用语义 token，不写裸色值。
  */
 @theme {
   /* 画布与浮层 */
-  --color-canvas: #faf8f5;
-  --color-card: #ffffff;
-  --color-line: #eae6df;
-  --color-line-strong: #ddd6cb;
+  --color-canvas: #faf8f4;
+  --color-sidebar: #f8f6f1;
+  --color-stage: #faf8f5;
+  --color-inspector: #f8f6f1;
+  --color-surface: #ffffff;
+  --color-user-bubble: #f3efe7;
+  --color-session-active: #f0ece2;
+  --color-chip-soft: #f7f4ed;
+  --color-track-muted: #eae6df;
 
-  /* 主强调：爱琴海蓝（BRIDGE 姿态 / 主按钮 / 活跃焦点） */
-  --color-aegean: #2e6f95;
-  --color-aegean-soft: #e8f0f5;
-
-  /* 完成与健康：橄榄绿（DONE / SSE 已连接 / Prefetch 色段） */
-  --color-olive: #4e8568;
-  --color-olive-soft: #eaf2ed;
-
-  /* 打断与警告：陶土红（Abort / PREEMPT / 错误事件） */
-  --color-terracotta: #c85d44;
-  --color-terracotta-soft: #f8ebe7;
-
-  /* 灵感与提醒：暖金（DEV 徽标 / Spark 队列 / 点缀） */
-  --color-gold: #d49b3e;
-  --color-gold-soft: #f9f2e3;
+  /* 发丝分隔线与描边 */
+  --color-line: #e7e2d9;
+  --color-line-card: #e6e1d8;
+  --color-line-pill: #dfd9ce;
+  --color-line-input: #e2ddd3;
 
   /* 文字墨色 */
-  --color-ink: #2b2823;
-  --color-ink-soft: #6b655c;
-  --color-ink-faint: #9a938a;
+  --color-ink: #23201d;
+  --color-body: #2b2723;
+  --color-soft: #5c564e;
+  --color-muted: #8c8479;
+  --color-faint: #a39b90;
+
+  /* 局部组件一次性色（SSE 胶囊 / 版本号 / 占位符 / 空闲指示点） */
+  --color-sse-pill-bg: #f2efe8;
+  --color-sse-pill-text: #4e4840;
+  --color-version: #9a9287;
+  --color-placeholder: #9c9489;
+  --color-dot-idle: #bdb5a9;
+  --color-metric-text: #6d655c;
+  --color-tab-inactive: #7a7267;
+
+  /* 主强调：爱琴海蓝（BRIDGE / 主按钮 / 焦点） */
+  --color-aegean: #2e6f95;
+  --color-aegean-hover: #255b7a;
+  --color-aegean-bg: #edf4f8;
+  --color-aegean-border: #c6dceb;
+
+  /* 完成与健康：橄榄绿（DONE / SSE / Prefetch 段） */
+  --color-sage: #4e8568;
+  --color-sage-bg: #eaf2ed;
+  --color-sage-border: #cbe0d4;
+  --color-sage-text: #3e6e54;
+
+  /* 打断与警告：陶土红（Abort / PREEMPT / 失败事件） */
+  --color-terra: #c2553e;
+  --color-terra-hover: #a84530;
+  --color-terra-bg: #f9e9e4;
+  --color-terra-border: #ebc8be;
+  --color-terra-text: #b44933;
+
+  /* 灵感与提醒：暖金（DEV 徽标 / Spark / HOLD） */
+  --color-gold: #c8923a;
+  --color-gold-bg: #f8efe0;
+  --color-gold-border: #e5cfa7;
+  --color-gold-text: #9a6d22;
+
+  /* 圆角 */
+  --radius-card: 12px;
+  --radius-bubble: 12px;
+  --radius-session: 8px;
+  --radius-chip: 6px;
+  --radius-send: 8px;
+
+  /* 阴影 */
+  --shadow-card: 0 1px 2px rgba(35, 32, 29, 0.03);
+  --shadow-bubble: 0 1px 3px rgba(35, 32, 29, 0.04);
+  --shadow-composer:
+    0 6px 20px rgba(35, 32, 29, 0.06), 0 1px 3px rgba(35, 32, 29, 0.04);
 
   --font-sans:
     "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC",
-    -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
 }
 
 html,
@@ -51,13 +96,13 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* 细滚动条，保持调试台低密度视觉 */
+/* 细滚动条，保持工作台低密度视觉 */
 *::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 *::-webkit-scrollbar-thumb {
-  background: var(--color-line-strong);
+  background: var(--color-line-pill);
   border-radius: 3px;
 }
 *::-webkit-scrollbar-track {
