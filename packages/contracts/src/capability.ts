@@ -35,12 +35,22 @@ export const TransportConfigSchema = z.discriminatedUnion("type", [
 ]);
 export type TransportConfig = z.infer<typeof TransportConfigSchema>;
 
+/** 探活单能力默认限时；外部 MCP 不可达时绝不能拖住进程启动。 */
+export const DEFAULT_PROBE_TIMEOUT_MS = 4_000;
+/** 单条事实写入 MindState 前的默认硬字符上限。 */
+export const DEFAULT_MAX_SUMMARY_CHARS = 300;
+/** verifiedFacts / pendingSparks 默认只保留最近若干条，避免拉高下一轮 Prefill。 */
+export const DEFAULT_MAX_FACTS_RETAINED = 5;
+
 /**
  * 注册表中的完整能力描述。
  *
  * Tier 隔离体现在消费边界：Tier 1 路由只拿到 Tier1RouterCard 中的稳定摘要，
  * 完整 transport、执行策略和投影规则留在能力执行层，避免把密钥、工具细节
  * 或原始产物扩散到提示词及其他 Tier。
+ *
+ * enabled / probeTimeoutMs / maxSummaryChars / maxFactsRetained 是可选项：缺省时
+ * 由消费方按上面的常量解释，因此既有 manifest 与测试夹具无需补字段即可继续编译。
  */
 export const CapabilityManifestItemSchema = z.object({
   capId: z.string().min(1),
@@ -49,9 +59,13 @@ export const CapabilityManifestItemSchema = z.object({
   latencyTier: LatencyTierSchema,
   defaultPosture: PostureSchema,
   holdFallbackMs: z.number().int().nonnegative().default(1800),
+  /** false 时启动即标为 DISABLED，不建立任何连接；缺省视为启用。 */
+  enabled: z.boolean().optional(),
   transport: TransportConfigSchema,
   executionPolicy: z.object({
     timeoutMs: z.number().positive(),
+    /** 启动/重载探活（连接 + tools/list）的单能力限时，缺省 DEFAULT_PROBE_TIMEOUT_MS。 */
+    probeTimeoutMs: z.number().positive().optional(),
     cancellable: z.boolean().default(true),
     maxRetries: z.number().nonnegative().default(0),
     stepCheckpoint: z.boolean().default(false),
@@ -59,6 +73,10 @@ export const CapabilityManifestItemSchema = z.object({
   projectionRule: z.object({
     targetSlot: z.enum(["verified_facts", "pending_sparks"]),
     maxSummaryTokens: z.number().positive().default(150),
+    /** 单条投影文本的硬字符上限；超出以 `…（已截断）` 结尾，缺省 300。 */
+    maxSummaryChars: z.number().int().positive().optional(),
+    /** 该能力写入 MindState 的事实/Spark 保留条数上限，缺省 5。 */
+    maxFactsRetained: z.number().int().positive().optional(),
     storeArtifact: z.boolean().default(false),
     passthroughFields: z.array(z.string()).default([]),
   }),

@@ -1,47 +1,117 @@
+# 真实环境能力清单：全部通过标准 MCP 协议外挂，不在内核自写爬虫或第三方 SDK 胶水。
+#
+# 密钥只允许写成 ${ENV_VAR} 占位符；变量缺失时该能力启动即标为 DEGRADED（不建连接、
+# 不 spawn 子进程），进程照常启动。可用 `POST /api/capabilities/reload` 在补完环境变量
+# 或拉起本地服务后一键重新探活。/api/health、/api/capabilities 与诊断日志只暴露变量名。
 capabilities:
   - capId: realtime_search
+    enabled: true
     domain: 信息检索
-    summaryForRouter: 查询实时新闻、金价行情、天气及最新外部客观事实
+    summaryForRouter: 查询实时新闻、行情金价、天气及最新外部客观事实
     latencyTier: MEDIUM
     defaultPosture: BRIDGE
     holdFallbackMs: 1800
     transport:
       type: mcp_streamable_http
-      endpoint: http://127.0.0.1:8080/mcp
+      endpoint: https://mcp.tavily.com/mcp/
+      headers:
+        Authorization: "Bearer ${TAVILY_API_KEY}"
       allowedTools:
-        - web_search
-        - get_market_quote
+        - tavily_search
+        - tavily_extract
     executionPolicy:
-      timeoutMs: 10000
+      timeoutMs: 12000
+      probeTimeoutMs: 4000
       cancellable: true
       maxRetries: 1
       stepCheckpoint: false
     projectionRule:
       targetSlot: verified_facts
-      maxSummaryTokens: 150
+      maxSummaryChars: 300
+      maxFactsRetained: 5
       storeArtifact: false
       passthroughFields: [price, changePct, sourceTime]
 
+  - capId: web_fetch
+    enabled: true
+    domain: 网页阅读
+    summaryForRouter: 读取用户发送的网页链接正文并提取核心内容
+    latencyTier: MEDIUM
+    defaultPosture: BRIDGE
+    holdFallbackMs: 1800
+    transport:
+      type: mcp_stdio
+      command: uvx
+      args: ["mcp-server-fetch"]
+      allowedTools:
+        - fetch
+    executionPolicy:
+      timeoutMs: 12000
+      probeTimeoutMs: 4000
+      cancellable: true
+      maxRetries: 0
+      stepCheckpoint: false
+    projectionRule:
+      targetSlot: verified_facts
+      maxSummaryChars: 350
+      maxFactsRetained: 5
+      storeArtifact: false
+      passthroughFields: []
+
   - capId: creative_image_gen
+    enabled: true
     domain: 图像创作
-    summaryForRouter: 根据对话氛围绘制插画、封面图或二次改图
+    summaryForRouter: 根据对话氛围绘制插画、封面图或配图
     latencyTier: LONG
     defaultPosture: BRIDGE
     holdFallbackMs: 0
     transport:
       type: mcp_stdio
       command: npx
-      args: ["-y", "@mcp/image-studio"]
+      args: ["-y", "@gongrzhe/image-gen-server"]
+      env:
+        REPLICATE_API_TOKEN: "${REPLICATE_API_TOKEN}"
       allowedTools:
         - generate_image
-        - inpaint_image
     executionPolicy:
-      timeoutMs: 45000
+      timeoutMs: 60000
+      probeTimeoutMs: 5000
       cancellable: true
       maxRetries: 0
-      stepCheckpoint: true
+      stepCheckpoint: false
     projectionRule:
       targetSlot: pending_sparks
-      maxSummaryTokens: 80
+      maxSummaryChars: 120
+      maxFactsRetained: 5
+      storeArtifact: true
+      passthroughFields: []
+
+  # 可选拓展：Microsoft Playwright MCP。默认关闭（DISABLED，不建立连接）；
+  # 需要网页快照时把 enabled 改为 true，只放行只读浏览与快照工具。
+  - capId: browser_inspect
+    enabled: false
+    domain: 网页巡检
+    summaryForRouter: 打开网页并读取无障碍树快照，用于核对页面实际呈现
+    latencyTier: LONG
+    defaultPosture: BRIDGE
+    holdFallbackMs: 0
+    transport:
+      type: mcp_stdio
+      command: npx
+      args: ["-y", "@playwright/mcp@latest", "--headless"]
+      allowedTools:
+        - browser_navigate
+        - browser_snapshot
+        - browser_take_screenshot
+    executionPolicy:
+      timeoutMs: 30000
+      probeTimeoutMs: 8000
+      cancellable: true
+      maxRetries: 0
+      stepCheckpoint: false
+    projectionRule:
+      targetSlot: verified_facts
+      maxSummaryChars: 300
+      maxFactsRetained: 5
       storeArtifact: true
       passthroughFields: []

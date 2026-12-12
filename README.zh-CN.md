@@ -180,15 +180,17 @@ export CHORUS_LLM_BASE_URL=https://api.openai.com/v1       # 任意 OpenAI 兼�
 pnpm dev            # 等价于：pnpm --filter @chorus-bot/bot-cli dev
 ```
 
-CLI 内直接输入文字即可对话；`/state` 查看只读 `MindState`，`/events` 查看当前会话的领域事件数，`/exit` 退出。可选环境变量：`CHORUS_CONFIG_DIR`、`CHORUS_DATA_DIR`（默认 `.chorus/`）、`CHORUS_SESSION_ID`。
+CLI 内直接输入文字即可对话；`/state` 查看只读 `MindState`，`/events` 查看当前会话的领域事件数，`/exit` 退出。可选环境变量：`CHORUS_CONFIG_DIR`、`CHORUS_DATA_DIR`（默认 `data/`）、`CHORUS_SESSION_ID`。
+
+数据目录默认 `./data`（已加入 `.gitignore`）：SQLite 主库 `chorus.db`（WAL 模式，保存会话列表、领域事件日志、`MindState` 快照与产物索引）、长期记忆库 `memory.db`、大产物落盘目录 `artifacts/`。进程重启后会话历史、状态版本号、产物与长期记忆完整保留。
 
 ### 3. Web 调试台（可选）
 
-除了 CLI，也可以用 `apps/bot-web` 三栏调试工作台观测内核内部（React + Tailwind + Vite 前端，`apps/bot-web-server` Hono + SSE 后端，与 CLI 共享同一份 `.chorus/` 数据）：
+除了 CLI，也可以用 `apps/bot-web` 三栏调试工作台观测内核内部（React + Tailwind + Vite 前端，`apps/bot-web-server` Hono + SSE 后端，与 CLI 共享同一份 `data/` 数据）：
 
 ```bash
 pnpm dev:web-server   # 后端 http://localhost:8973（CHORUS_WEB_PORT 可覆盖）
-pnpm dev:web          # 前端 http://localhost:5173（自动代理 /api 与 /artifacts）
+pnpm dev:web          # 前端 http://localhost:5173（自动代理 /api，产物经 /api/artifacts/:id 读取）
 ```
 
 后端启动时会校验 `config/models.yaml` 中每个档位的 `apiKeyEnv` / `baseUrlEnv`：任一环境变量缺失即报错退出，不再回退到 `OPENAI_API_KEY` 或 `https://api.openai.com/v1`。运行期保存 `config/models.yaml` 即热重载路由（供应商 / 模型 / 端点 / 环境变量名），进行中的流不受影响；重载校验失败时保留旧路由，并把原因写进 `GET /api/health` 的 `llm.reloadError`，也可 `POST /api/llm/reload` 手动触发。密钥只在启动时从环境变量读取，换密钥仍需重启。`GET /api/health` 按档位返回实际生效的 provider / model / 端点（只含变量名，不含密钥）。Step 0 降级或 Talker 失败时，后端通过 SSE `turn.error` 事件把原因（含量上游响应体）推给前端，调试台会直接显示本轮为什么没有回复。
@@ -196,6 +198,14 @@ pnpm dev:web          # 前端 http://localhost:5173（自动代理 /api 与 /ar
 - **左栏**：调试会话切换、已挂载 MCP 能力指示灯、SSE 长连接状态
 - **中栏**：流式对话舞台；顶栏实时展示 `MindState` 版本号与本轮 TTFT，每条 Bot 回复下方附带姿态 / Step 0 / 热记忆预取耗时微标签
 - **右栏 Kernel Inspector**：`[MindState]` / `[Workers]` / `[EventLog]` 三个标签页；`StanceFrame` 与分段耗时条、Active Workers（运行中可一键 `Abort`，走 `AbortSignal` 抢占路径；已终结显示耗时）、`MindState` 投影与卡片化 `EventLog`。面板右上角可展开宽度、在新窗口单独打开或关闭
+
+**外部 MCP：常驻连接池 + fail-soft 探活 + 热重载。** 能力全部通过标准 MCP 协议外挂（`config/capabilities.yaml`），由 `McpClientPool` 按 `capId` 复用已握手的连接与 `tools/list` 结果，stdio 子进程的 `stderr` 只进诊断日志。启动时并发探活：`enabled: false` → `DISABLED`；`${ENV_VAR}` 缺失 → `DEGRADED`（不发起网络请求、不 spawn 子进程）；连接失败 / 超时 / `allowedTools` 交集为空 → `DEGRADED`。降级能力自动从 Tier 1 名片剔除，`hasCapability()` 返回 `false`，Step 0 会收到不可用清单并转成 `missingCapabilities`，Talker 坦诚说明“暂时用不了”，绝不盲目派发必败任务——**任何外部 MCP 故障都不会阻断进程启动**。
+
+- `GET /api/health` 追加 `capabilities`（`HEALTHY / DEGRADED / DISABLED` 计数与逐项快照，只含变量名）；`GET /api/capabilities` 返回全部已配置能力；`POST /api/capabilities/reload` 重新读取清单并重新探活（YAML 或 Zod 校验失败返回 `422` 并保留旧配置与旧连接）。
+- `POST /api/sessions/:id/messages` 支持 `coalesceMs`（默认 `900`）：`> 0` 时进入输入聚合窗并立即返回 `202 Accepted`，连发碎片合并为一个 Turn、只跑一次 Step 0；`= 0` 时保留同步 `200 { turnId, stance }` 便于对比调试。
+- `GET /api/stream` 首帧 `heartbeat` 之后紧接一帧 `snapshot`（`{ stateVersion, mindState, workers, at }`），消除连流与拉状态的竞态丢帧窗口；前端按 `stateVersion` 幂等应用。
+- `POST /api/sessions/:id/barge-in` 可带 `{ actualSpokenText }`，以渠道实际已播文本做截断对账；`GET /api/artifacts/:id` 按安全字符集校验后返回原始二进制。
+- 组合根内置 `1000ms` 冷场心跳（`onIdleTick`）与统一 `close()`：停定时器 → 取消 Worker → 关 MCP 子进程 → 关 SQLite。
 
 开发预览：`http://localhost:5173/?fixture` 以设计稿参考状态渲染界面（仅 dev 构建、交互为 no-op，未配置 LLM Key 时可用于校验视觉还原度；生产构建不包含该模块）。
 
@@ -212,25 +222,32 @@ capabilities:
     latencyTier: LONG
     defaultPosture: BRIDGE
     holdFallbackMs: 0        # HOLD 自动降级预算（schema 默认值：1800）
+    enabled: true            # false 时启动即 DISABLED，不建立连接
     # Tier 2：仅在立项后由慢核与 WorkerPool 按需加载完整 MCP Schema
     transport:
       type: mcp_stdio
       command: npx
-      args: ["-y", "@mcp/image-studio"]
-      allowedTools: ["generate_image", "inpaint_image"]
+      args: ["-y", "@gongrzhe/image-gen-server"]
+      env:
+        REPLICATE_API_TOKEN: "${REPLICATE_API_TOKEN}"   # 密钥只写占位符，绝不写值
+      allowedTools: ["generate_image"]                  # 白名单裁剪暴露面
     executionPolicy:
-      timeoutMs: 45000
+      timeoutMs: 60000
+      probeTimeoutMs: 5000   # 启动/重载探活单能力限时（默认 4000）
       cancellable: true
       maxRetries: 0
-      stepCheckpoint: true
+      stepCheckpoint: false
     projectionRule:
       targetSlot: pending_sparks
-      maxSummaryTokens: 80
+      maxSummaryChars: 120   # 单条线索硬字符上限（默认 300，超出以 …（已截断）结尾）
+      maxFactsRetained: 5    # MindState 环形覆盖条数（默认 5）
       storeArtifact: true
       passthroughFields: []
 ```
 
-后台创作完成后，成品会自动落盘并作为 `SparkItem` 进入待分享队列——对话进行中时由 `Talker` 在下一轮自然带出，对话冷场时由 `SpeechGate` 在静默窗到期后温柔破冰。
+后台创作完成后，成品会自动落盘（`data/artifacts/<artifact_id>.<ext>`）并以短链接 `/api/artifacts/<id>` 作为 `SparkItem` 进入待分享队列——对话进行中时由 `Talker` 在下一轮自然带出，对话冷场时由 `SpeechGate` 在静默窗到期后温柔破冰。返回的 Base64 / data URL 由 `DefaultResultProjector` 与 WorkerPool 统一解码转存，绝不进入事件日志、SSE 或 `MindState`。
+
+仓库自带的 `config/capabilities.yaml` 已接好三项社区成熟 MCP：`realtime_search`（Tavily 官方远程 MCP，需 `TAVILY_API_KEY`）、`web_fetch`（`uvx mcp-server-fetch`，零密钥）、`creative_image_gen`（`@gongrzhe/image-gen-server`，需 `REPLICATE_API_TOKEN`）；可选的 `browser_inspect`（Microsoft Playwright MCP）默认 `enabled: false`。
 
 ---
 

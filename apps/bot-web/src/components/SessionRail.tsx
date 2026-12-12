@@ -1,8 +1,18 @@
 import { Plus, SquareTerminal } from "lucide-react";
 import { useState } from "react";
 import { useStore } from "../store";
+import type { SessionInfo } from "../types";
 import { CapabilityList } from "./CapabilityList";
 import { SseStatus } from "./SseStatus";
+
+/** 会话项的悬停说明：最近活跃时间。updatedAt 缺失（旧后端）时退回 lastActivity。 */
+function lastActiveLabel(session: SessionInfo): string {
+  const updated = Date.parse(session.updatedAt);
+  const at = Number.isNaN(updated) ? session.lastActivity : updated;
+  return Number.isNaN(at)
+    ? session.sessionId
+    : `Last active ${new Date(at).toLocaleString("en-US", { hour12: true })}`;
+}
 
 /** 左栏（264px）：品牌头 / 调试会话 / MCP Servers / SSE 页脚。 */
 export function SessionRail() {
@@ -86,6 +96,7 @@ export function SessionRail() {
                 <button
                   type="button"
                   onClick={() => activate(session.sessionId)}
+                  title={lastActiveLabel(session)}
                   className={`flex h-[34px] w-full items-center gap-2.5 rounded-session px-3 text-[13px] leading-[1.4] transition-colors ${
                     active
                       ? "bg-session-active font-semibold text-ink"

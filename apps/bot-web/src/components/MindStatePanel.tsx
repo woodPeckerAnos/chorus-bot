@@ -2,6 +2,7 @@ import { Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import { useStore } from "../store";
 import type { SparkItem } from "../types";
+import { ArtifactPreview } from "./ArtifactPreview";
 
 function SubHeading({ children }: { children: string }) {
   return <h4 className="mb-1.5 text-[12px] leading-[1.3] text-metric-text">{children}</h4>;
@@ -46,24 +47,35 @@ function Chip({
 function SparkChip({ spark }: { spark: SparkItem }) {
   const urgent = spark.urgency !== "OPPORTUNISTIC";
   return (
-    <Chip
-      href={spark.artifactUrl}
-      title={`${spark.capId} · ${spark.urgency}`}
-      icon={
-        <Sparkles
-          size={13}
-          strokeWidth={2}
-          className={`mt-[2px] shrink-0 ${urgent ? "text-terra" : "text-gold"}`}
+    <div className="flex max-w-full flex-col items-start">
+      <Chip
+        href={spark.artifactUrl}
+        title={`${spark.capId} · ${spark.urgency}`}
+        icon={
+          <Sparkles
+            size={13}
+            strokeWidth={2}
+            className={`mt-[2px] shrink-0 ${urgent ? "text-terra" : "text-gold"}`}
+          />
+        }
+      >
+        {spark.summary}
+        {urgent && (
+          <span className="ml-1.5 font-mono text-[10px] uppercase tracking-wide text-terra-text">
+            {spark.urgency}
+          </span>
+        )}
+      </Chip>
+      {/* 产物缩略图：图片直出；卡片本身已是产物链接，失败时只补一行说明。 */}
+      {spark.artifactUrl !== undefined && (
+        <ArtifactPreview
+          url={spark.artifactUrl}
+          label={spark.summary}
+          fallback="text"
+          maxHeightClass="max-h-32"
         />
-      }
-    >
-      {spark.summary}
-      {urgent && (
-        <span className="ml-1.5 font-mono text-[10px] uppercase tracking-wide text-terra-text">
-          {spark.urgency}
-        </span>
       )}
-    </Chip>
+    </div>
   );
 }
 

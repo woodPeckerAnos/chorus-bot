@@ -11,6 +11,8 @@ export interface SessionInfo {
   sessionId: string;
   createdAt: string;
   lastActivity: number;
+  /** 最近活跃时间（ISO）；服务端按它倒序返回会话列表。 */
+  updatedAt: string;
 }
 
 export interface InflightActionRef {
@@ -92,13 +94,47 @@ export interface ActiveActionRef {
   capId: string;
 }
 
-export interface CapabilityInfo {
+export type CapabilityHealthState = "HEALTHY" | "DEGRADED" | "DISABLED";
+
+/**
+ * 单项能力的探活快照。外部 MCP 是 fail-soft 的：缺密钥、超时或不可达只把能力
+ * 标为 DEGRADED，不阻断进程启动。字段只允许出现环境变量“名字”，不含密钥值。
+ */
+export interface CapabilityHealthSnapshot {
   capId: string;
   domain: string;
+  transportType: string;
+  state: CapabilityHealthState;
+  enabled: boolean;
+  /** 该能力引用的全部环境变量名。 */
+  requiredEnvVars: readonly string[];
+  missingEnvVars: readonly string[];
+  /** 探活后实际命中的工具列表。 */
+  exposedTools: readonly string[];
+  /** 最近一次探活耗时。 */
+  latencyMs?: number;
+  lastCheckedAt: string;
+  /** DEGRADED / DISABLED 的原因摘要。 */
+  error?: string;
+}
+
+/** /api/health 的能力健康摘要。 */
+export interface CapabilitiesStatusSummary {
+  total: number;
+  healthy: number;
+  degraded: number;
+  disabled: number;
+  lastReloadAt?: string;
+  /** 最近一次重载失败时非空，此时后端仍沿用旧配置与旧连接。 */
+  reloadError?: string;
+  items: readonly CapabilityHealthSnapshot[];
+}
+
+/** /api/capabilities 的单项：路由卡片字段 + 探活快照（全部已配置能力，含不健康项）。 */
+export interface CapabilityInfo extends CapabilityHealthSnapshot {
   summaryForRouter: string;
   latencyTier: LatencyTier;
   defaultPosture: Posture;
-  transportType: string;
   cancellable: boolean;
   timeoutMs: number;
 }
@@ -129,12 +165,13 @@ export interface LlmProfileInfo {
 
 /**
  * 单轮失败原因（来自 SSE turn.error）。
- * step0：快核降级为确定性 DIRECT，本轮仍会回复；speech：Talker/渠道失败，本轮无回复。
+ * step0：快核降级为确定性 DIRECT，本轮仍会回复；speech：Talker/渠道失败，本轮无回复；
+ * ingress：聚合窗到期后派发失败，消息已接受但没能生成 turn。
  */
 export interface TurnError {
   sessionId: string;
   turnId: string;
-  stage: "step0" | "speech";
+  stage: "step0" | "speech" | "ingress";
   message: string;
   detail?: string;
   utteranceId?: string;
@@ -150,19 +187,20 @@ export type ServerEvent =
       result: { utteranceId: string; turnId: string; actualSpokenText: string; wasInterrupted: boolean };
     }
   | { type: "turn.telemetry"; telemetry: TurnTelemetry }
-  | {
-      type: "turn.error";
-      sessionId: string;
-      turnId: string;
-      stage: "step0" | "speech";
-      message: string;
-      detail?: string;
-      utteranceId?: string;
-    }
+  | ({ type: "turn.error" } & TurnError)
   | { type: "stance"; sessionId: string; stance: StanceFrame }
   | { type: "mindstate"; sessionId: string; mindState: MindState; triggerReason?: string }
   | { type: "workers"; sessionId: string; workers: readonly ActiveActionRef[] }
-  | { type: "event.appended"; sessionId: string; event: DomainEvent };
+  | { type: "event.appended"; sessionId: string; event: DomainEvent }
+  /** 连接建立后紧随首帧心跳的对齐快照：mindState + workers，仅当版本不比本地旧时幂等应用。 */
+  | {
+      type: "snapshot";
+      sessionId: string;
+      stateVersion: number;
+      mindState: MindState;
+      workers: readonly ActiveActionRef[];
+      at: string;
+    };
 
 export interface ChatMessage {
   id: string;
@@ -174,4 +212,6 @@ export interface ChatMessage {
   turnId?: string;
   utteranceId?: string;
   wasInterrupted?: boolean;
+  /** 本条回复消费的 Spark 产物地址（来自 BOT_SPOKE.consumedSparkIds）；图片直出，其余退化为链接。 */
+  artifactUrl?: string;
 }

@@ -1,0 +1,207 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+
+/**
+ * 组合根共享的一条 SQLite 连接。
+ *
+ * 事件日志、MindState、产物索引与会话注册表必须看到彼此的写入（同一个
+ * 文件、同一份 schema），因此由组合根打开一次、传给各个 store；store 自己
+ * 不再各自开连接。否则同一进程内会出现多个写者互相等锁，WAL 下还会让
+ * “写入后立刻读取”退化成跨连接可见性问题。
+ */
+export class SqliteDatabase {
+  readonly #database: DatabaseSync;
+  #closed = false;
+  /** 当前事务嵌套深度；0 表示不在事务中。 */
+  #transactionDepth = 0;
+
+  public constructor(database: DatabaseSync) {
+    this.#database = database;
+  }
+
+  /**
+   * 打开（或创建）数据库文件并应用统一 PRAGMA。
+   *
+   * 目录先建好，是因为 Node 不会替我们创建父目录；`:memory:` 没有文件，
+   * 因此跳过。PRAGMA 失败时必须关闭连接，否则句柄会泄漏到进程退出。
+   */
+  public static open(databasePath: string): SqliteDatabase {
+    if (typeof databasePath !== "string" || databasePath.trim().length === 0) {
+      throw new TypeError("SQLite database path must not be empty");
+    }
+    if (databasePath !== ":memory:") {
+      mkdirSync(path.dirname(path.resolve(databasePath)), { recursive: true });
+    }
+
+    const database = new SqliteDatabase(new DatabaseSync(databasePath));
+    try {
+      database.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA busy_timeout = 5000;
+        PRAGMA foreign_keys = ON;
+      `);
+    } catch (error) {
+      database.close();
+      throw error;
+    }
+    return database;
+  }
+
+  /** 底层连接；仅用于 PRAGMA 巡检等确实需要原生 API 的场景。 */
+  public get raw(): DatabaseSync {
+    return this.#database;
+  }
+
+  public exec(sql: string): void {
+    this.#database.exec(sql);
+  }
+
+  public prepare(sql: string): StatementSync {
+    return this.#database.prepare(sql);
+  }
+
+  /**
+   * 在事务内同步执行 fn；fn 抛错时回滚并原样抛出。
+   *
+   * 最外层用 BEGIN IMMEDIATE：事务一开始就取得写锁，避免“先读后写”类
+   * 事务在升级锁时才发现冲突而白跑一遍（读事务升级失败会直接报 SQLITE_BUSY，
+   * 无法靠 busy_timeout 等待）。
+   *
+   * 嵌套调用用 SAVEPOINT 而不是直接拒绝：store 之间存在组合调用（例如
+   * touch 内部会先 ensure），拒绝会让调用方不得不复制事务边界，迟早漏掉
+   * 一处。内层回滚只撤销内层的写入，外层仍可继续并提交。
+   */
+  public transaction<T>(fn: () => T): T {
+    const depth = this.#transactionDepth;
+    const savepoint = `chorus_savepoint_${depth}`;
+    this.#database.exec(depth === 0 ? "BEGIN IMMEDIATE;" : `SAVEPOINT ${savepoint};`);
+    this.#transactionDepth = depth + 1;
+
+    try {
+      const result = fn();
+      this.#database.exec(depth === 0 ? "COMMIT;" : `RELEASE ${savepoint};`);
+      return result;
+    } catch (error) {
+      try {
+        if (depth === 0) {
+          this.#database.exec("ROLLBACK;");
+        } else {
+          // ROLLBACK TO 只撤销到保存点，事务本身仍在；必须再 RELEASE 才能
+          // 清掉保存点，否则外层提交时会残留一个无用的保存点。
+          this.#database.exec(`ROLLBACK TO ${savepoint};`);
+          this.#database.exec(`RELEASE ${savepoint};`);
+        }
+      } catch {
+        // 保留原始错误：SQLite 在某些错误（如磁盘满）下会自动回滚事务，
+        // 此时再 ROLLBACK 本身就会失败，不能用它覆盖真正的原因。
+      }
+      throw error;
+    } finally {
+      this.#transactionDepth = depth;
+    }
+  }
+
+  /** 幂等：组合根与各个 store 的 dispose 可能都会调用一次。 */
+  public close(): void {
+    if (this.#closed) {
+      return;
+    }
+    this.#closed = true;
+    this.#database.close();
+  }
+
+  public get closed(): boolean {
+    return this.#closed;
+  }
+}
+
+export const SESSIONS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+`;
+
+export const DOMAIN_EVENTS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS domain_events (
+    seq_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL UNIQUE,
+    session_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+`;
+
+export const DOMAIN_EVENTS_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_events_session_seq
+    ON domain_events(session_id, seq_id);
+`;
+
+export const MIND_STATES_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS mind_states (
+    session_id TEXT PRIMARY KEY,
+    state_version INTEGER NOT NULL,
+    state_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+`;
+
+export const ARTIFACTS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+`;
+
+export const ARTIFACTS_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_artifacts_session
+    ON artifacts(session_id, created_at);
+`;
+
+/**
+ * 完整 schema。拆成上面几段常量，是为了让每个 store 在“单表用法”下也能
+ * 只建自己那张表；这里再拼回整体，保证两处结构永不漂移。
+ */
+export const CHORUS_SCHEMA_SQL: string = [
+  SESSIONS_TABLE_SQL,
+  DOMAIN_EVENTS_TABLE_SQL,
+  DOMAIN_EVENTS_INDEX_SQL,
+  MIND_STATES_TABLE_SQL,
+  ARTIFACTS_TABLE_SQL,
+  ARTIFACTS_INDEX_SQL,
+].join("\n");
+
+/** 打开数据库并幂等地建好全部表；建表失败时关闭连接，避免泄漏句柄。 */
+export function openChorusDatabase(databasePath: string): SqliteDatabase {
+  const database = SqliteDatabase.open(databasePath);
+  try {
+    database.exec(CHORUS_SCHEMA_SQL);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+  return database;
+}
+
+/**
+ * 读取表的列名；表不存在时返回空数组。
+ *
+ * store 用它判断“表是否已由 openChorusDatabase 建好”，从而不必重复执行
+ * 建表 DDL。PRAGMA 不支持参数绑定，表名只能拼接，因此调用方必须传入
+ * 编译期常量表名，绝不能把外部输入塞进来。
+ */
+export function readTableColumnNames(
+  database: SqliteDatabase,
+  table: string,
+): readonly string[] {
+  const rows = database.prepare(`PRAGMA table_info(${table});`).all();
+  return rows.map((row) => String(row.name));
+}

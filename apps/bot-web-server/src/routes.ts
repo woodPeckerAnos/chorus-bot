@@ -1,13 +1,59 @@
 import { randomUUID } from "node:crypto";
+import type { CapabilityManifestItem } from "@chorus-bot/contracts";
+import { SAFE_ARTIFACT_ID_PATTERN } from "@chorus-bot/store";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
-import type { createWebBot } from "./app.js";
+import type { WebBot } from "./app.js";
 
-export type WebBot = Awaited<ReturnType<typeof createWebBot>>;
+export type { WebBot } from "./app.js";
+
+const MAX_COALESCE_MS = 10_000;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function normalizeCoalesceMs(value: unknown, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(MAX_COALESCE_MS, Math.max(0, Math.floor(value)));
+}
+
+function safeGetSpec(bot: WebBot, capId: string): CapabilityManifestItem | undefined {
+  try {
+    return bot.registry.getSpec(capId);
+  } catch {
+    // 健康快照来自配置；spec 缺失只可能发生在重载与读取交错的瞬间。
+    return undefined;
+  }
+}
+
+/**
+ * 能力面板数据：全部已配置能力（含 DEGRADED / DISABLED），合并 Tier 1/2 摘要
+ * 与健康快照。只挑选安全字段，transport 里的密钥永远不会离开服务端。
+ */
+function describeCapabilities(bot: WebBot): readonly Record<string, unknown>[] {
+  return bot.capabilitiesStatus().items.map((health) => {
+    const spec = safeGetSpec(bot, health.capId);
+    return {
+      capId: health.capId,
+      domain: health.domain,
+      summaryForRouter: spec?.summaryForRouter ?? health.capId,
+      latencyTier: spec?.latencyTier ?? "MEDIUM",
+      defaultPosture: spec?.defaultPosture ?? "BRIDGE",
+      transportType: health.transportType,
+      cancellable: spec?.executionPolicy.cancellable ?? true,
+      timeoutMs: spec?.executionPolicy.timeoutMs ?? 0,
+      state: health.state,
+      enabled: health.enabled,
+      requiredEnvVars: [...health.requiredEnvVars],
+      missingEnvVars: [...health.missingEnvVars],
+      exposedTools: [...health.exposedTools],
+      ...(health.latencyMs === undefined ? {} : { latencyMs: health.latencyMs }),
+      lastCheckedAt: health.lastCheckedAt,
+      ...(health.error === undefined ? {} : { error: health.error }),
+    };
+  });
 }
 
 /** Web 调试台的 REST + SSE 入口；全部只读/控制操作都经由组合根暴露的能力完成。 */
@@ -19,8 +65,14 @@ export function createHttpApp(bot: WebBot): Hono {
     // 启动时已 fail-fast：进程能起来就说明四个档位的 key/端点都解析成功。
     // 这里按 profile 报告最终生效的 provider/model/端点（只含变量名，不含密钥），
     // 并带上热重载状态：最近一次重载失败时 reloadError 非空，profiles 仍是旧路由。
+    // 外部 MCP 则是 fail-soft：capabilities 里如实给出 HEALTHY/DEGRADED/DISABLED。
     const llm = bot.llm.status();
-    return c.json({ ok: true, llmConfigured: llm.profiles.length > 0, llm });
+    return c.json({
+      ok: true,
+      llmConfigured: llm.profiles.length > 0,
+      llm,
+      capabilities: bot.capabilitiesStatus(),
+    });
   });
 
   app.post("/api/llm/reload", async (c) => {
@@ -63,10 +115,27 @@ export function createHttpApp(bot: WebBot): Hono {
 
   app.post("/api/sessions/:id/messages", async (c) => {
     const sessionId = c.req.param("id");
-    const body = (await c.req.json().catch(() => ({}))) as { text?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      text?: unknown;
+      coalesceMs?: unknown;
+    };
     const text = typeof body.text === "string" ? body.text.trim() : "";
     if (text.length === 0) return c.json({ error: "text 不能为空" }, 400);
+    bot.sessions.ensure(sessionId);
     bot.sessions.touch(sessionId);
+
+    const coalesceMs = normalizeCoalesceMs(body.coalesceMs, bot.ingress.defaultCoalesceMs);
+    if (coalesceMs > 0) {
+      // 聚合窗模式：立刻 202，姿态与回复统一走 SSE；连发碎片会合并为一个 Turn。
+      const { messageId } = bot.ingress.enqueue({
+        sessionId,
+        text,
+        modality: "text",
+        coalesceMs,
+      });
+      return c.json({ accepted: true, coalesced: true, coalesceMs, messageId }, 202);
+    }
+
     const turnId = randomUUID();
     try {
       const stance = await bot.kernel.handleUserInput({
@@ -88,7 +157,12 @@ export function createHttpApp(bot: WebBot): Hono {
   });
 
   app.post("/api/sessions/:id/barge-in", async (c) => {
-    await bot.gate.onUserBargeIn(c.req.param("id"));
+    const body = (await c.req.json().catch(() => ({}))) as { actualSpokenText?: unknown };
+    // 渠道实际已播文本优先；未传时由表达层回退到服务端已推送缓冲。
+    const actualSpokenText = typeof body.actualSpokenText === "string"
+      ? body.actualSpokenText
+      : undefined;
+    await bot.gate.onUserBargeIn(c.req.param("id"), actualSpokenText);
     return c.json({ ok: true });
   });
 
@@ -97,21 +171,41 @@ export function createHttpApp(bot: WebBot): Hono {
     return c.json({ ok: true });
   });
 
-  app.get("/api/capabilities", (c) => {
-    const capabilities = bot.registry.listRouterCards().map((card) => {
-      const spec = bot.registry.getSpec(card.capId);
-      return {
-        capId: card.capId,
-        domain: card.domain,
-        summaryForRouter: card.summaryForRouter,
-        latencyTier: card.latencyTier,
-        defaultPosture: card.defaultPosture,
-        transportType: spec.transport.type,
-        cancellable: spec.executionPolicy.cancellable,
-        timeoutMs: spec.executionPolicy.timeoutMs,
-      };
+  app.get("/api/capabilities", (c) => c.json({ capabilities: describeCapabilities(bot) }));
+
+  app.post("/api/capabilities/reload", async (c) => {
+    const outcome = await bot.reloadCapabilities();
+    const capabilities = describeCapabilities(bot);
+    if (!outcome.ok) {
+      return c.json(
+        {
+          error: outcome.error,
+          hint: "已保留旧配置与旧连接；修正 config/capabilities.yaml 后重试。",
+          capabilities,
+        },
+        422,
+      );
+    }
+    return c.json({ ok: true, changed: outcome.changed ?? false, capabilities });
+  });
+
+  app.get("/api/artifacts/:id", async (c) => {
+    const artifactId = c.req.param("id");
+    // 第一道防线：id 只能落在安全字符集内，路径穿越在到达存储层之前就被拒绝。
+    if (!SAFE_ARTIFACT_ID_PATTERN.test(artifactId)) {
+      return c.json({ error: "artifactId 非法" }, 400);
+    }
+    const artifact = await bot.artifacts.read(artifactId);
+    if (artifact === null) {
+      return c.json({ error: "产物不存在" }, 404);
+    }
+    return new Response(artifact.bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": artifact.mimeType,
+        "Cache-Control": "private, max-age=3600",
+      },
     });
-    return c.json({ capabilities });
   });
 
   app.get("/api/stream", (c) => {
@@ -123,6 +217,7 @@ export function createHttpApp(bot: WebBot): Hono {
           .writeSSE({ event: "heartbeat", data: JSON.stringify({ at: new Date().toISOString() }) })
           .catch(() => undefined);
       };
+      // 先订阅再写首帧：快照读取期间产生的事件不会丢。
       const unsubscribe = bot.bus.subscribe(sessionId, (event) => {
         void stream
           .writeSSE({ event: event.type, data: JSON.stringify(event) })
@@ -135,7 +230,23 @@ export function createHttpApp(bot: WebBot): Hono {
       });
       // 连接后立即写首帧：开发代理（Vite）会缓冲响应头直到第一个数据块，
       // 不写首帧时浏览器里的 EventSource 要等第一次心跳才进入 Connected。
-      writeHeartbeat();
+      await stream.writeSSE({
+        event: "heartbeat",
+        data: JSON.stringify({ at: new Date().toISOString() }),
+      });
+      // 紧接一帧 snapshot：消除“前端连上 SSE”与“前端拉到 /state”之间的竞态丢帧窗口。
+      // 前端按 stateVersion 幂等应用，因此它与随后的增量事件可以任意交错。
+      const mindState = await bot.mindStates.get(sessionId);
+      await stream.writeSSE({
+        event: "snapshot",
+        data: JSON.stringify({
+          sessionId,
+          stateVersion: mindState.stateVersion,
+          mindState,
+          workers: bot.workers.listActiveActions(sessionId),
+          at: new Date().toISOString(),
+        }),
+      });
       // 连接生命周期由 onAbort 结束；这里永不 resolve。
       await new Promise<void>(() => undefined);
     });

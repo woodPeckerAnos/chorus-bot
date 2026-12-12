@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   createTurnLatencyTrace,
+  DEFAULT_MAX_FACTS_RETAINED,
+  DEFAULT_MAX_SUMMARY_CHARS,
   getCurrentTurnTrace,
   runWithTurnTrace,
   SparkUrgencySchema,
@@ -109,6 +111,11 @@ export class DefaultSilentKernel implements SilentKernel {
           recentTurns,
           activeActions: activeBefore.map(({ actionId, capId, intent }) => ({ actionId, capId, intent })),
           routerCards: this.registry.listRouterCards(),
+          // 已登记但探活降级的能力不在名片里；显式告知 Step 0，才能把“用户要的能力
+          // 暂时挂了”转成 missingCapabilities，而不是盲目派发必败任务。
+          ...(this.registry.listUnavailableCards === undefined
+            ? {}
+            : { unavailableCapabilities: this.registry.listUnavailableCards() }),
         }),
         this.prefetchAll(params.sessionId, params.userText),
       ]);
@@ -246,22 +253,29 @@ export class DefaultSilentKernel implements SilentKernel {
         ? projector.projectToSpark(update, artifactUrl)
         : null;
 
+      // 环形覆盖：长网页/多步检索会把旧事实越堆越多，直接拉高下一轮 Talker 的
+      // Prefill 耗时。保留条数按能力配置（默认 5），50 只是防御性硬上限。
+      const retention = Math.min(
+        50,
+        spec.projectionRule.maxFactsRetained ?? DEFAULT_MAX_FACTS_RETAINED,
+      );
       const mindState = await this.mindStates.update(sessionId, (current) => {
         let verifiedFacts = current.verifiedFacts;
         let pendingSparks = current.pendingSparks;
         if (update.status === "FAILED") {
           verifiedFacts = deduplicate([
             ...verifiedFacts,
-            `能力 ${update.capId} 执行失败：${update.summary}`,
-          ]).slice(-50);
+            `能力 ${update.capId} 执行失败：${clipFact(update.summary)}`,
+          ]).slice(-retention);
         } else if (spec.projectionRule.targetSlot === "verified_facts") {
           verifiedFacts = deduplicate([
             ...verifiedFacts,
             ...projectedFacts.facts,
-          ]).slice(-50);
+          ]).slice(-retention);
         }
         if (spark !== null && update.status !== "FAILED") {
-          pendingSparks = [...pendingSparks.filter((item) => item.sparkId !== spark.sparkId), spark];
+          pendingSparks = [...pendingSparks.filter((item) => item.sparkId !== spark.sparkId), spark]
+            .slice(-retention);
         }
         return {
           ...current,
@@ -498,6 +512,14 @@ export class DefaultSilentKernel implements SilentKernel {
 
 function deduplicate(values: readonly string[]): string[] {
   return [...new Set(values)];
+}
+
+/** 失败摘要会原样进入事件日志与 MindState；按码点截断，避免长响应体撑爆上下文。 */
+function clipFact(text: string, maxChars: number = DEFAULT_MAX_SUMMARY_CHARS): string {
+  const characters = Array.from(text.trim());
+  return characters.length <= maxChars
+    ? characters.join("")
+    : `${characters.slice(0, maxChars).join("")}…（已截断）`;
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

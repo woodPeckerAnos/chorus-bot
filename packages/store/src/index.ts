@@ -3,4 +3,7 @@ export * from "./interfaces.js";
 export * from "./local-artifact-store.js";
 export * from "./memory-event-log.js";
 export * from "./memory-state-store.js";
+export * from "./session-registry.js";
+export * from "./sqlite-database.js";
 export * from "./sqlite-event-log.js";
+export * from "./sqlite-state-store.js";

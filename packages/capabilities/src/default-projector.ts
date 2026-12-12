@@ -1,8 +1,9 @@
-import type {
-  CapabilityManifestItem,
-  ResultProjector,
-  SparkItem,
-  WorkerStepUpdate,
+import {
+  DEFAULT_MAX_SUMMARY_CHARS,
+  type CapabilityManifestItem,
+  type ResultProjector,
+  type SparkItem,
+  type WorkerStepUpdate,
 } from "@chorus-bot/contracts";
 
 type ProjectionRule = CapabilityManifestItem["projectionRule"];
@@ -129,6 +130,52 @@ export function limitSummary(summary: string, maxSummaryTokens: number): string 
   return normalized.slice(0, end);
 }
 
+/** 硬字符截断的固定后缀；前端与测试都据此识别“内容未完整”。 */
+export const TRUNCATION_SUFFIX = "…（已截断）";
+
+const DATA_URL_SOURCE = "data:[a-zA-Z0-9][\\w.+-]*\\/[\\w.+-]+;base64,[A-Za-z0-9+/=]+(?:\\s+[A-Za-z0-9+/=]+)*";
+const LONG_BASE64_SOURCE = "(?:[A-Za-z0-9+/]{4}){64,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?";
+const HTML_BLOCK_SOURCE = "<(script|style)\\b[^>]*>[\\s\\S]*?<\\/\\1>";
+const HTML_TAG_SOURCE = "<\\/?[a-zA-Z][^>]{0,400}>";
+const LOCAL_ARTIFACT_URL_PATTERN = /^\/api\/artifacts\/[A-Za-z0-9_-]+$/u;
+
+/**
+ * 写入 MindState 之前的清洗：剔除 Base64 残留串与大段 HTML 标签。
+ *
+ * 社区 MCP 常把 data URL、整页 HTML 或超长 Base64 直接塞进文本；这些内容既不能
+ * 当事实，也会把下一轮 Talker 的 Prefill 撑爆，因此在这里统一去掉。
+ */
+export function sanitizeProjectedText(text: string): string {
+  return text
+    .replace(new RegExp(HTML_BLOCK_SOURCE, "giu"), " ")
+    .replace(new RegExp(HTML_TAG_SOURCE, "gu"), " ")
+    .replace(new RegExp(DATA_URL_SOURCE, "gu"), " ")
+    .replace(new RegExp(LONG_BASE64_SOURCE, "gu"), " ")
+    .replace(/[ \t]+/gu, " ")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
+/** 按 Unicode 码点硬截断；超长时以固定后缀收尾，绝不在代理对中间切开。 */
+export function truncateChars(text: string, maxChars: number): string {
+  const characters = Array.from(text);
+  if (characters.length <= maxChars) return text;
+  return `${characters.slice(0, Math.max(0, maxChars)).join("")}${TRUNCATION_SUFFIX}`;
+}
+
+/**
+ * Spark 卡片只会渲染同源产物或 https 图片；其他协议（javascript:、data:、http:）
+ * 一律丢弃，避免把第三方返回的任意链接直接塞进前端。
+ */
+export function isAllowedArtifactUrl(url: string): boolean {
+  if (LOCAL_ARTIFACT_URL_PATTERN.test(url)) return true;
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function copyRule(rule: ProjectionRule): ProjectionRule {
   return {
     ...rule,
@@ -156,6 +203,13 @@ export class DefaultResultProjector implements ResultProjector {
     this.#createSparkId = options.createSparkId ?? ((update) => `${update.capId}:${update.actionId}`);
   }
 
+  /** 清洗 → token 预算 → 硬字符上限；投影出的每条线索都必须是精简可读文本。 */
+  #summarize(summary: string): string {
+    const cleaned = sanitizeProjectedText(summary);
+    const tokenLimited = limitSummary(cleaned, this.#rule.maxSummaryTokens);
+    return truncateChars(tokenLimited, this.#rule.maxSummaryChars ?? DEFAULT_MAX_SUMMARY_CHARS);
+  }
+
   public projectToFacts(update: WorkerStepUpdate): {
     facts: readonly string[];
     passthroughSlots: Readonly<Record<string, string>>;
@@ -164,7 +218,7 @@ export class DefaultResultProjector implements ResultProjector {
       return { facts: Object.freeze([]), passthroughSlots: Object.freeze({}) };
     }
 
-    const summary = limitSummary(update.summary, this.#rule.maxSummaryTokens);
+    const summary = this.#summarize(update.summary);
     const facts =
       this.#rule.targetSlot === "verified_facts" && summary.length > 0
         ? Object.freeze([summary])
@@ -200,17 +254,20 @@ export class DefaultResultProjector implements ResultProjector {
       return null;
     }
 
-    const summary = limitSummary(update.summary, this.#rule.maxSummaryTokens);
+    const summary = this.#summarize(update.summary);
     if (summary.length === 0) {
       return null;
     }
 
     const embeddedArtifactUrl = update.rawPayload?.["artifactUrl"];
-    const resolvedArtifactUrl =
-      artifactUrl ??
-      (this.#rule.storeArtifact && typeof embeddedArtifactUrl === "string"
+    const candidate = artifactUrl
+      ?? (this.#rule.storeArtifact && typeof embeddedArtifactUrl === "string"
         ? embeddedArtifactUrl
         : undefined);
+    // 只有通过协议白名单的短链接才进入 Spark；其余一律不带 artifactUrl。
+    const resolvedArtifactUrl = candidate !== undefined && isAllowedArtifactUrl(candidate)
+      ? candidate
+      : undefined;
 
     return {
       sparkId: this.#createSparkId(update),

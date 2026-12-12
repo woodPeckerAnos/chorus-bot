@@ -149,9 +149,24 @@ const messages: ChatMessage[] = [
 ];
 
 const sessions: SessionInfo[] = [
-  { sessionId: SESSION_ID, createdAt: at(10, 0, 0), lastActivity: Date.parse(at(10, 24, 15)) },
-  { sessionId: "Memory Recall", createdAt: at(9, 30, 0), lastActivity: Date.parse(at(9, 50, 0)) },
-  { sessionId: "Barge-in Test", createdAt: at(9, 0, 0), lastActivity: Date.parse(at(9, 20, 0)) },
+  {
+    sessionId: SESSION_ID,
+    createdAt: at(10, 0, 0),
+    lastActivity: Date.parse(at(10, 24, 15)),
+    updatedAt: at(10, 24, 15),
+  },
+  {
+    sessionId: "Memory Recall",
+    createdAt: at(9, 30, 0),
+    lastActivity: Date.parse(at(9, 50, 0)),
+    updatedAt: at(9, 50, 0),
+  },
+  {
+    sessionId: "Barge-in Test",
+    createdAt: at(9, 0, 0),
+    lastActivity: Date.parse(at(9, 20, 0)),
+    updatedAt: at(9, 20, 0),
+  },
 ];
 
 const capabilities: CapabilityInfo[] = [
@@ -164,6 +179,13 @@ const capabilities: CapabilityInfo[] = [
     transportType: "mcp_streamable_http",
     cancellable: true,
     timeoutMs: 10_000,
+    state: "HEALTHY",
+    enabled: true,
+    requiredEnvVars: ["CHORUS_SEARCH_API_KEY"],
+    missingEnvVars: [],
+    exposedTools: ["search_news", "search_quotes"],
+    latencyMs: 182,
+    lastCheckedAt: at(10, 24, 16),
   },
   {
     capId: "image_studio",
@@ -174,6 +196,13 @@ const capabilities: CapabilityInfo[] = [
     transportType: "mcp_stdio",
     cancellable: true,
     timeoutMs: 45_000,
+    state: "HEALTHY",
+    enabled: true,
+    requiredEnvVars: [],
+    missingEnvVars: [],
+    exposedTools: ["draw_image"],
+    latencyMs: 640,
+    lastCheckedAt: at(10, 24, 16),
   },
 ];
 
@@ -190,6 +219,11 @@ const state: State = {
   workers: [{ actionId: "act_image_1", capId: "creative_image_gen" }],
   events,
   capabilities,
+  capabilitySummary: { total: 2, healthy: 2, degraded: 0, disabled: 0, items: capabilities },
+  reloadingCapabilities: false,
+  capabilityReloadError: null,
+  coalesceMs: 900,
+  sparkArtifactUrls: {},
   sending: false,
   sendError: null,
   turnErrors: [],
@@ -204,8 +238,10 @@ const store: Store = {
   activate: noop,
   createAndActivate: noopAsync,
   send: noopAsync,
+  setCoalesceMs: noop,
   bargeIn: noopAsync,
   abortWorker: noopAsync,
+  reloadCapabilities: noopAsync,
 };
 
 export default function FixtureStoreProvider({ children }: { children: ReactNode }) {

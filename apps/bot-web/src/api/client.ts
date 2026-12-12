@@ -1,5 +1,7 @@
 import type {
   ActiveActionRef,
+  CapabilitiesStatusSummary,
+  CapabilityHealthState,
   CapabilityInfo,
   DomainEvent,
   LlmProfileInfo,
@@ -8,15 +10,29 @@ import type {
   StanceFrame,
 } from "../types";
 
+interface ErrorBody {
+  error?: string;
+  hint?: string;
+}
+
+function describeFailure(status: number, body: ErrorBody): string {
+  const detail = body.hint !== undefined ? `${body.error}（${body.hint}）` : body.error;
+  return detail ?? `请求失败：HTTP ${status}`;
+}
+
+/** 非 JSON 响应（代理 502/HTML 错误页）不应盖掉 HTTP 状态码。 */
+async function readJson<T>(response: Response): Promise<T> {
+  return (await response.json().catch(() => ({}))) as T;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     headers: { "content-type": "application/json" },
     ...init,
   });
-  const body = (await response.json()) as T & { error?: string; hint?: string };
+  const body = (await response.json()) as T & ErrorBody;
   if (!response.ok) {
-    const detail = body.hint !== undefined ? `${body.error}（${body.hint}）` : body.error;
-    throw new Error(detail ?? `请求失败：HTTP ${response.status}`);
+    throw new Error(describeFailure(response.status, body));
   }
   return body;
 }
@@ -26,6 +42,8 @@ export interface HealthInfo {
   llmConfigured: boolean;
   /** 各档位实际解析到的 provider/model/端点；后端启动时已 fail-fast 校验。 */
   llm: { profiles: LlmProfileInfo[] };
+  /** 能力健康摘要：总数 / 各状态计数 / 最近一次重载时间与错误。 */
+  capabilities: CapabilitiesStatusSummary;
 }
 
 export function fetchHealth(): Promise<HealthInfo> {
@@ -55,20 +73,78 @@ export function fetchWorkers(sessionId: string): Promise<{ workers: ActiveAction
   return request(`/api/sessions/${encodeURIComponent(sessionId)}/workers`);
 }
 
-export function sendMessage(
-  sessionId: string,
-  text: string,
-): Promise<{ turnId: string; stance: StanceFrame }> {
-  return request(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
-    method: "POST",
-    body: JSON.stringify({ text }),
-  });
+const HEALTH_STATES: readonly CapabilityHealthState[] = ["HEALTHY", "DEGRADED", "DISABLED"];
+
+/**
+ * 能力条目归一化：探活字段是本次新增的契约，后端灰度期间可能缺省。缺省时按
+ * “启用且健康”降级，让面板只依赖必然存在的字段，不因 undefined 崩溃。
+ */
+function normalizeCapability(cap: CapabilityInfo): CapabilityInfo {
+  const enabled = cap.enabled !== false;
+  const state: CapabilityHealthState = HEALTH_STATES.includes(cap.state)
+    ? cap.state
+    : enabled
+      ? "HEALTHY"
+      : "DISABLED";
+  return {
+    ...cap,
+    state,
+    enabled,
+    requiredEnvVars: cap.requiredEnvVars ?? [],
+    missingEnvVars: cap.missingEnvVars ?? [],
+    exposedTools: cap.exposedTools ?? [],
+    lastCheckedAt: cap.lastCheckedAt ?? "",
+  };
 }
 
-export function bargeIn(sessionId: string): Promise<{ ok: boolean }> {
+function normalizeCapabilities(value: unknown): CapabilityInfo[] {
+  return Array.isArray(value) ? (value as CapabilityInfo[]).map(normalizeCapability) : [];
+}
+
+/**
+ * 发消息。两种成功状态都按 response.status 判定（202 不走 !response.ok 的抛错分支）：
+ * 202 = 已进入聚合窗、turn 尚未创建；200 = 同步路径当场返回 StanceFrame。
+ * 渲染一律由 SSE 驱动，这里返回的 stance 不参与界面更新。
+ */
+export type SendMessageResult =
+  | { status: 202; messageId: string }
+  | { status: 200; turnId: string; stance: StanceFrame };
+
+interface SendMessageBody extends ErrorBody {
+  messageId?: string;
+  turnId?: string;
+  stance?: StanceFrame;
+}
+
+export async function sendMessage(
+  sessionId: string,
+  text: string,
+  coalesceMs: number,
+): Promise<SendMessageResult> {
+  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text, coalesceMs }),
+  });
+  const body = await readJson<SendMessageBody>(response);
+  if (response.status === 202) {
+    return { status: 202, messageId: body.messageId ?? "" };
+  }
+  if (response.status === 200) {
+    if (body.turnId !== undefined && body.stance !== undefined) {
+      return { status: 200, turnId: body.turnId, stance: body.stance };
+    }
+    throw new Error("发送失败：服务端未返回 turnId / stance（HTTP 200）");
+  }
+  // 400（空文本）/ 502（同步路径失败）。
+  throw new Error(describeFailure(response.status, body));
+}
+
+/** 打断当前播报。actualSpokenText 是流式气泡已渲染的文本，用于后端截断对账；没有则不传。 */
+export function bargeIn(sessionId: string, actualSpokenText?: string): Promise<{ ok: boolean }> {
   return request(`/api/sessions/${encodeURIComponent(sessionId)}/barge-in`, {
     method: "POST",
-    body: "{}",
+    body: JSON.stringify(actualSpokenText === undefined ? {} : { actualSpokenText }),
   });
 }
 
@@ -79,6 +155,36 @@ export function abortWorker(actionId: string): Promise<{ ok: boolean }> {
   });
 }
 
-export function fetchCapabilities(): Promise<{ capabilities: CapabilityInfo[] }> {
-  return request("/api/capabilities");
+export async function fetchCapabilities(): Promise<{ capabilities: CapabilityInfo[] }> {
+  const body = await request<{ capabilities?: unknown }>("/api/capabilities");
+  return { capabilities: normalizeCapabilities(body.capabilities) };
+}
+
+export interface ReloadCapabilitiesResult {
+  ok: boolean;
+  error?: string;
+  hint?: string;
+  capabilities: CapabilityInfo[];
+}
+
+/**
+ * 重新探活并重载能力。422（重载失败、后端保留旧连接）不抛异常：返回 ok=false
+ * 与后端回传的旧清单，由调用方刷新列表并展示 error。其他失败状态照常抛出。
+ */
+export async function reloadCapabilities(): Promise<ReloadCapabilitiesResult> {
+  const response = await fetch("/api/capabilities/reload", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  const body = await readJson<ErrorBody & { capabilities?: unknown }>(response);
+  if (response.status === 200 || response.status === 422) {
+    return {
+      ok: response.status === 200,
+      ...(body.error === undefined ? {} : { error: body.error }),
+      ...(body.hint === undefined ? {} : { hint: body.hint }),
+      capabilities: normalizeCapabilities(body.capabilities),
+    };
+  }
+  throw new Error(describeFailure(response.status, body));
 }

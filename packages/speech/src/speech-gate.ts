@@ -72,7 +72,11 @@ export interface MindStateUpdatedInput {
 export interface SpeechGate {
   onStanceFrame(input: StanceFrameInput): Promise<void>;
   onMindStateUpdated(input: MindStateUpdatedInput): Promise<void>;
-  onUserBargeIn(sessionId: string): Promise<void>;
+  /**
+   * 用户打断。actualSpokenText 是渠道实际已经播出的文本（语音端截断对账）；
+   * 传入时优先于服务端已推送缓冲，未传时回退到服务端缓冲。
+   */
+  onUserBargeIn(sessionId: string, actualSpokenText?: string): Promise<void>;
   onIdleTick(
     sessionId: string,
     idleMs: number,
@@ -157,9 +161,14 @@ interface SessionState {
   latestUserText: string | undefined;
   pendingHold: PendingHold | undefined;
   active: ActiveUtterance | undefined;
+  /** barge-in 时渠道回传的实际已播文本；只对当时活跃的 utterance 生效一次。 */
+  bargeInOverride: { readonly utteranceId: string; readonly text: string } | undefined;
   readonly consumedSparkIds: Set<string>;
   readonly deliveredUtteranceIds: Set<string>;
 }
+
+/** 渠道回传的文本来自客户端，必须限长才能进入事件日志与长期记忆。 */
+const MAX_BARGE_IN_TEXT_CHARS = 20_000;
 
 const defaultScheduler: SpeechScheduler = {
   setTimeout(callback, timeoutMs) {
@@ -391,9 +400,16 @@ export class DefaultSpeechGate implements SpeechGate {
     });
   }
 
-  public onUserBargeIn(sessionId: string): Promise<void> {
+  public onUserBargeIn(sessionId: string, actualSpokenText?: string): Promise<void> {
     return this.enqueue(sessionId, async (session) => {
       this.clearPendingHold(session);
+      const active = session.active;
+      session.bargeInOverride = actualSpokenText !== undefined && active !== undefined
+        ? {
+            utteranceId: active.utteranceId,
+            text: Array.from(actualSpokenText).slice(0, MAX_BARGE_IN_TEXT_CHARS).join(""),
+          }
+        : undefined;
       // generation 在 cancelActive 内递增。旧流即使在 abort 后又产出一个
       // chunk，也会在 await 后的 token 检查处退出，不能再 push/finish。
       await this.cancelActive(session, "USER_BARGE_IN");
@@ -467,6 +483,7 @@ export class DefaultSpeechGate implements SpeechGate {
         latestUserText: undefined,
         pendingHold: undefined,
         active: undefined,
+        bargeInOverride: undefined,
         consumedSparkIds: new Set<string>(),
         deliveredUtteranceIds: new Set<string>(),
       };
@@ -869,10 +886,20 @@ export class DefaultSpeechGate implements SpeechGate {
     }
     session.deliveredUtteranceIds.add(active.utteranceId);
     session.deliveredUtteranceIds.add(result.utteranceId);
+    // 截断对账：渠道回传的实际已播文本优先于服务端已推送缓冲，保证
+    // BotSpokeEvent 与用户真正听到/看到的内容一致。
+    const override = session.bargeInOverride;
+    const actualSpokenText = override !== undefined
+      && (override.utteranceId === active.utteranceId || override.utteranceId === result.utteranceId)
+      ? override.text
+      : result.actualSpokenText;
+    if (override !== undefined && override.utteranceId === active.utteranceId) {
+      session.bargeInOverride = undefined;
+    }
     await this.onBotSpoke({
       sessionId: active.sessionId,
       turnId: result.turnId,
-      actualSpokenText: result.actualSpokenText,
+      actualSpokenText,
       wasInterrupted,
       consumedSparkIds: active.consumedSparkIds,
     });

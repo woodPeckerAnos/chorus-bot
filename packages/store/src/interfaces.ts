@@ -56,11 +56,15 @@ export interface StoredArtifact {
 
 export interface ArtifactStore {
   save(input: SaveArtifactInput): Promise<StoredArtifact>;
-}
 
-export interface LocalArtifactStoreOptions {
-  /** 本地存储根目录；artifact 会按 sessionId 分目录保存。 */
-  readonly directory: string;
-  /** 公开 URL 前缀，默认 /artifacts。 */
-  readonly publicBaseUrl?: string;
+  /**
+   * 按 artifactId 读回字节与真实 mimeType；查无此物时返回 null。
+   *
+   * 可选：只实现 save 的存储（以及既有测试替身）不必实现它，消费方必须
+   * 先判断方法是否存在，不能假设任何 ArtifactStore 都能读回内容。
+   */
+  read?(artifactId: string): Promise<{
+    readonly bytes: Uint8Array;
+    readonly mimeType: string;
+  } | null>;
 }

@@ -35,10 +35,11 @@ export type ServerEvent =
       readonly sessionId: string;
       readonly turnId: string;
       /**
+       * ingress：聚合窗到期后派发失败（本轮不会有真实回复）；
        * step0：快核调用失败，已降级为确定性 DIRECT（本轮仍会回复）；
        * speech：Talker 生成或渠道交付失败（本轮不会有真实回复）。
        */
-      readonly stage: "step0" | "speech";
+      readonly stage: "ingress" | "step0" | "speech";
       readonly message: string;
       /** 上游响应体 / 模型原始输出 / cause 链，已截断；可能缺省。 */
       readonly detail?: string;
@@ -75,6 +76,11 @@ export class EventBus {
       listeners.delete(listener);
       if (listeners.size === 0) this.#subscribers.delete(sessionId);
     };
+  }
+
+  /** 当前订阅者数量；组合根据此判断会话是否仍有活跃的 SSE 连接。 */
+  public subscriberCount(sessionId: string): number {
+    return this.#subscribers.get(sessionId)?.size ?? 0;
   }
 
   public publish(sessionId: string, event: ServerEvent): void {

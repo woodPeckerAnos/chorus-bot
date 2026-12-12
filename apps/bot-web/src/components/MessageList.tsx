@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useStore } from "../store";
+import { ArtifactPreview } from "./ArtifactPreview";
 import { MicroLabels } from "./MicroLabels";
 
 /** 气泡时间戳：10:24:15 AM */
@@ -109,6 +110,10 @@ export function MessageList() {
                     <span className="mt-2 inline-block rounded-chip border border-terra-border bg-terra-bg px-2 py-px align-middle text-[11px] text-terra-text">
                       truncated
                     </span>
+                  )}
+                  {/* 本条回复消费的 Spark 产物：图片直出，其余退化为链接。 */}
+                  {message.artifactUrl !== undefined && (
+                    <ArtifactPreview url={message.artifactUrl} fallback="link" />
                   )}
                 </div>
                 <MicroLabels turnId={message.turnId} />

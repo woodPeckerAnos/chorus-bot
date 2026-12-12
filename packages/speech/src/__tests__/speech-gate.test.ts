@@ -575,6 +575,58 @@ describe("DefaultSpeechGate", () => {
     await gate.dispose();
   });
 
+  it("barge-in 回传 actualSpokenText 时以渠道实际已播文本对账，且不泄漏到下一条", async () => {
+    const first = async function* (request: TalkerRequest): AsyncIterable<string> {
+      yield "已播出。";
+      await new Promise<void>((resolve) => {
+        request.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      yield "尚未播出。";
+    };
+    const talker = new MockTalker([first, ["新的回答。"]]);
+    const { gate, deliveries } = createGate(talker);
+
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      userText: "问题",
+      stance: makeStance({ posture: "BRIDGE" }),
+      mindState: makeMindState(),
+    });
+    await vi.waitFor(() => expect(talker.requests).toHaveLength(1));
+
+    // 语音端只播出了前三个字；服务端缓冲里的“已播出。”被渠道回传文本覆盖。
+    await gate.onUserBargeIn("session-1", "已播出");
+    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+    expect(deliveries[0]).toMatchObject({ actualSpokenText: "已播出", wasInterrupted: true });
+
+    // 覆盖只对被打断的那条 utterance 生效一次。
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      userText: "新问题",
+      stance: makeStance({ turnId: "turn-2", stateVersion: 2 }),
+      mindState: makeMindState({ stateVersion: 2 }),
+    });
+    await vi.waitFor(() => expect(deliveries).toHaveLength(2));
+    expect(deliveries[1]).toMatchObject({ actualSpokenText: "新的回答。", wasInterrupted: false });
+    await gate.dispose();
+  });
+
+  it("没有活跃 utterance 时忽略回传文本，不影响后续交付", async () => {
+    const talker = new MockTalker([["回答。"]]);
+    const { gate, deliveries } = createGate(talker);
+
+    await gate.onUserBargeIn("session-1", "上一轮残留文本");
+    await gate.onStanceFrame({
+      sessionId: "session-1",
+      userText: "问题",
+      stance: makeStance(),
+      mindState: makeMindState(),
+    });
+    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+    expect(deliveries[0]?.actualSpokenText).toBe("回答。");
+    await gate.dispose();
+  });
+
   it("idle 阈值来自 gateway，逐 Spark 消费并回报实际 SparkIds", async () => {
     const talker = new MockTalker([["空闲进展一。"], ["空闲进展二。"]]);
     const { gate, deliveries } = createGate(talker);

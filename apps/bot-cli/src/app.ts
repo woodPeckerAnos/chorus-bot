@@ -17,8 +17,9 @@ import { MemorySidecar } from "@chorus-bot/plugin-memory";
 import { DefaultSpeechGate, LlmTalker } from "@chorus-bot/speech";
 import {
   LocalArtifactStore,
-  MemoryStateStore,
+  openChorusDatabase,
   SqliteEventLog,
+  SqliteMindStateStore,
 } from "@chorus-bot/store";
 import { createModelRouter } from "./model-router.js";
 import { TextChannelGateway } from "./text-channel.js";
@@ -52,11 +53,13 @@ export async function createCliBot(options: CliBotOptions) {
   registry.registerSidecar(memory);
   registry.registerSidecar(new EmotionSidecar());
 
-  const eventLog = new SqliteEventLog(resolve(options.dataDirectory, "events.db"));
-  const mindStates = new MemoryStateStore();
+  // 组合根只开一条连接：事件日志、MindState 与产物索引必须看到彼此的写入。
+  const database = openChorusDatabase(resolve(options.dataDirectory, "chorus.db"));
+  const eventLog = new SqliteEventLog(database);
+  const mindStates = new SqliteMindStateStore(database);
   const artifacts = new LocalArtifactStore({
     directory: resolve(options.dataDirectory, "artifacts"),
-    publicBaseUrl: "/artifacts",
+    database,
   });
   const workers = new DefaultWorkerPool(registry, { artifactStore: artifacts });
   const orchestrator = new DefaultSlowOrchestrator(llm, registry, workers);
@@ -98,7 +101,7 @@ export async function createCliBot(options: CliBotOptions) {
     dispose: async () => {
       await gate.dispose();
       memory.dispose();
-      eventLog.close();
+      database.close();
     },
   };
 }

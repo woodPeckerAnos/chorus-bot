@@ -22,6 +22,8 @@ export interface WebChannelGatewayOptions {
   readonly telemetry: TelemetryRecorder;
   /** 与内核 prefetchTimeoutMs 对齐，仅用于遥测展示。 */
   readonly prefetchBudgetMs: number;
+  /** 冷场多久后允许主动推送 Spark；默认 15000ms。 */
+  readonly idlePushThresholdMs?: number;
 }
 
 /**
@@ -34,7 +36,7 @@ export interface WebChannelGatewayOptions {
 export class WebChannelGateway implements ChannelGateway {
   public readonly channelId = "web-text";
   public readonly modality = "text" as const;
-  public readonly idlePushThresholdMs = 15_000;
+  public readonly idlePushThresholdMs: number;
 
   readonly #bus: EventBus;
   readonly #telemetry: TelemetryRecorder;
@@ -46,6 +48,7 @@ export class WebChannelGateway implements ChannelGateway {
     this.#bus = options.bus;
     this.#telemetry = options.telemetry;
     this.#prefetchBudgetMs = options.prefetchBudgetMs;
+    this.idlePushThresholdMs = options.idlePushThresholdMs ?? 15_000;
   }
 
   public async beginUtterance(utteranceId: string, turnId: string): Promise<void> {

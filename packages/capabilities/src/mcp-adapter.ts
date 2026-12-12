@@ -29,6 +29,9 @@ export interface McpClientLike {
     options?: McpRequestOptions,
   ): Promise<unknown>;
   close(): Promise<void>;
+  /** 连接池据此感知意外退出；单次连接用的适配器可以不实现。 */
+  onclose?: () => void;
+  onerror?: (error: Error) => void;
 }
 
 export interface McpAdapterOptions {
@@ -49,7 +52,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function processEnvironment(): Record<string, string> {
+export function processEnvironment(): Record<string, string> {
   return Object.fromEntries(
     Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
   );
@@ -85,14 +88,14 @@ function defaultClient(): McpClientLike {
   }) as unknown as McpClientLike;
 }
 
-function mcpTransport(spec: CapabilityManifestItem): McpTransportConfig {
+export function mcpTransport(spec: CapabilityManifestItem): McpTransportConfig {
   if (spec.transport.type === "local_ts") {
     throw new TypeError("McpAdapter cannot execute local_ts transport");
   }
   return spec.transport;
 }
 
-function toolSchemas(value: unknown, allowedTools: ReadonlySet<string>): readonly ToolJsonSchema[] {
+export function toolSchemas(value: unknown, allowedTools: ReadonlySet<string>): readonly ToolJsonSchema[] {
   if (!isRecord(value) || !Array.isArray(value["tools"])) {
     throw new Error("MCP listTools returned an invalid result");
   }

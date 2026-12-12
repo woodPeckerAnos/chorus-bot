@@ -16,6 +16,7 @@ const EVENT_TYPES = [
   "mindstate",
   "workers",
   "event.appended",
+  "snapshot",
 ] as const;
 
 /** 服务端每 3s 一帧心跳；超过该间隔仍无心跳即判定为僵尸连接并主动重连。 */

@@ -9,6 +9,8 @@ coverage/
 !.env.example
 artifacts/
 .chorus/
+# CHORUS_DATA_DIR 默认目录：chorus.db / memory.db / artifacts/
+data/
 *.db
 *.db-shm
 *.db-wal

@@ -95,4 +95,30 @@ describe("LlmTalker", () => {
     expect(interrupted.dynamicSystemContext).toContain("紧急新事实");
     expect(interrupted.messages.at(-1)?.content).toContain("主动表达");
   });
+
+  it("缺失能力时允许坦诚说明暂不可用，其余能力缺失禁令仍然生效", () => {
+    const talker = new LlmTalker(fakeClient([]), "PERSONA");
+    const request = talker.buildLlmRequest({
+      userText: "帮我画一张图",
+      stance: makeStance({ posture: "DIRECT", missingCapabilities: ["creative_image_gen"] }),
+      mindState: makeMindState(),
+      recentTurns: [],
+      signal: new AbortController().signal,
+    });
+
+    expect(request.dynamicSystemContext).toContain("本轮暂不可用的能力");
+    expect(request.dynamicSystemContext).toContain("creative_image_gen");
+    expect(request.dynamicSystemContext).toContain("暂时还用不了");
+    expect(request.dynamicSystemContext).toContain("不要说成永久没有该功能");
+    // 仍然禁止对其他能力声称“无能”。
+    expect(request.dynamicSystemContext).toContain("严禁声称自己不能");
+
+    const healthy = talker.buildLlmRequest({
+      stance: makeStance({ posture: "BRIDGE" }),
+      mindState: makeMindState(),
+      recentTurns: [],
+      signal: new AbortController().signal,
+    });
+    expect(healthy.dynamicSystemContext).not.toContain("本轮暂不可用的能力");
+  });
 });

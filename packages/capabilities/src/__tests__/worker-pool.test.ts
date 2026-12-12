@@ -231,7 +231,7 @@ describe("DefaultWorkerPool", () => {
     const artifactStore: ArtifactStore = {
       save: async (input) => {
         saved.push(input);
-        return { artifactId: "artifact-1", url: "/artifacts/artifact-1.txt" };
+        return { artifactId: "artifact-1", url: "/api/artifacts/artifact-1" };
       },
     };
     const updates: WorkerStepUpdate[] = [];
@@ -251,10 +251,37 @@ describe("DefaultWorkerPool", () => {
     expect(updates[0]?.rawPayload).toEqual({
       title: "Report",
       artifactId: "artifact-1",
-      artifactUrl: "/artifacts/artifact-1.txt",
+      artifactUrl: "/api/artifacts/artifact-1",
     });
     expect(registry.getProjector(spec.capId).projectToSpark(updates[0]!)).toMatchObject({
-      artifactUrl: "/artifacts/artifact-1.txt",
+      artifactUrl: "/api/artifacts/artifact-1",
     });
+  });
+
+  it("stores detected binary artifacts even when storeArtifact is false", async () => {
+    const spec = makeSpec("image.cap");
+    spec.projectionRule.targetSlot = "pending_sparks";
+    spec.projectionRule.storeArtifact = false;
+    const executor: CapabilityExecutor = {
+      listToolSchemas: async () => [],
+      execute: async ({ actionId, spec: currentSpec }) => ({
+        actionId,
+        capId: currentSpec.capId,
+        status: "DONE",
+        summary: "图片已生成",
+        artifact: { bytes: new Uint8Array([137, 80, 78, 71]), mimeType: "image/png" },
+      }),
+    };
+    const artifactStore: ArtifactStore = {
+      save: async () => ({ artifactId: "artifact-2", url: "/api/artifacts/artifact-2" }),
+    };
+    const updates: WorkerStepUpdate[] = [];
+    const pool = new DefaultWorkerPool(registryFor(spec, executor), { artifactStore });
+    pool.submit(submission(spec, updates));
+
+    await vi.waitFor(() => expect(updates).toHaveLength(1));
+    // 字节只进产物存储；回执里只剩短 URL。
+    expect(updates[0]?.artifact).toBeUndefined();
+    expect(updates[0]?.rawPayload).toMatchObject({ artifactUrl: "/api/artifacts/artifact-2" });
   });
 });

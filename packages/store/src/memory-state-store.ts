@@ -27,7 +27,13 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
-function createInitialMindState(sessionId: string): MindState {
+/**
+ * 新会话的空白 MindState。
+ *
+ * 导出给持久化实现复用：内存版与 SQLite 版必须给出完全一致的初始状态，
+ * 否则同一个会话从内存切到持久化（或反过来）时，状态字段会凭空多出或少掉。
+ */
+export function createInitialMindState(sessionId: string): MindState {
   return {
     sessionId,
     stateVersion: 0,

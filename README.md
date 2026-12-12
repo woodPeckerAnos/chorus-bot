@@ -180,15 +180,17 @@ export CHORUS_LLM_BASE_URL=https://api.openai.com/v1       # any OpenAI-compatib
 pnpm dev            # alias for: pnpm --filter @chorus-bot/bot-cli dev
 ```
 
-Inside the CLI: type to chat, `/state` dumps the read-only `MindState`, `/events` shows the session's domain-event count, `/exit` quits. Optional env overrides: `CHORUS_CONFIG_DIR`, `CHORUS_DATA_DIR` (defaults to `.chorus/`), `CHORUS_SESSION_ID`.
+Inside the CLI: type to chat, `/state` dumps the read-only `MindState`, `/events` shows the session's domain-event count, `/exit` quits. Optional env overrides: `CHORUS_CONFIG_DIR`, `CHORUS_DATA_DIR` (defaults to `data/`), `CHORUS_SESSION_ID`.
+
+The data directory defaults to `./data` (gitignored): SQLite main database `chorus.db` (WAL; session list, domain event log, `MindState` snapshots and the artifact index), long-term memory database `memory.db`, and the `artifacts/` directory for large blobs. Session history, state versions, artifacts and long-term memories survive process restarts.
 
 ### 3. Web Debug Console (Optional)
 
-Beyond the CLI, `apps/bot-web` offers a three-column debug workbench that exposes the kernel's internals (React + Tailwind + Vite frontend, `apps/bot-web-server` Hono + SSE backend, sharing the same `.chorus/` data as the CLI):
+Beyond the CLI, `apps/bot-web` offers a three-column debug workbench that exposes the kernel's internals (React + Tailwind + Vite frontend, `apps/bot-web-server` Hono + SSE backend, sharing the same `data/` directory as the CLI):
 
 ```bash
 pnpm dev:web-server   # backend http://localhost:8973 (override via CHORUS_WEB_PORT)
-pnpm dev:web          # frontend http://localhost:5173 (proxies /api and /artifacts)
+pnpm dev:web          # frontend http://localhost:5173 (proxies /api; artifacts are served from /api/artifacts/:id)
 ```
 
 The backend validates every profile in `config/models.yaml` at startup: a missing `apiKeyEnv` / `baseUrlEnv` environment variable aborts the process (no silent fallback to `OPENAI_API_KEY` or `https://api.openai.com/v1`). At runtime, saving `config/models.yaml` hot-reloads the routes (provider / model / endpoint / env-var names) without interrupting in-flight streams; a reload that fails validation keeps the previous routes and records the reason in `llm.reloadError` of `GET /api/health`. `POST /api/llm/reload` triggers a reload explicitly. Keys are read from the environment only at startup, so rotating a key still requires a restart. `GET /api/health` reports the provider / model / endpoint actually in effect per profile (variable names only, never key values). When Step 0 degrades or the Talker fails, the backend pushes an SSE `turn.error` event carrying the reason (including the upstream response body) so the workbench shows why a turn produced no reply.
@@ -196,6 +198,14 @@ The backend validates every profile in `config/models.yaml` at startup: a missin
 - **Left rail**: debug-session switching, mounted MCP capability indicators, SSE connection status
 - **Center stage**: streaming chat; the top bar shows the live `MindState` version and per-turn TTFT, and every bot reply carries micro-labels for posture / Step 0 / hot-memory prefetch latency
 - **Right Kernel Inspector**: `[MindState]` / `[Workers]` / `[EventLog]` tabs; `StanceFrame` with a segmented latency bar, Active Workers (one-click `Abort` for running workers via the real `AbortSignal` preemption path; settled workers show elapsed time), the `MindState` projection, and a card-based `EventLog`. The header actions expand the panel, pop it out into its own window, or close it
+
+**External MCP: pooled connections, fail-soft probing and hot reload.** Capabilities are attached over the standard MCP protocol (`config/capabilities.yaml`). `McpClientPool` reuses one handshaked connection plus its cached `tools/list` per `capId`, and stdio child `stderr` only goes to the diagnostics logger. Startup probes run concurrently: `enabled: false` → `DISABLED`; a missing `${ENV_VAR}` → `DEGRADED` (no network request, no child process); connection failure / timeout / empty `allowedTools` intersection → `DEGRADED`. Degraded capabilities are removed from the Tier 1 cards, `hasCapability()` returns `false`, and Step 0 receives an unavailable list so the Talker can honestly say the capability is temporarily unavailable instead of dispatching a doomed task—**no external MCP failure can block process startup**.
+
+- `GET /api/health` adds `capabilities` (`HEALTHY / DEGRADED / DISABLED` counts and per-capability snapshots, variable names only); `GET /api/capabilities` returns every configured capability; `POST /api/capabilities/reload` re-reads the manifest and re-probes (a YAML or Zod failure returns `422` and keeps the previous configuration and connections).
+- `POST /api/sessions/:id/messages` accepts `coalesceMs` (default `900`): `> 0` enqueues into the input coalescing window and returns `202 Accepted` immediately, merging a burst into one turn with a single Step 0; `= 0` keeps the synchronous `200 { turnId, stance }` path for debugging.
+- `GET /api/stream` sends a `snapshot` frame (`{ stateVersion, mindState, workers, at }`) right after the first `heartbeat`, closing the race between connecting and fetching state; the frontend applies it idempotently by `stateVersion`.
+- `POST /api/sessions/:id/barge-in` accepts `{ actualSpokenText }` for truncation reconciliation; `GET /api/artifacts/:id` validates the id against a safe charset and streams the raw bytes.
+- The composition root owns a `1000ms` idle tick (`onIdleTick`) and a single `close()`: stop timers → cancel workers → close MCP child processes → close SQLite.
 
 Dev preview: `http://localhost:5173/?fixture` renders the design-reference state (dev builds only, all actions are no-ops) for visual QA without an LLM key; the module is tree-shaken out of production builds.
 
@@ -212,25 +222,32 @@ capabilities:
     latencyTier: LONG
     defaultPosture: BRIDGE
     holdFallbackMs: 0        # HOLD auto-downgrade budget (schema default: 1800)
+    enabled: true            # false → DISABLED at startup, no connection is opened
     # Tier 2: Lazy-loaded by SlowOrchestrator & WorkerPool only when spawned
     transport:
       type: mcp_stdio
       command: npx
-      args: ["-y", "@mcp/image-studio"]
-      allowedTools: ["generate_image", "inpaint_image"]
+      args: ["-y", "@gongrzhe/image-gen-server"]
+      env:
+        REPLICATE_API_TOKEN: "${REPLICATE_API_TOKEN}"   # placeholders only, never values
+      allowedTools: ["generate_image"]                  # allowlist trims the exposed surface
     executionPolicy:
-      timeoutMs: 45000
+      timeoutMs: 60000
+      probeTimeoutMs: 5000   # per-capability probe budget (default 4000)
       cancellable: true
       maxRetries: 0
-      stepCheckpoint: true
+      stepCheckpoint: false
     projectionRule:
       targetSlot: pending_sparks
-      maxSummaryTokens: 80
+      maxSummaryChars: 120   # hard per-clue character cap (default 300, ends with …（已截断）)
+      maxFactsRetained: 5    # MindState ring size (default 5)
       storeArtifact: true
       passthroughFields: []
 ```
 
-When generation finishes in the background, the artifact is stored and queued as a `SparkItem`—woven naturally into the next reply or shared gently during a conversational pause.
+When generation finishes in the background, the artifact is stored (`data/artifacts/<artifact_id>.<ext>`) and queued as a `SparkItem` carrying only the short `/api/artifacts/<id>` URL—woven naturally into the next reply or shared gently during a conversational pause. Base64 payloads and data URLs are decoded and persisted by `DefaultResultProjector` + WorkerPool and never reach the event log, SSE or `MindState`.
+
+The bundled `config/capabilities.yaml` wires three mature community MCP servers: `realtime_search` (Tavily official remote MCP, needs `TAVILY_API_KEY`), `web_fetch` (`uvx mcp-server-fetch`, no key) and `creative_image_gen` (`@gongrzhe/image-gen-server`, needs `REPLICATE_API_TOKEN`); the optional `browser_inspect` (Microsoft Playwright MCP) ships with `enabled: false`.
 
 ---
 

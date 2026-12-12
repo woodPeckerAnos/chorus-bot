@@ -45,6 +45,11 @@ export interface Step0Router {
     readonly recentTurns: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
     readonly activeActions: readonly { readonly actionId: string; readonly capId: string; readonly intent: string }[];
     readonly routerCards: readonly Tier1RouterCard[];
+    /**
+     * 已登记但当前不可用的能力（探活降级 / 缺密钥 / 已禁用）。
+     * 只用于让快核把“用户要的能力暂时挂了”写成 missingCapabilities；绝不进入可规划集合。
+     */
+    readonly unavailableCapabilities?: readonly Tier1RouterCard[];
     readonly signal?: AbortSignal;
   }): Promise<Step0Decision>;
 }

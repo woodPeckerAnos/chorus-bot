@@ -429,7 +429,9 @@ export class DefaultWorkerPool implements WorkerPool {
       }
 
       try {
-        const projected = spec.projectionRule.storeArtifact
+        // 只要执行器交出了二进制（storeArtifact:true，或检测到图片/二进制块）就落盘；
+        // 落盘后 update 只保留短 artifactUrl，大块字节不会进入事件日志与 SSE。
+        const projected = update.artifact !== undefined
           ? await this.#storeArtifact(record, update)
           : update;
         // artifact 保存期间也可能发生 cancel。保存不可撤销，但至少墓碑能阻止

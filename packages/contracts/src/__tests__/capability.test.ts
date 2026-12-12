@@ -142,4 +142,40 @@ describe("CapabilityManifestItemSchema", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("keeps real-environment knobs optional and validates them when present", () => {
+    const bare = CapabilityManifestItemSchema.parse(validManifest);
+    expect(bare.enabled).toBeUndefined();
+    expect(bare.executionPolicy.probeTimeoutMs).toBeUndefined();
+    expect(bare.projectionRule.maxSummaryChars).toBeUndefined();
+    expect(bare.projectionRule.maxFactsRetained).toBeUndefined();
+
+    const configured = CapabilityManifestItemSchema.parse({
+      ...validManifest,
+      enabled: false,
+      executionPolicy: { timeoutMs: 12_000, probeTimeoutMs: 4_000 },
+      projectionRule: {
+        targetSlot: "pending_sparks",
+        maxSummaryChars: 120,
+        maxFactsRetained: 5,
+        storeArtifact: true,
+      },
+    });
+    expect(configured.enabled).toBe(false);
+    expect(configured.executionPolicy.probeTimeoutMs).toBe(4_000);
+    expect(configured.projectionRule.maxSummaryChars).toBe(120);
+    expect(configured.projectionRule.maxFactsRetained).toBe(5);
+    expect(configured.projectionRule.storeArtifact).toBe(true);
+
+    for (const invalid of [
+      { enabled: "yes" },
+      { executionPolicy: { timeoutMs: 1_000, probeTimeoutMs: 0 } },
+      { projectionRule: { targetSlot: "verified_facts", maxSummaryChars: 0 } },
+      { projectionRule: { targetSlot: "verified_facts", maxFactsRetained: 1.5 } },
+    ]) {
+      expect(
+        CapabilityManifestItemSchema.safeParse({ ...validManifest, ...invalid }).success,
+      ).toBe(false);
+    }
+  });
 });

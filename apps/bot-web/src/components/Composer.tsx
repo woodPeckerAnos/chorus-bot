@@ -1,13 +1,28 @@
-import { Mic, Paperclip, Send, Square } from "lucide-react";
+import { Mic, Paperclip, Send, Square, Timer } from "lucide-react";
 import { useState } from "react";
 import { useStore } from "../store";
 
-/** 底部悬浮胶囊输入区：Mic / 附件 / 发送（圆角方块），流式期间可一键打断。 */
+/** 聚合窗快捷档位：0ms = 每条消息独立成 Turn；900ms = 相邻消息合并（服务端默认）。 */
+const COALESCE_OPTIONS = [
+  { ms: 0, label: "0ms" },
+  { ms: 900, label: "900ms" },
+] as const;
+
+const TURN_ERROR_TITLE = {
+  step0: "Step 0 fell back to DIRECT",
+  speech: "Reply failed",
+  ingress: "Turn dispatch failed",
+} as const;
+
+/** 底部悬浮胶囊输入区：Mic / 聚合窗开关 / 附件 / 发送（圆角方块），流式期间可一键打断。 */
 export function Composer() {
-  const { state, send, bargeIn } = useStore();
+  const { state, send, setCoalesceMs, bargeIn } = useStore();
   const [draft, setDraft] = useState("");
   const anyStreaming = state.messages.some((m) => m.streaming);
   const disabled = state.activeSessionId === null || state.sending;
+  const turnError = state.turnError;
+  // step0 只是降级、本轮仍会回复（暖金提示）；speech / ingress 都是本轮没有真实回复（陶土红）。
+  const turnFailed = turnError !== null && turnError.stage !== "step0";
 
   const submit = () => {
     const text = draft.trim();
@@ -23,21 +38,20 @@ export function Composer() {
           {state.sendError}
         </div>
       )}
-      {state.turnError !== null && (
+      {turnError !== null && (
         <div
           className={`mx-auto mb-2 max-w-[660px] rounded-card border px-3 py-2 text-[12px] ${
-            state.turnError.stage === "speech"
+            turnFailed
               ? "border-terra-border bg-terra-bg text-terra-text"
               : "border-gold-border bg-gold-bg text-gold-text"
           }`}
         >
           <p className="font-medium">
-            {state.turnError.stage === "speech" ? "Reply failed" : "Step 0 fell back to DIRECT"}:{" "}
-            {state.turnError.message}
+            {TURN_ERROR_TITLE[turnError.stage]}: {turnError.message}
           </p>
-          {state.turnError.detail !== undefined && (
+          {turnError.detail !== undefined && (
             <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.5] opacity-80">
-              {state.turnError.detail}
+              {turnError.detail}
             </pre>
           )}
         </div>
@@ -58,6 +72,30 @@ export function Composer() {
           }
           className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-placeholder"
         />
+        <div
+          role="group"
+          aria-label="Input coalescing window"
+          title="Coalescing window — messages sent within the window merge into one turn (0ms = every message is its own turn)"
+          className="flex shrink-0 items-center gap-1 rounded-full border border-line-input bg-chip-soft p-[2px] text-[11px] leading-[1.2]"
+        >
+          <Timer size={13} strokeWidth={1.8} className="ml-1.5 shrink-0 text-muted" />
+          {COALESCE_OPTIONS.map((option) => {
+            const active = state.coalesceMs === option.ms;
+            return (
+              <button
+                key={option.ms}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setCoalesceMs(option.ms)}
+                className={`rounded-full px-2 py-[3px] font-medium tabular-nums transition-colors ${
+                  active ? "bg-aegean text-white" : "text-metric-text hover:text-ink"
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
         <button
           type="button"
           className="shrink-0 rounded p-1 text-metric-text transition-colors hover:text-soft"

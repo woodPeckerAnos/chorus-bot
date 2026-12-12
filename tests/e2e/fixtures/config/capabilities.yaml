@@ -1,0 +1,14 @@
+capabilities:
+  - capId: local_echo
+    domain: 本地测试
+    summaryForRouter: 不依赖外部服务的本地能力
+    latencyTier: FAST
+    defaultPosture: DIRECT
+    transport:
+      type: local_ts
+      handlerKey: e2e-local
+      allowedTools: [echo]
+    executionPolicy:
+      timeoutMs: 2000
+    projectionRule:
+      targetSlot: verified_facts

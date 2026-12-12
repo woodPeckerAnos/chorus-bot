@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { createWebBot } from "./app.js";
 import { formatErrorForConsole } from "./errors.js";
@@ -29,7 +28,8 @@ function resolveRepoRoot(): string {
 
 const repoRoot = resolveRepoRoot();
 const configDirectory = resolve(process.env["CHORUS_CONFIG_DIR"] ?? resolve(repoRoot, "config"));
-const dataDirectory = resolve(process.env["CHORUS_DATA_DIR"] ?? resolve(repoRoot, ".chorus"));
+// SQLite 主库 chorus.db、产物目录 artifacts/ 与长期记忆 memory.db 都落在这里。
+const dataDirectory = resolve(process.env["CHORUS_DATA_DIR"] ?? resolve(repoRoot, "data"));
 const port = Number(process.env["CHORUS_WEB_PORT"] ?? "8973");
 
 if (!Number.isInteger(port) || port <= 0 || port > 65535) {
@@ -55,30 +55,11 @@ try {
 
 const app = new Hono();
 app.route("/", createHttpApp(bot));
-// LocalArtifactStore 的 publicBaseUrl 是 /artifacts；落盘目录按 sessionId 分桶。
-app.use(
-  "/artifacts/*",
-  serveStatic({
-    root: bot.artifactsDirectory,
-    rewriteRequestPath: (path) => path.replace(/^\/artifacts/, ""),
-  }),
-);
-
-// 与 CLI 相同的冷场心跳：驱动 SpeechGate 的 IDLE_PUSH / Spark 破冰路径。
-const idleTimer = setInterval(() => {
-  for (const session of bot.sessions.list()) {
-    void bot.mindStates
-      .get(session.sessionId)
-      .then((state) =>
-        bot.gate.onIdleTick(session.sessionId, Date.now() - session.lastActivity, state),
-      )
-      .catch(reportError);
-  }
-}, 1000);
 
 const server = serve({ fetch: app.fetch, port }, (info) => {
   console.log(`chorus-bot Web 调试台后端已就绪：http://localhost:${info.port}`);
   console.log(`前端开发服务器：pnpm dev:web（默认 http://localhost:5173，已代理 /api）`);
+  console.log(`数据目录：${dataDirectory}（chorus.db / memory.db / artifacts/）`);
   const status = bot.llm.status();
   console.log(
     `LLM 路由（${status.source}${status.watching ? "，保存即热重载" : ""}；密钥只在启动时读取，密钥只显示变量名）：`,
@@ -90,10 +71,10 @@ const server = serve({ fetch: app.fetch, port }, (info) => {
   }
 });
 
+// 退出顺序由组合根统一负责：停 idleTick → 取消 Worker → 关 MCP 子进程 → 关 SQLite。
 const shutdown = async (): Promise<void> => {
-  clearInterval(idleTimer);
   server.close();
-  await bot.dispose();
+  await bot.close();
   process.exit(0);
 };
 process.once("SIGINT", () => void shutdown());

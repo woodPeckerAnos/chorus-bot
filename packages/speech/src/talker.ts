@@ -100,6 +100,9 @@ export function buildDynamicSystemContext(
   stance: StanceFrame,
   mindState: MindState,
 ): string {
+  // 探活降级后，用户要的能力确实不可用：此时坦诚说明“暂时用不了”才是真话，
+  // 继续套用“严禁声称不能”会让 Bot 假装能做或编造结果。
+  const missingCapabilities = stance.missingCapabilities;
   const sections = [
     "# 当前表达决策",
     `posture=${stance.posture}; interrupt=${stance.interruptCurrentSpeech ? "true" : "false"}; stateVersion=${mindState.stateVersion}; turnId=${stance.turnId}`,
@@ -107,7 +110,12 @@ export function buildDynamicSystemContext(
     interruptInstruction(stance),
     "# 动态约束",
     stance.forbidClaimingIncapacity || stance.posture === "BRIDGE"
-      ? "严禁声称自己不能、无法、查不了、没这功能、不具备能力或无法访问；不能用能力缺失作为回答。缺失能力名单只是内部调度信息，不要照读。"
+      ? [
+          "严禁声称自己不能、无法、查不了、没这功能、不具备能力或无法访问；不能用能力缺失作为回答。缺失能力名单只是内部调度信息，不要照读。",
+          ...(missingCapabilities.length > 0
+            ? ["唯一例外是“本轮暂不可用的能力”小节列出的能力：只对它们可以坦诚说明暂时用不了。"]
+            : []),
+        ].join("")
       : "不要虚假声明能力范围；只描述当前已确认的事实。",
     stance.forbidGuessingFacts || stance.posture === "BRIDGE"
       ? "严禁猜测、推测或编造事实。verifiedFacts 与已水合槽位之外的具体值都不得虚构。"
@@ -119,6 +127,12 @@ export function buildDynamicSystemContext(
     "# 最新 MindState（动态、不可缓存）",
     stableStringify(mindState),
   ];
+  if (missingCapabilities.length > 0) {
+    sections.push(
+      "# 本轮暂不可用的能力",
+      `missingCapabilities=${missingCapabilities.join(", ")}：用户本轮要求的这些能力当前确实不可用（外部服务未就绪）。应坦诚、简短地说明“暂时还用不了”，不要编造结果，不要承诺稍后自动完成，也不要说成永久没有该功能。`,
+    );
+  }
   if (stance.suggestedAngle !== undefined) {
     sections.push("# 建议表达角度", stance.suggestedAngle);
   }
