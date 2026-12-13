@@ -208,47 +208,64 @@ export function createHttpApp(bot: WebBot): Hono {
     });
   });
 
+  // 只读诊断：作用域树的元信息（存活子域、清理项与定时器标签），绝不含密钥。
+  app.get("/api/debug/scopes", (c) => c.json(bot.rootScope.snapshot()));
+
   app.get("/api/stream", (c) => {
     const sessionId = c.req.query("sessionId") ?? "web-dev";
     bot.sessions.ensure(sessionId);
     return streamSSE(c, async (stream) => {
-      const writeHeartbeat = (): void => {
-        void stream
-          .writeSSE({ event: "heartbeat", data: JSON.stringify({ at: new Date().toISOString() }) })
-          .catch(() => undefined);
-      };
-      // 先订阅再写首帧：快照读取期间产生的事件不会丢。
-      const unsubscribe = bot.bus.subscribe(sessionId, (event) => {
-        void stream
-          .writeSSE({ event: event.type, data: JSON.stringify(event) })
-          .catch(() => undefined);
-      });
-      const heartbeat = setInterval(writeHeartbeat, 3000);
-      stream.onAbort(() => {
-        unsubscribe();
-        clearInterval(heartbeat);
-      });
-      // 连接后立即写首帧：开发代理（Vite）会缓冲响应头直到第一个数据块，
-      // 不写首帧时浏览器里的 EventSource 要等第一次心跳才进入 Connected。
-      await stream.writeSSE({
-        event: "heartbeat",
-        data: JSON.stringify({ at: new Date().toISOString() }),
-      });
-      // 紧接一帧 snapshot：消除“前端连上 SSE”与“前端拉到 /state”之间的竞态丢帧窗口。
-      // 前端按 stateVersion 幂等应用，因此它与随后的增量事件可以任意交错。
-      const mindState = await bot.mindStates.get(sessionId);
-      await stream.writeSSE({
-        event: "snapshot",
-        data: JSON.stringify({
-          sessionId,
-          stateVersion: mindState.stateVersion,
-          mindState,
-          workers: bot.workers.listActiveActions(sessionId),
-          at: new Date().toISOString(),
-        }),
-      });
-      // 连接生命周期由 onAbort 结束；这里永不 resolve。
-      await new Promise<void>(() => undefined);
+      // 每条连接一个子域：订阅与心跳都登记在它名下，连接结束即整体回收；
+      // 服务端停机时 sessions 域销毁，所有 SSE 流随之立刻结束，不再阻塞优雅退出。
+      const connScope = bot.sessionsScope.fork(`sse:${sessionId}`);
+      try {
+        const writeHeartbeat = (): void => {
+          void stream
+            .writeSSE({ event: "heartbeat", data: JSON.stringify({ at: new Date().toISOString() }) })
+            .catch(() => undefined);
+        };
+        // 先订阅再写首帧：快照读取期间产生的事件不会丢。
+        connScope.effect("bus-subscribe", () => bot.bus.subscribe(sessionId, (event) => {
+          void stream
+            .writeSSE({ event: event.type, data: JSON.stringify(event) })
+            .catch(() => undefined);
+        }));
+        connScope.setInterval("sse-heartbeat", writeHeartbeat, 3000);
+        stream.onAbort(() => void connScope.dispose("client disconnected"));
+        // 连接后立即写首帧：开发代理（Vite）会缓冲响应头直到第一个数据块，
+        // 不写首帧时浏览器里的 EventSource 要等第一次心跳才进入 Connected。
+        await stream.writeSSE({
+          event: "heartbeat",
+          data: JSON.stringify({ at: new Date().toISOString() }),
+        });
+        // 停机可能与首帧交错：作用域已中止时不再读库，避免向已关闭的 SQLite 取数。
+        if (connScope.signal.aborted) return;
+        // 紧接一帧 snapshot：消除“前端连上 SSE”与“前端拉到 /state”之间的竞态丢帧窗口。
+        // 前端按 stateVersion 幂等应用，因此它与随后的增量事件可以任意交错。
+        const mindState = await bot.mindStates.get(sessionId);
+        await stream.writeSSE({
+          event: "snapshot",
+          data: JSON.stringify({
+            sessionId,
+            stateVersion: mindState.stateVersion,
+            mindState,
+            workers: bot.workers.listActiveActions(sessionId),
+            at: new Date().toISOString(),
+          }),
+        });
+        // 连接生命周期由 connScope 结束：客户端断开与服务端停机都会中止 signal。
+        // signal 可能已经 aborted，必须先判再监听，否则会永远等不到事件。
+        await new Promise<void>((resolve) => {
+          if (connScope.signal.aborted) {
+            resolve();
+            return;
+          }
+          connScope.signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      } finally {
+        // 幂等：与 onAbort / 停机路径复用同一个 dispose Promise。
+        await connScope.dispose("stream closed");
+      }
     });
   });
 

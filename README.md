@@ -233,7 +233,7 @@ capabilities:
       allowedTools: ["generate_image"]                  # allowlist trims the exposed surface
     executionPolicy:
       timeoutMs: 60000
-      probeTimeoutMs: 5000   # per-capability probe budget (default 4000)
+      probeTimeoutMs: 12000   # per-capability probe budget (default: 8000 HTTP / 12000 stdio)
       cancellable: true
       maxRetries: 0
       stepCheckpoint: false

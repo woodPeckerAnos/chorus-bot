@@ -35,8 +35,32 @@ export const TransportConfigSchema = z.discriminatedUnion("type", [
 ]);
 export type TransportConfig = z.infer<typeof TransportConfigSchema>;
 
-/** 探活单能力默认限时；外部 MCP 不可达时绝不能拖住进程启动。 */
-export const DEFAULT_PROBE_TIMEOUT_MS = 4_000;
+/**
+ * 探活单能力默认限时，按传输类型分档；外部 MCP 不可达时绝不能拖住进程启动。
+ *
+ * 真机实测：远程 HTTP 首次握手可达 4~5 秒，`npx` / `uvx` 的 stdio 冷启动通常
+ * 在 5~12 秒。单一 4000ms 基线会把正常工具误判为 DEGRADED。
+ */
+export const DEFAULT_HTTP_PROBE_TIMEOUT_MS = 8_000;
+/** 覆盖 `npx` / `uvx` 冷启动握手的 stdio 探活限时。 */
+export const DEFAULT_STDIO_PROBE_TIMEOUT_MS = 12_000;
+
+/**
+ * 按传输类型取默认探活限时。
+ * local_ts 在进程内执行、没有冷启动，取较紧的 HTTP 档。
+ */
+export function defaultProbeTimeoutMs(transportType: TransportConfig["type"]): number {
+  return transportType === "mcp_stdio"
+    ? DEFAULT_STDIO_PROBE_TIMEOUT_MS
+    : DEFAULT_HTTP_PROBE_TIMEOUT_MS;
+}
+
+/** manifest 显式配置的 probeTimeoutMs 优先，否则按传输类型取默认档。 */
+export function resolveProbeTimeoutMs(
+  spec: Pick<CapabilityManifestItem, "transport" | "executionPolicy">,
+): number {
+  return spec.executionPolicy.probeTimeoutMs ?? defaultProbeTimeoutMs(spec.transport.type);
+}
 /** 单条事实写入 MindState 前的默认硬字符上限。 */
 export const DEFAULT_MAX_SUMMARY_CHARS = 300;
 /** verifiedFacts / pendingSparks 默认只保留最近若干条，避免拉高下一轮 Prefill。 */
@@ -64,7 +88,10 @@ export const CapabilityManifestItemSchema = z.object({
   transport: TransportConfigSchema,
   executionPolicy: z.object({
     timeoutMs: z.number().positive(),
-    /** 启动/重载探活（连接 + tools/list）的单能力限时，缺省 DEFAULT_PROBE_TIMEOUT_MS。 */
+    /**
+     * 启动/重载探活（连接 + tools/list）的单能力限时；缺省按传输类型取
+     * DEFAULT_HTTP_PROBE_TIMEOUT_MS / DEFAULT_STDIO_PROBE_TIMEOUT_MS。
+     */
     probeTimeoutMs: z.number().positive().optional(),
     cancellable: z.boolean().default(true),
     maxRetries: z.number().nonnegative().default(0),

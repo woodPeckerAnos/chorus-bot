@@ -233,7 +233,7 @@ capabilities:
       allowedTools: ["generate_image"]                  # 白名单裁剪暴露面
     executionPolicy:
       timeoutMs: 60000
-      probeTimeoutMs: 5000   # 启动/重载探活单能力限时（默认 4000）
+      probeTimeoutMs: 12000   # 启动/重载探活单能力限时（默认：HTTP 8000 / stdio 12000）
       cancellable: true
       maxRetries: 0
       stepCheckpoint: false

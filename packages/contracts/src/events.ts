@@ -24,6 +24,14 @@ export interface BotSpokeEvent extends BaseDomainEvent {
   actualSpokenText: string;
   wasInterrupted: boolean;
   consumedSparkIds: readonly string[];
+  /**
+   * 本轮消费掉的 Spark 所携带的产物地址（按消费顺序去重，只含安全白名单地址）。
+   *
+   * 固化在事件里，EventLog 因此自包含：页面刷新或服务重启后，历史气泡仍能
+   * 渲染图片预览，而不必回查已被清空的 MindState.pendingSparks。
+   * 可选：历史已落盘事件与既有夹具没有该字段，消费方必须容忍缺省。
+   */
+  readonly artifactUrls?: readonly string[];
 }
 
 export interface StanceIssuedEvent extends BaseDomainEvent {

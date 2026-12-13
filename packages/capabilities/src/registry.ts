@@ -3,7 +3,8 @@ import { performance } from "node:perf_hooks";
 
 import {
   CapabilityManifestItemSchema,
-  DEFAULT_PROBE_TIMEOUT_MS,
+  EffectScope,
+  resolveProbeTimeoutMs,
   type CapabilitiesStatusSummary,
   type CapabilityExecutor,
   type CapabilityHealthSnapshot,
@@ -92,10 +93,15 @@ export interface CapabilityRegistryOptions {
   /** `${ENV_VAR}` 解析用的环境；默认 process.env。 */
   readonly env?: EnvSource;
   readonly now?: () => Date;
-  /** manifest 未声明 probeTimeoutMs 时使用的兜底限时。 */
+  /** manifest 未声明 probeTimeoutMs 时使用的兜底限时；缺省按传输类型取默认档。 */
   readonly probeTimeoutMs?: number;
   readonly onHealthChanged?: (snapshot: CapabilityHealthSnapshot) => void;
+  /** 父作用域；缺省时自建独立作用域，既有调用方无需改动。 */
+  readonly parentScope?: EffectScope;
 }
+
+/** 关闭全部执行器的兜底限时；显式放宽，避免被作用域默认 3s 单步守卫提前截断。 */
+const CLOSE_EXECUTORS_TIMEOUT_MS = 30_000;
 
 /** 对整个 YAML 文档验证，而不是逐条 parse 后接受一个部分有效的 manifest。 */
 const CapabilityManifestSchema = z
@@ -178,8 +184,10 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
   readonly #health = new Map<string, CapabilityHealthSnapshot>();
   readonly #env: EnvSource;
   readonly #now: () => Date;
-  readonly #probeTimeoutMs: number;
+  readonly #probeTimeoutMs: number | undefined;
   readonly #onHealthChanged: ((snapshot: CapabilityHealthSnapshot) => void) | undefined;
+  /** 注册表自身的作用域；“关闭全部可关闭执行器”是它的清理项。 */
+  readonly #scope: EffectScope;
 
   #loadedAt = new Date().toISOString();
   #lastReloadAt: string | undefined;
@@ -189,11 +197,22 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
   public constructor(options: CapabilityRegistryOptions = {}) {
     this.#env = options.env ?? process.env;
     this.#now = options.now ?? (() => new Date());
-    this.#probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    this.#probeTimeoutMs = options.probeTimeoutMs;
     this.#onHealthChanged = options.onHealthChanged;
-    if (!Number.isFinite(this.#probeTimeoutMs) || this.#probeTimeoutMs <= 0) {
+    // 只有显式传参才校验：缺省值由 resolveProbeTimeoutMs 按传输类型给出。
+    if (
+      this.#probeTimeoutMs !== undefined
+      && (!Number.isFinite(this.#probeTimeoutMs) || this.#probeTimeoutMs <= 0)
+    ) {
       throw new RangeError("probeTimeoutMs 必须是正有限数");
     }
+    this.#scope = options.parentScope?.fork("capability-registry") ?? new EffectScope("capability-registry");
+    this.#scope.onDispose("close-executors", () => this.#closeExecutors(), CLOSE_EXECUTORS_TIMEOUT_MS);
+  }
+
+  /** 组合根据此把注册表挂进统一的作用域树。 */
+  public get scope(): EffectScope {
+    return this.#scope;
   }
 
   /**
@@ -343,8 +362,13 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
     }));
   }
 
-  /** 关闭全部常驻连接（进程退出或组合根销毁时调用）。 */
+  /** 关闭全部常驻连接（进程退出或组合根销毁时调用）；幂等，且单个失败不阻断其余回收。 */
   public async close(): Promise<void> {
+    await this.#scope.dispose("registry closed");
+  }
+
+  /** 关闭全部可关闭执行器；作为作用域清理项，单个失败只记录、不阻断其余回收。 */
+  async #closeExecutors(): Promise<void> {
     const executors = new Set(this.#executors.values());
     await Promise.all([...executors].filter(isClosableExecutor).map(async (executor) => {
       try {
@@ -355,6 +379,14 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
     }));
   }
 
+  /**
+   * 运行时热重载，顺序即零泄漏闭环：
+   *  ① 读文件 + Zod 校验（失败时完全不触碰现有条目、健康快照与任何子域）；
+   *  ② 探活 incoming（新增/变更项会经连接池建新子域，旧子域由连接池自行替换）；
+   *  ③ 原子切换路由视图并发布全部探活快照；
+   *  ④ 最后清理已移除的 capId（销毁旧子域）。
+   * 未变更但处于 DEGRADED 的能力也会重试，方便补完环境变量后一键恢复。
+   */
   async #reloadOnce(yamlPath: string): Promise<CapabilityReloadOutcome> {
     let incoming: Map<string, ResolvedEntry>;
     try {
@@ -377,7 +409,21 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
       if (!incoming.has(capId)) removed.push(capId);
     }
 
-    // 先整体替换视图再做任何 I/O：读侧永远看到一致的注册表。
+    // 传输类型变更是唯一无法由连接池“同 capId 替换”覆盖的情况：旧连接挂在另一种
+    // 执行器上，必须在探活建新连接之前关掉，否则旧子域会一直存活。
+    for (const capId of changed) {
+      const previous = this.#entries.get(capId);
+      const next = incoming.get(capId);
+      if (previous !== undefined && next !== undefined
+        && previous.spec.transport.type !== next.spec.transport.type) {
+        await this.#closeExecutor(capId);
+      }
+    }
+
+    // ② 先探活再切换：读侧在切换前看到的仍是完整的旧视图。
+    const snapshots = await this.#probeEntries(incoming);
+
+    // ③ 整体替换视图 + 发布快照：此后读侧永远看到一致的注册表。
     this.#entries.clear();
     for (const [capId, entry] of incoming) {
       this.#entries.set(capId, entry);
@@ -389,27 +435,34 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
       this.#health.delete(capId);
       this.#projectors.delete(capId);
     }
-    // 旧连接异步关闭：close 在第一个 await 之前就同步摘除句柄，不会误伤新连接。
-    for (const capId of [...removed, ...changed]) {
-      void this.#closeExecutor(capId);
+    for (const snapshot of snapshots) {
+      this.#publish(snapshot);
     }
 
-    await this.#probeAllNow();
+    // ④ 最后清理已移除的 capId：旧子域此时已无人引用，await 保证不留孤儿。
+    for (const capId of removed) {
+      await this.#closeExecutor(capId);
+    }
     return { ok: true, changed: added.length + changed.length + removed.length > 0 };
   }
 
   async #probeAllNow(): Promise<CapabilitiesStatusSummary> {
-    const snapshots = await Promise.all(
-      [...this.#entries.keys()].map((capId) => this.#probeOne(capId)),
-    );
+    const snapshots = await this.#probeEntries(this.#entries);
     for (const snapshot of snapshots) {
       this.#publish(snapshot);
     }
     return this.status();
   }
 
-  async #probeOne(capId: string): Promise<CapabilityHealthSnapshot> {
-    const entry = this.#entries.get(capId);
+  /** 对给定视图并发探活；任何单项失败都只降级该能力，绝不抛出。 */
+  #probeEntries(entries: ReadonlyMap<string, ResolvedEntry>): Promise<readonly CapabilityHealthSnapshot[]> {
+    return Promise.all([...entries.keys()].map((capId) => this.#probeOne(capId, entries.get(capId))));
+  }
+
+  async #probeOne(
+    capId: string,
+    entry: ResolvedEntry | undefined = this.#entries.get(capId),
+  ): Promise<CapabilityHealthSnapshot> {
     if (entry === undefined) {
       throw new Error(`Unknown capability: ${capId}`);
     }
@@ -445,7 +498,10 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
       });
     }
 
-    const timeoutMs = spec.executionPolicy.probeTimeoutMs ?? this.#probeTimeoutMs;
+    // manifest 显式值 > 构造参数 > 传输类型默认档。
+    const timeoutMs = spec.executionPolicy.probeTimeoutMs
+      ?? this.#probeTimeoutMs
+      ?? resolveProbeTimeoutMs(spec);
     const controller = new AbortController();
     const startedAt = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;

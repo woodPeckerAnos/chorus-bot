@@ -1,7 +1,9 @@
-import type {
-  CapabilityExecutor,
-  CapabilityManifestItem,
-  WorkerStepUpdate,
+import {
+  EffectScope,
+  type CapabilityExecutor,
+  type CapabilityManifestItem,
+  type ScopeSnapshot,
+  type WorkerStepUpdate,
 } from "@chorus-bot/contracts";
 import type { ArtifactStore } from "@chorus-bot/store";
 
@@ -14,11 +16,14 @@ import type {
 
 export interface DefaultWorkerPoolOptions {
   readonly artifactStore?: ArtifactStore;
+  /** 父作用域；缺省时自建独立作用域，既有调用方无需改动。 */
+  readonly parentScope?: EffectScope;
 }
 
 interface ActiveAction {
   readonly input: SubmitActionInput;
-  readonly controller: AbortController;
+  /** 该 action 独占的微作用域：本地止损信号、超时与取消通知都挂在它下面。 */
+  readonly scope: EffectScope;
   terminal: boolean;
   cleanupAttempt?: () => void;
 }
@@ -68,6 +73,8 @@ export class DefaultWorkerPool implements WorkerPool {
   readonly #registry: CapabilityRegistry;
   readonly #artifactStore: ArtifactStore | undefined;
   readonly #active = new Map<string, ActiveAction>();
+  /** pool 自身的作用域；每个 action 是它的 `action:<actionId>` 子域。 */
+  readonly #scope: EffectScope;
 
   // 墓碑独立于 active 保存：active 会在终态前清理，若只检查 active，旧执行器
   // 的迟到 STEP_CLUE/DONE 就可能被误认为新动作。墓碑还供 isCancelled 查询。
@@ -79,6 +86,26 @@ export class DefaultWorkerPool implements WorkerPool {
   ) {
     this.#registry = registry;
     this.#artifactStore = hasSave(options) ? options : options.artifactStore;
+    const parentScope = hasSave(options) ? undefined : options.parentScope;
+    this.#scope = parentScope?.fork("worker-pool") ?? new EffectScope("worker-pool");
+    // 父域停机时 action 子域已被先行销毁（信号已中止）；这里补发唯一 CANCELLED 终态。
+    // dispose 幂等，因此 cancel 里再 await 子域销毁不会死锁。
+    this.#scope.onDispose("cancel-active-actions", () => this.#cancelAll("worker pool disposed"));
+  }
+
+  /** 组合根据此把 worker pool 挂进统一的作用域树。 */
+  public get scope(): EffectScope {
+    return this.#scope;
+  }
+
+  /** 诊断视图：确认已结束的 `action:*` 子域都已从父域摘除。 */
+  public scopesSnapshot(): ScopeSnapshot {
+    return this.#scope.snapshot();
+  }
+
+  /** 销毁 pool 作用域：全部活跃 action 收到唯一 CANCELLED 终态。 */
+  public async dispose(): Promise<void> {
+    await this.#scope.dispose("worker pool disposed");
   }
 
   public submit(input: SubmitActionInput): void {
@@ -91,7 +118,7 @@ export class DefaultWorkerPool implements WorkerPool {
 
     const record: ActiveAction = {
       input,
-      controller: new AbortController(),
+      scope: this.#scope.fork(`action:${input.actionId}`),
       terminal: false,
     };
     this.#active.set(input.actionId, record);
@@ -119,14 +146,15 @@ export class DefaultWorkerPool implements WorkerPool {
       return;
     }
 
-    // 顺序不能反过来：先写墓碑，再 abort。abort 会同步触发执行器监听器，
-    // 某些实现可能在监听器里立即 queueMicrotask(resolve/reject)；若稍后才写
+    // 顺序不能反过来：先写墓碑，再销毁作用域。销毁会同步 abort scope.signal，
+    // 执行器监听器可能在同一 tick 内 queueMicrotask(resolve/reject)；若稍后才写
     // 墓碑，这些极早的迟到更新就有窗口穿透取消边界。
     this.#cancelled.set(actionId, reason);
-    record.controller.abort(reason);
+    // 作用域上只登记我们自己的快速清理项：本地止损信号、超时与取消通知原子生效。
+    // 绝不登记 executor 的 Promise —— 不合作或已卡死的 executor 不能阻止 CANCELLED。
+    await record.scope.dispose(reason);
 
-    // 不等 executor 对 abort 的响应。一个不合作或已经卡死的 executor 不能阻止
-    // CANCELLED 终态；#finish 会先移除 active，其返回后的任何结果都会被丢弃。
+    // 不等 executor 对 abort 的响应。#finish 会先移除 active，其返回后的任何结果都会被丢弃。
     await this.#finish(record, {
       actionId,
       capId: record.input.capId,
@@ -134,6 +162,18 @@ export class DefaultWorkerPool implements WorkerPool {
       summary: reason,
       errorCode: "CANCELLED",
     });
+  }
+
+  /** pool 被销毁时取消全部活跃 action；单个失败不阻断其余取消。 */
+  async #cancelAll(reason: string): Promise<void> {
+    const actionIds = [...this.#active.keys()];
+    await Promise.all(actionIds.map(async (actionId) => {
+      try {
+        await this.cancel(actionId, reason);
+      } catch {
+        // 取消路径自身失败也不能阻断其余 action 的终态回收。
+      }
+    }));
   }
 
   public isCancelled(actionId: string): boolean {
@@ -211,10 +251,8 @@ export class DefaultWorkerPool implements WorkerPool {
     executor: CapabilityExecutor,
     spec: CapabilityManifestItem,
   ): Promise<AttemptOutcome> {
-    const attemptController = new AbortController();
     let timedOut = false;
     let acceptsUpdates = true;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
     let settleTimeout!: (outcome: AttemptOutcome) => void;
     let settleCancellation!: (outcome: AttemptOutcome) => void;
 
@@ -225,46 +263,54 @@ export class DefaultWorkerPool implements WorkerPool {
       settleCancellation = resolve;
     });
 
-    // action controller 只表示显式取消；attempt controller 还可能被 timeout
-    // 触发。二者分离后，超时可以按 maxRetries 重试，而用户 cancel 绝不会重试。
-    const relayAbort = (): void => {
-      const reason = record.controller.signal.reason;
-      attemptController.abort(reason);
+    // action 子域只表示显式取消；attempt 信号还要叠加本次 attempt 的限时。二者分离后，
+    // 超时可以按 maxRetries 重试，而用户 cancel 绝不会重试。限时用 AbortSignal.timeout
+    // 托管，不再留下任何需要手动 clearTimeout 的原生定时器。
+    const timeoutSignal = AbortSignal.timeout(spec.executionPolicy.timeoutMs);
+    const attemptSignal = AbortSignal.any([record.scope.signal, timeoutSignal]);
+
+    const onTimeout = (): void => {
+      timedOut = true;
+      const error = new Error(`Action timed out after ${spec.executionPolicy.timeoutMs} ms`);
+      settleTimeout({ kind: "error", error, timedOut: true });
+    };
+    const onCancel = (): void => {
+      const reason = record.scope.signal.reason;
       const error = new Error(typeof reason === "string" ? reason : "Action cancelled");
       error.name = "AbortError";
       settleCancellation({ kind: "error", error, timedOut: false });
     };
-    if (record.controller.signal.aborted) {
-      relayAbort();
+    if (timeoutSignal.aborted) {
+      onTimeout();
     } else {
-      record.controller.signal.addEventListener("abort", relayAbort, { once: true });
+      timeoutSignal.addEventListener("abort", onTimeout, { once: true });
+    }
+    if (record.scope.signal.aborted) {
+      onCancel();
+    } else {
+      record.scope.signal.addEventListener("abort", onCancel, { once: true });
     }
 
-    timeout = setTimeout(() => {
-      timedOut = true;
-      const error = new Error(`Action timed out after ${spec.executionPolicy.timeoutMs} ms`);
-      attemptController.abort(error);
-      settleTimeout({ kind: "error", error, timedOut: true });
-    }, spec.executionPolicy.timeoutMs);
     const cleanup = (): void => {
       // 一旦 attempt 完结（尤其 timeout 后即将重试），旧 executor 再调用
       // onStepClue 也不能进入新 attempt 的观察流。
       acceptsUpdates = false;
-      if (timeout !== undefined) {
-        clearTimeout(timeout);
-      }
-      record.controller.signal.removeEventListener("abort", relayAbort);
+      timeoutSignal.removeEventListener("abort", onTimeout);
+      record.scope.signal.removeEventListener("abort", onCancel);
       if (record.cleanupAttempt === cleanup) {
         delete record.cleanupAttempt;
       }
     };
     record.cleanupAttempt = cleanup;
+    // 登记到 action 子域：cancel()/父域停机时立刻停止本 attempt 的更新流与超时判定。
+    // 只登记这个同步清理项，绝不登记 executor 的 Promise。
+    const unregister = record.scope.onDispose("attempt", cleanup);
 
     const executionOutcome: Promise<AttemptOutcome> = Promise.resolve()
       .then(() => {
         // cancel 可能发生在后台 microtask 真正启动 executor 前；此时连第一次
         // 调用都不应发生，避免“已取消却又产生副作用”。
-        if (!acceptsUpdates || record.controller.signal.aborted) {
+        if (!acceptsUpdates || record.scope.signal.aborted) {
           const error = new Error("Action cancelled before executor start");
           error.name = "AbortError";
           throw error;
@@ -274,9 +320,9 @@ export class DefaultWorkerPool implements WorkerPool {
           spec,
           toolName: record.input.toolName,
           args: record.input.args,
-          signal: attemptController.signal,
+          signal: attemptSignal,
           onStepClue: (step) => {
-            if (!acceptsUpdates || timedOut || record.controller.signal.aborted) {
+            if (!acceptsUpdates || timedOut || record.scope.signal.aborted) {
               return Promise.resolve();
             }
             return this.#forwardStep(record, step);
@@ -296,6 +342,7 @@ export class DefaultWorkerPool implements WorkerPool {
       return await Promise.race([executionOutcome, timeoutOutcome, cancellationOutcome]);
     } finally {
       cleanup();
+      unregister();
     }
   }
 
@@ -327,6 +374,15 @@ export class DefaultWorkerPool implements WorkerPool {
   }
 
   async #run(record: ActiveAction): Promise<void> {
+    try {
+      await this.#runAttempts(record);
+    } finally {
+      // 任务结束即从父域摘除：长驻的 pool 域不会累积已结束的 action 子域。
+      await record.scope.dispose("finished");
+    }
+  }
+
+  async #runAttempts(record: ActiveAction): Promise<void> {
     let spec: CapabilityManifestItem;
     let executor: CapabilityExecutor;
     try {
@@ -374,7 +430,7 @@ export class DefaultWorkerPool implements WorkerPool {
       if (outcome.kind === "error") {
         // 非 timeout 的 AbortError 只能来自外部/执行器取消，必须立即停止，
         // 绝不能进入普通异常重试分支，否则 abort 后会再次启动副作用。
-        if (isAbortError(outcome.error) || record.controller.signal.aborted) {
+        if (isAbortError(outcome.error) || record.scope.signal.aborted) {
           const reason = errorMessage(outcome.error);
           this.#cancelled.set(record.input.actionId, reason);
           await this.#finish(record, {

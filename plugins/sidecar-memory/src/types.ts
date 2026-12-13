@@ -28,6 +28,11 @@ export interface MemorySidecarOptions {
   readonly now?: () => Date;
   /** LLM 失败会确定性降级，同时通过该钩子暴露可观测性。 */
   readonly onExtractionError?: (error: unknown) => void;
+  /**
+   * 停机中止信号：中止在途的 LLM 提取（立刻降级为本地确定性提取），
+   * 避免宿主停机时傻等一次秒级网络调用。缺省不挂任何信号。
+   */
+  readonly extractionSignal?: AbortSignal;
 }
 
 export interface StoredMemory {

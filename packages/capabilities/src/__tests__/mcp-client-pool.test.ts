@@ -1,6 +1,6 @@
 import { PassThrough } from "node:stream";
 
-import type { CapabilityManifestItem, WorkerStepUpdate } from "@chorus-bot/contracts";
+import { EffectScope, type CapabilityManifestItem, type WorkerStepUpdate } from "@chorus-bot/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import { McpToolNotAllowedError, type McpClientLike, type McpRequestOptions } from "../mcp-adapter.js";
@@ -74,6 +74,11 @@ function executeInput(
   toolName = "search",
 ): Parameters<McpClientPool["execute"]>[0] {
   return { actionId: "action-1", spec, toolName, args: { query: "chorus" }, signal };
+}
+
+/** pool 作用域下残留的子域名；零泄漏断言只看这里。 */
+function capScopeNames(pool: McpClientPool): readonly string[] {
+  return pool.scopesSnapshot().children.map((child) => child.name);
 }
 
 describe("McpClientPool", () => {
@@ -381,5 +386,122 @@ describe("McpClientPool", () => {
     );
 
     expect(Array.from(update.summary).length).toBeLessThanOrEqual(2_001);
+  });
+});
+
+describe("McpClientPool 作用域隔离", () => {
+  it("reclaims the cap scope when the probe times out and when the handshake fails", async () => {
+    // 握手永不完成：探活限时必须由连接池自己兜底，而不是指望调用方。
+    const hanging = fakeClient({ connect: () => new Promise<void>(() => undefined) });
+    const hangingPool = new McpClientPool({
+      clientFactory: () => hanging,
+      transportFactory: () => ({}),
+      ...quiet,
+    });
+    const spec = mcpSpec();
+    spec.executionPolicy.probeTimeoutMs = 20;
+
+    await expect(hangingPool.listToolSchemas(spec)).rejects.toThrow("探活超时");
+    expect(capScopeNames(hangingPool)).toEqual([]);
+    expect(hangingPool.connectedCapIds()).toEqual([]);
+    expect(hanging.closeCalls).toBe(1);
+
+    const failing = fakeClient({ connect: async () => { throw new Error("spawn ENOENT"); } });
+    const failingPool = new McpClientPool({
+      clientFactory: () => failing,
+      transportFactory: () => ({}),
+      ...quiet,
+    });
+
+    await expect(failingPool.listToolSchemas(mcpSpec())).rejects.toThrow("spawn ENOENT");
+    expect(capScopeNames(failingPool)).toEqual([]);
+    expect(failing.closeCalls).toBe(1);
+  });
+
+  it("disposes client before transport and destroys the old cap scope on config change", async () => {
+    const order: string[] = [];
+    const clients: FakeClient[] = [];
+    const pool = new McpClientPool({
+      clientFactory: () => {
+        const client = fakeClient();
+        const close = client.close.bind(client);
+        client.close = async () => {
+          order.push("client");
+          await close();
+        };
+        clients.push(client);
+        return client;
+      },
+      transportFactory: () => ({ close: async () => { order.push("transport"); } }),
+      ...quiet,
+    });
+    const spec = mcpSpec();
+
+    await pool.listToolSchemas(spec);
+    const firstScopeId = pool.scopesSnapshot().children[0]?.id;
+    expect(capScopeNames(pool)).toEqual(["cap:mcp.pool"]);
+
+    const changed = mcpSpec();
+    changed.transport = { ...spec.transport, args: ["other.mjs"] } as CapabilityManifestItem["transport"];
+    await pool.listToolSchemas(changed);
+
+    // 旧子域异步销毁：新连接不等待旧子进程退出，但旧子域不能残留在作用域树里。
+    await vi.waitFor(() => expect(order).toEqual(["client", "transport"]));
+    expect(capScopeNames(pool)).toEqual(["cap:mcp.pool"]);
+    expect(pool.scopesSnapshot().children[0]?.id).not.toBe(firstScopeId);
+    expect(clients[0]?.closeCalls).toBe(1);
+  });
+
+  it("reclaims the cap scope after an unexpected exit without closing the dead handle", async () => {
+    const clients: FakeClient[] = [];
+    const pool = new McpClientPool({
+      clientFactory: () => {
+        const client = fakeClient();
+        clients.push(client);
+        return client;
+      },
+      transportFactory: () => ({ close: async () => undefined }),
+      ...quiet,
+    });
+
+    await pool.listToolSchemas(mcpSpec());
+    expect(capScopeNames(pool)).toEqual(["cap:mcp.pool"]);
+
+    clients[0]?.onclose?.();
+
+    await vi.waitFor(() => expect(capScopeNames(pool)).toEqual([]));
+    // 传输层已自行关闭：清理项只能回收信号与子域节点，绝不能二次关闭。
+    expect(clients[0]?.closeCalls).toBe(0);
+  });
+
+  it("hangs the pool under a parent scope and releases every cap scope on shutdown", async () => {
+    const parent = new EffectScope("app:bot-web");
+    const lost: string[] = [];
+    const client = fakeClient();
+    const close = client.close.bind(client);
+    client.close = async () => {
+      await close();
+      // 模拟 SDK：主动关闭后仍会回调 onclose。
+      client.onclose?.();
+    };
+    const pool = new McpClientPool({
+      clientFactory: () => client,
+      transportFactory: () => ({}),
+      parentScope: parent,
+      onConnectionLost: (capId) => lost.push(capId),
+      ...quiet,
+    });
+
+    await pool.listToolSchemas(mcpSpec());
+    expect(parent.snapshot().children.map((child) => child.name)).toEqual(["mcp-pool"]);
+    expect(capScopeNames(pool)).toEqual(["cap:mcp.pool"]);
+
+    await parent.dispose("shutdown");
+
+    expect(client.closeCalls).toBe(1);
+    expect(capScopeNames(pool)).toEqual([]);
+    expect(pool.scopesSnapshot().state).toBe("DISPOSED");
+    // 停机触发的 onclose 不是连接意外退出，不能把能力误标成 DEGRADED。
+    expect(lost).toEqual([]);
   });
 });

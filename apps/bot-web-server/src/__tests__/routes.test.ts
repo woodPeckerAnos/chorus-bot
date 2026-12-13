@@ -1,4 +1,4 @@
-import type { CapabilitiesStatusSummary, MindState } from "@chorus-bot/contracts";
+import { EffectScope, type CapabilitiesStatusSummary, type MindState } from "@chorus-bot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { EventBus } from "../event-bus.js";
 import type { ResolvedProfile } from "../model-router.js";
@@ -88,8 +88,13 @@ function stubBot(options: StubOptions = {}): WebBot {
   const reloadCapabilities = options.reloadCapabilities
     ?? vi.fn(async () => ({ ok: true, changed: true }));
   const read = options.read ?? vi.fn(async () => null);
+  // 真实的作用域树：SSE 连接派生自 sessionsScope，/api/debug/scopes 读 rootScope。
+  const rootScope = new EffectScope("app:bot-web");
+  const sessionsScope = rootScope.fork("sessions");
   return {
     bus: new EventBus(),
+    rootScope,
+    sessionsScope,
     sessions: {
       ensure: (sessionId: string) => ({
         sessionId,

@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   CapabilityManifestItemSchema,
+  DEFAULT_HTTP_PROBE_TIMEOUT_MS,
+  DEFAULT_STDIO_PROBE_TIMEOUT_MS,
+  defaultProbeTimeoutMs,
+  resolveProbeTimeoutMs,
   TransportConfigSchema,
 } from "../capability.js";
 
@@ -177,5 +181,65 @@ describe("CapabilityManifestItemSchema", () => {
         CapabilityManifestItemSchema.safeParse({ ...validManifest, ...invalid }).success,
       ).toBe(false);
     }
+  });
+});
+
+describe("resolveProbeTimeoutMs", () => {
+  const manifestFor = (
+    transport: Record<string, unknown>,
+    probeTimeoutMs?: number,
+  ) => CapabilityManifestItemSchema.parse({
+    ...validManifest,
+    transport,
+    executionPolicy: {
+      timeoutMs: 2_000,
+      ...(probeTimeoutMs === undefined ? {} : { probeTimeoutMs }),
+    },
+  });
+
+  it("按传输类型分档：远程 HTTP 8000ms，stdio 12000ms", () => {
+    expect(DEFAULT_HTTP_PROBE_TIMEOUT_MS).toBe(8_000);
+    expect(DEFAULT_STDIO_PROBE_TIMEOUT_MS).toBe(12_000);
+
+    const http = manifestFor({
+      type: "mcp_streamable_http",
+      endpoint: "https://mcp.example.test/mcp",
+      allowedTools: ["search"],
+    });
+    const sse = manifestFor({
+      type: "mcp_sse",
+      endpoint: "https://mcp.example.test/sse",
+      allowedTools: ["search"],
+    });
+    const stdio = manifestFor({
+      type: "mcp_stdio",
+      command: "uvx",
+      args: ["mcp-server-fetch"],
+      allowedTools: ["fetch"],
+    });
+
+    expect(resolveProbeTimeoutMs(http)).toBe(8_000);
+    expect(resolveProbeTimeoutMs(sse)).toBe(8_000);
+    expect(resolveProbeTimeoutMs(stdio)).toBe(12_000);
+    expect(defaultProbeTimeoutMs("mcp_stdio")).toBe(12_000);
+    expect(defaultProbeTimeoutMs("local_ts")).toBe(8_000);
+  });
+
+  it("manifest 显式配置优先覆盖传输类型默认值", () => {
+    const stdio = manifestFor(
+      { type: "mcp_stdio", command: "node", allowedTools: ["search"] },
+      3_000,
+    );
+    const http = manifestFor(
+      {
+        type: "mcp_streamable_http",
+        endpoint: "https://mcp.example.test/mcp",
+        allowedTools: ["search"],
+      },
+      1_500,
+    );
+
+    expect(resolveProbeTimeoutMs(stdio)).toBe(3_000);
+    expect(resolveProbeTimeoutMs(http)).toBe(1_500);
   });
 });

@@ -2,11 +2,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type {
-  CapabilityExecutor,
-  CapabilityManifestItem,
-  ToolJsonSchema,
-  WorkerStepUpdate,
+import {
+  EffectScope,
+  resolveProbeTimeoutMs,
+  type CapabilityExecutor,
+  type CapabilityManifestItem,
+  type ScopeSnapshot,
+  type ToolJsonSchema,
+  type WorkerStepUpdate,
 } from "@chorus-bot/contracts";
 
 import { redactSecrets } from "./env-placeholder.js";
@@ -35,6 +38,8 @@ export interface McpClientPoolOptions {
   readonly closeTimeoutMs?: number;
   /** 远端图片转存用；默认全局 fetch。 */
   readonly fetchImpl?: typeof fetch;
+  /** 父作用域；缺省时自建独立作用域，既有调用方无需改动。 */
+  readonly parentScope?: EffectScope;
 }
 
 interface PooledConnection {
@@ -43,8 +48,15 @@ interface PooledConnection {
   readonly generation: number;
   readonly client: McpClientLike;
   readonly transport: unknown;
+  /** 该连接独占的子域：连接、探活信号与清理项全部挂在它下面。 */
+  readonly scope: EffectScope;
   tools: readonly ToolJsonSchema[] | undefined;
   closed: boolean;
+  /**
+   * 传输层已自行关闭（如子进程意外退出）。此时清理项只回收信号与子域节点，
+   * 不得再调用 client.close()/transport.close()，否则会对已死的句柄二次关闭。
+   */
+  transportClosed: boolean;
 }
 
 const DEFAULT_CLOSE_TIMEOUT_MS = 6_000;
@@ -62,6 +74,24 @@ function abortError(reason: unknown): Error {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+/**
+ * 子域销毁或探活限时造成的 abort 不能原样冒泡：execute / WorkerPool 一律把 AbortError
+ * 当成“调用方取消”，会把连接故障伪装成 CANCELLED。只有调用方自己的信号才算取消，
+ * 且必须真的由内部信号触发才改写，SDK 自身的 AbortError 保持原样。
+ */
+function internalAbortError(
+  error: unknown,
+  scope: EffectScope,
+  probeSignal: AbortSignal | undefined,
+  probeTimeoutMs: number,
+  signal: AbortSignal | undefined,
+): unknown {
+  if (!isAbortError(error) || signal?.aborted) return error;
+  if (scope.signal.aborted) return new Error("MCP 连接已被销毁");
+  if (probeSignal?.aborted) return new Error(`探活超时（${probeTimeoutMs}ms）`);
+  return error;
 }
 
 /**
@@ -139,6 +169,8 @@ export class McpClientPool implements CapabilityExecutor {
   readonly #onConnectionLost: ((capId: string, reason: string) => void) | undefined;
   readonly #closeTimeoutMs: number;
   readonly #fetchImpl: typeof fetch | undefined;
+  /** 连接池自身的作用域；每个 capId 的连接是它的 `cap:<capId>` 子域。 */
+  readonly #scope: EffectScope;
 
   readonly #connections = new Map<string, PooledConnection>();
   readonly #connecting = new Map<string, Promise<PooledConnection>>();
@@ -152,6 +184,17 @@ export class McpClientPool implements CapabilityExecutor {
     this.#onConnectionLost = options.onConnectionLost;
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
     this.#fetchImpl = options.fetchImpl;
+    this.#scope = options.parentScope?.fork("mcp-pool") ?? new EffectScope("mcp-pool");
+  }
+
+  /** 组合根据此把连接池挂进统一的作用域树。 */
+  public get scope(): EffectScope {
+    return this.#scope;
+  }
+
+  /** 诊断视图：/api/debug/scopes 用它确认没有残留的 `cap:*` 子域。 */
+  public scopesSnapshot(): ScopeSnapshot {
+    return this.#scope.snapshot();
   }
 
   /** 当前持有常驻连接的 capId；探活与诊断用。 */
@@ -169,14 +212,22 @@ export class McpClientPool implements CapabilityExecutor {
   ): Promise<readonly ToolJsonSchema[]> {
     const transport = mcpTransport(spec);
     const allowed = new Set(transport.allowedTools);
-    return this.#withConnection(spec.capId, transport, signal, async (connection) => {
+    const probeTimeoutMs = resolveProbeTimeoutMs(spec);
+    return this.#withConnection(spec.capId, transport, probeTimeoutMs, signal, async (connection) => {
       if (connection.tools !== undefined) {
         return connection.tools;
       }
-      const result = await raceWithAbort(
-        connection.client.listTools(undefined, signal ? { signal } : undefined),
-        signal,
-      );
+      // 探活与握手共享同一组信号：子域销毁（evict / 替换 / 连接丢失）必须能立刻中止 tools/list。
+      const probeSignal = this.#probeSignal(connection, probeTimeoutMs, signal);
+      let result: unknown;
+      try {
+        result = await raceWithAbort(
+          connection.client.listTools(undefined, { signal: probeSignal }),
+          probeSignal,
+        );
+      } catch (error) {
+        throw internalAbortError(error, connection.scope, probeSignal, probeTimeoutMs, signal);
+      }
       // 只缓存 allowedTools 交集：manifest 之外的服务端工具永远不进入 Tier 2。
       const tools = Object.freeze(toolSchemas(result, allowed));
       connection.tools = tools;
@@ -200,17 +251,22 @@ export class McpClientPool implements CapabilityExecutor {
 
     let result: unknown;
     try {
-      result = await this.#withConnection(input.spec.capId, transport, input.signal, (connection) =>
-        // SDK 在 abort 时会尽力发送 notifications/cancelled；race 保证本地立即返回，
-        // 远端滞回结果一律丢弃。
-        raceWithAbort(
-          connection.client.callTool(
-            { name: input.toolName, arguments: structuredClone(input.args) },
-            undefined,
-            { signal: input.signal },
+      result = await this.#withConnection(
+        input.spec.capId,
+        transport,
+        resolveProbeTimeoutMs(input.spec),
+        input.signal,
+        (connection) =>
+          // SDK 在 abort 时会尽力发送 notifications/cancelled；race 保证本地立即返回，
+          // 远端滞回结果一律丢弃。
+          raceWithAbort(
+            connection.client.callTool(
+              { name: input.toolName, arguments: structuredClone(input.args) },
+              undefined,
+              { signal: input.signal },
+            ),
+            input.signal,
           ),
-          input.signal,
-        ),
       );
     } catch (error) {
       if (isAbortError(error) || input.signal.aborted) {
@@ -252,50 +308,76 @@ export class McpClientPool implements CapabilityExecutor {
     };
   }
 
-  /** 关闭单个 capId 的常驻连接；调用方无需等待即可继续建立新连接。 */
-  public async close(capId: string): Promise<void> {
+  /** 销毁单个 capId 的子域（连接 + 传输 + 探活信号）；调用方无需等待即可继续建立新连接。 */
+  public async evict(capId: string, reason = "evicted"): Promise<void> {
     const connection = this.#connections.get(capId);
     // 同步摘除：此后同一 capId 的新连接不会被这次关闭误伤。
     this.#connections.delete(capId);
-    if (connection === undefined || connection.closed) {
+    if (connection === undefined) {
       return;
     }
     connection.closed = true;
-    await this.#closeConnection(connection);
+    await connection.scope.dispose(reason);
   }
 
-  /** 关闭全部连接；关闭期间仍在握手的连接会在完成后立即被回收。 */
+  /** 注册表的 ClosableExecutor 依赖 close/closeAll；close 只是 evict 的别名。 */
+  public async close(capId: string): Promise<void> {
+    await this.evict(capId, "closed");
+  }
+
+  /** 销毁整个连接池作用域；关闭期间仍在握手的连接会在完成后立即被回收。 */
   public async closeAll(): Promise<void> {
     this.#generation += 1;
-    const capIds = [...this.#connections.keys()];
-    await Promise.all(capIds.map((capId) => this.close(capId)));
+    // 先同步置位再销毁：作用域销毁触发的 onclose 不会被误报成“连接丢失”。
+    for (const connection of this.#connections.values()) {
+      connection.closed = true;
+    }
+    this.#connections.clear();
+    await this.#scope.dispose("pool closed");
   }
 
   async #withConnection<T>(
     capId: string,
     transport: McpTransportConfig,
+    probeTimeoutMs: number,
     signal: AbortSignal | undefined,
     operation: (connection: PooledConnection) => Promise<T>,
   ): Promise<T> {
-    const connection = await this.#acquire(capId, transport, signal);
+    const connection = await this.#acquire(capId, transport, probeTimeoutMs, signal);
     try {
       return await operation(connection);
     } catch (error) {
+      // 先判定中止原因再销毁子域：销毁后 scope.signal 必然 aborted，会把探活超时误判成销毁。
+      const normalized = internalAbortError(error, connection.scope, undefined, probeTimeoutMs, signal);
       // 调用方取消不拆共享连接（取消是按请求的）；真正的协议/连接错误才丢弃句柄。
       if (!signal?.aborted && !connection.closed) {
         connection.closed = true;
         if (this.#connections.get(capId) === connection) {
           this.#connections.delete(capId);
         }
-        await this.#closeConnection(connection);
+        await connection.scope.dispose("operation failed");
       }
-      throw error;
+      throw normalized;
     }
+  }
+
+  /** 子域信号 + 探活限时 + 调用方信号：三者任一中止都立即止损。 */
+  #probeSignal(
+    connection: PooledConnection,
+    probeTimeoutMs: number,
+    signal: AbortSignal | undefined,
+  ): AbortSignal {
+    return AbortSignal.any([
+      connection.scope.signal,
+      AbortSignal.timeout(probeTimeoutMs),
+      ...(signal ? [signal] : []),
+    ]);
   }
 
   async #acquire(
     capId: string,
     transport: McpTransportConfig,
+    probeTimeoutMs: number,
     signal: AbortSignal | undefined,
   ): Promise<PooledConnection> {
     signal?.throwIfAborted();
@@ -308,14 +390,14 @@ export class McpClientPool implements CapabilityExecutor {
       // 配置已变更或旧连接已失效：先同步摘除旧句柄，新连接不等待旧子进程退出。
       this.#connections.delete(capId);
       existing.closed = true;
-      void this.#closeConnection(existing);
+      void existing.scope.dispose("replaced");
     }
 
     const pending = this.#connecting.get(capId);
     if (pending !== undefined) {
       return raceWithAbort(pending, signal);
     }
-    const connecting = this.#connect(capId, transport, signature, signal);
+    const connecting = this.#connect(capId, transport, signature, probeTimeoutMs, signal);
     this.#connecting.set(capId, connecting);
     try {
       return await raceWithAbort(connecting, signal);
@@ -330,8 +412,10 @@ export class McpClientPool implements CapabilityExecutor {
     capId: string,
     transport: McpTransportConfig,
     signature: string,
+    probeTimeoutMs: number,
     signal: AbortSignal | undefined,
   ): Promise<PooledConnection> {
+    const capScope = this.#scope.fork(`cap:${capId}`);
     const client = this.#clientFactory();
     const transportInstance = this.#transportFactory(transport);
     const connection: PooledConnection = {
@@ -340,29 +424,68 @@ export class McpClientPool implements CapabilityExecutor {
       generation: this.#generation,
       client,
       transport: transportInstance,
+      scope: capScope,
       tools: undefined,
       closed: false,
+      transportClosed: false,
     };
+    // 先登记清理、再建立连接：半开握手（已 spawn 的 stdio 子进程）也一定能被回收。
+    this.#registerCleanup(connection);
     this.#attachLifecycle(connection);
+
+    const connectSignal = this.#probeSignal(connection, probeTimeoutMs, signal);
     try {
+      // 子域已销毁（pool 已关闭）时不再发起握手，避免在已死的域里再 spawn 子进程。
+      if (connection.scope.signal.aborted) {
+        throw new Error("MCP 连接在握手完成前已被关闭");
+      }
       await raceWithAbort(
-        client.connect(transportInstance, signal ? { signal } : undefined),
-        signal,
+        client.connect(transportInstance, { signal: connectSignal }),
+        connectSignal,
       );
     } catch (error) {
-      // 半开连接（尤其是已 spawn 的 stdio 子进程）必须回收。
+      // 先判定中止原因再销毁子域：销毁后 scope.signal 必然 aborted，会把探活超时误判成销毁。
+      const normalized = internalAbortError(error, capScope, connectSignal, probeTimeoutMs, signal);
+      // 连接失败：子域必须回收，绝不留孤儿 stdio 子进程。
       connection.closed = true;
-      await this.#closeConnection(connection);
-      throw error;
+      await capScope.dispose("probe failed");
+      // 栅栏优先：握手期间 pool 已关闭时报统一语义，不泄漏底层 abort 细节。
+      if (connection.generation !== this.#generation) {
+        throw new Error("MCP 连接在握手完成前已被关闭");
+      }
+      throw normalized;
     }
     if (connection.closed || connection.generation !== this.#generation) {
       connection.closed = true;
-      await this.#closeConnection(connection);
+      await capScope.dispose("closed during handshake");
       throw new Error("MCP 连接在握手完成前已被关闭");
     }
+    // 原子替换映射：旧子域异步销毁，新连接不等待旧子进程退出。
+    const previous = this.#connections.get(capId);
     this.#connections.set(capId, connection);
+    if (previous !== undefined && previous !== connection) {
+      previous.closed = true;
+      void previous.scope.dispose("replaced");
+    }
     this.#diagnostics(capId, "连接已建立");
     return connection;
+  }
+
+  /**
+   * 清理项按 LIFO 执行：先登记 transport 兜底、再登记 client，销毁时先 client.close()
+   * 再兜底 transport.close()。显式 timeoutMs 让 close 竞速 + SIGKILL 兜底跑完，
+   * 不被作用域默认的 3s 单步守卫提前截断。
+   */
+  #registerCleanup(connection: PooledConnection): void {
+    const stepTimeoutMs = this.#closeTimeoutMs + 1_000;
+    connection.scope.onDispose("transport.close", async () => {
+      if (connection.transportClosed) return;
+      await this.#closeTransport(connection);
+    }, stepTimeoutMs);
+    connection.scope.onDispose("client.close", async () => {
+      if (connection.transportClosed) return;
+      await this.#closeClient(connection);
+    }, stepTimeoutMs);
   }
 
   #attachLifecycle(connection: PooledConnection): void {
@@ -387,18 +510,66 @@ export class McpClientPool implements CapabilityExecutor {
   #handleLost(connection: PooledConnection, reason: string): void {
     if (connection.closed) return;
     connection.closed = true;
+    // 传输层已自行关闭：清理项必须跳过 close，只回收信号与子域节点。
+    connection.transportClosed = true;
     if (this.#connections.get(connection.capId) === connection) {
       this.#connections.delete(connection.capId);
     }
-    this.#diagnostics(connection.capId, reason);
-    this.#onConnectionLost?.(connection.capId, reason);
+    // 子域已中止说明这次 onclose 是我们自己销毁触发的（父域停机 / evict / closeAll），
+    // 不是连接意外退出，不能把能力误标成 DEGRADED。
+    if (!connection.scope.signal.aborted) {
+      this.#diagnostics(connection.capId, reason);
+      this.#onConnectionLost?.(connection.capId, reason);
+    }
+    void connection.scope.dispose("connection lost");
   }
 
-  async #closeConnection(connection: PooledConnection): Promise<void> {
+  async #closeClient(connection: PooledConnection): Promise<void> {
+    // SDK 的 stdio close 会先 end stdin 再等子进程自然退出（最长 2000ms 的窗口）。
+    // 挂起 tools/call 的子进程会把整个窗口吃满；SIGTERM 本就是 SDK 的下一步升级，
+    // 这里直接发出，把优雅退出压缩到毫秒级，拒不退出的仍由 SDK SIGKILL 与 #forceKill 兜底。
+    this.#sigtermChild(connection);
+    try {
+      await this.#raceClose(() => connection.client.close());
+    } catch (error) {
+      this.#diagnostics(connection.capId, `关闭连接失败：${describe(error)}`);
+      this.#forceKill(connection);
+    }
+  }
+
+  /** 对仍存活的 stdio 子进程抢先发 SIGTERM；非 stdio 传输（无 pid）与已死句柄直接跳过。 */
+  #sigtermChild(connection: PooledConnection): void {
+    if (connection.transportClosed) return;
+    const pid = (connection.transport as { pid?: unknown } | null)?.pid;
+    if (typeof pid !== "number") return;
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // 进程已退出；无需处理。
+    }
+  }
+
+  /** client.close() 成功后的兜底：自定义传输可能不随 client 一起释放。 */
+  async #closeTransport(connection: PooledConnection): Promise<void> {
+    const transport = connection.transport as { close?: () => unknown } | null | undefined;
+    const close = transport?.close;
+    if (typeof close !== "function") return;
+    try {
+      await this.#raceClose(async () => {
+        await close.call(transport);
+      });
+    } catch (error) {
+      this.#diagnostics(connection.capId, `关闭传输失败：${describe(error)}`);
+      this.#forceKill(connection);
+    }
+  }
+
+  /** close 的兜底限时；超时后由调用方对仍存活的 stdio 子进程发 SIGKILL。 */
+  async #raceClose(close: () => Promise<void>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        connection.client.close(),
+        close(),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
             () => reject(new Error(`关闭超时（${this.#closeTimeoutMs}ms）`)),
@@ -407,9 +578,6 @@ export class McpClientPool implements CapabilityExecutor {
           timer.unref?.();
         }),
       ]);
-    } catch (error) {
-      this.#diagnostics(connection.capId, `关闭连接失败：${describe(error)}`);
-      this.#forceKill(connection);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }

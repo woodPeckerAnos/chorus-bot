@@ -21,7 +21,7 @@ capabilities:
         - tavily_extract
     executionPolicy:
       timeoutMs: 12000
-      probeTimeoutMs: 4000
+      probeTimeoutMs: 8000
       cancellable: true
       maxRetries: 1
       stepCheckpoint: false
@@ -47,7 +47,7 @@ capabilities:
         - fetch
     executionPolicy:
       timeoutMs: 12000
-      probeTimeoutMs: 4000
+      probeTimeoutMs: 12000
       cancellable: true
       maxRetries: 0
       stepCheckpoint: false
@@ -75,7 +75,7 @@ capabilities:
         - generate_image
     executionPolicy:
       timeoutMs: 60000
-      probeTimeoutMs: 5000
+      probeTimeoutMs: 12000
       cancellable: true
       maxRetries: 0
       stepCheckpoint: false
@@ -105,7 +105,7 @@ capabilities:
         - browser_take_screenshot
     executionPolicy:
       timeoutMs: 30000
-      probeTimeoutMs: 8000
+      probeTimeoutMs: 12000
       cancellable: true
       maxRetries: 0
       stepCheckpoint: false

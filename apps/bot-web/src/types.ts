@@ -70,6 +70,11 @@ export type DomainEvent =
       actualSpokenText: string;
       wasInterrupted: boolean;
       consumedSparkIds: readonly string[];
+      /**
+       * 内核在消费 Spark 之前固化的产物地址（按消费顺序去重，只含安全白名单地址）。
+       * 可选：历史已落盘事件与旧夹具没有该字段，缺省时回退到 consumedSparkIds 推导。
+       */
+      artifactUrls?: readonly string[];
     })
   | (BaseDomainEvent & {
       type: "STANCE_ISSUED";
@@ -212,6 +217,8 @@ export interface ChatMessage {
   turnId?: string;
   utteranceId?: string;
   wasInterrupted?: boolean;
-  /** 本条回复消费的 Spark 产物地址（来自 BOT_SPOKE.consumedSparkIds）；图片直出，其余退化为链接。 */
+  /** 本条回复消费的 Spark 产物地址（来自 BOT_SPOKE.artifactUrls）；图片直出，其余退化为链接。 */
   artifactUrl?: string;
+  /** 本条回复的全部产物地址；artifactUrl 始终是其中第一个，兼容只读单值的旧渲染路径。 */
+  artifactUrls?: readonly string[];
 }

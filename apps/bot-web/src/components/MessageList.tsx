@@ -112,9 +112,11 @@ export function MessageList() {
                     </span>
                   )}
                   {/* 本条回复消费的 Spark 产物：图片直出，其余退化为链接。 */}
-                  {message.artifactUrl !== undefined && (
-                    <ArtifactPreview url={message.artifactUrl} fallback="link" />
-                  )}
+                  {(message.artifactUrls ??
+                    (message.artifactUrl === undefined ? [] : [message.artifactUrl])
+                  ).map((url) => (
+                    <ArtifactPreview key={url} url={url} fallback="link" />
+                  ))}
                 </div>
                 <MicroLabels turnId={message.turnId} />
               </div>

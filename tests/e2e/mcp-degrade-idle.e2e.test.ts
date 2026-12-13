@@ -266,5 +266,39 @@ describe("MCP 降级与 idleTick Spark 推送 E2E", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect((await bot.eventLog.replay(sessionId))
       .filter((event) => event.type === "BOT_SPOKE")).toHaveLength(2);
+
+    // 刷新后不丢图：内核在消费 Spark 之前把产物地址固化进 BOT_SPOKE。
+    expect(spoken[1]?.type === "BOT_SPOKE" ? spoken[1].artifactUrls : undefined).toEqual([
+      artifactUrl,
+    ]);
+
+    // 重启组合根后重放历史：pendingSparks 已空，图片只能来自事件自身。
+    await bot.close();
+    bot = undefined;
+    const restarted = await createWebBot({
+      configDirectory,
+      capabilitiesPath,
+      dataDirectory,
+      llm: testLlm(),
+      env: {},
+      idleTickIntervalMs: 0,
+      watchModels: false,
+      probeCapabilities: false,
+    });
+    bot = restarted;
+    const restartedApp = createHttpApp(restarted);
+
+    const replay = await restartedApp.request(`/api/sessions/${sessionId}/events`);
+    expect(replay.status).toBe(200);
+    const replayBody = (await replay.json()) as {
+      events: Array<{ type: string; artifactUrls?: readonly string[] }>;
+    };
+    const replayedSpoke = replayBody.events.filter((event) => event.type === "BOT_SPOKE").at(-1);
+    expect(replayedSpoke?.artifactUrls).toEqual([artifactUrl]);
+    expect((await restarted.mindStates.get(sessionId)).pendingSparks).toEqual([]);
+
+    const replayedArtifact = await restartedApp.request(artifactUrl);
+    expect(replayedArtifact.status).toBe(200);
+    expect(replayedArtifact.headers.get("content-type")).toBe("image/png");
   });
 });

@@ -307,6 +307,12 @@ export class DefaultSilentKernel implements SilentKernel {
     readonly consumedSparkIds: readonly string[];
   }): Promise<void> {
     return this.serialize(params.sessionId, async () => {
+      const consumed = new Set(params.consumedSparkIds);
+      // 产物地址必须在消费 Spark 之前提取：一旦 pendingSparks 被清空，刷新页面或
+      // 重启服务后的历史气泡就再也拿不到图片。固化进事件后 EventLog 自包含。
+      const artifactUrls = consumed.size === 0
+        ? []
+        : collectArtifactUrls(await this.mindStates.get(params.sessionId), params.consumedSparkIds);
       // 只接收 ChannelGateway 确认的实际文本。Talker 的 raw draft 从不调用此入口，
       // 语音 barge-in 时此处拿到的是截断后的 actualSpokenText，保证记忆与事实源一致。
       await this.append({
@@ -318,8 +324,8 @@ export class DefaultSilentKernel implements SilentKernel {
         actualSpokenText: params.actualSpokenText,
         wasInterrupted: params.wasInterrupted,
         consumedSparkIds: params.consumedSparkIds,
+        ...(artifactUrls.length === 0 ? {} : { artifactUrls }),
       });
-      const consumed = new Set(params.consumedSparkIds);
       if (consumed.size > 0) {
         await this.mindStates.update(params.sessionId, (current) => ({
           ...current,
@@ -512,6 +518,39 @@ export class DefaultSilentKernel implements SilentKernel {
 
 function deduplicate(values: readonly string[]): string[] {
   return [...new Set(values)];
+}
+
+/**
+ * 从待消费的 Spark 中提取产物地址，按消费顺序去重。
+ * 只保留同源 `/api/artifacts/` 与 `https:` 两类安全地址，其余一律丢弃。
+ */
+function collectArtifactUrls(
+  mindState: MindState,
+  consumedSparkIds: readonly string[],
+): readonly string[] {
+  const byId = new Map(mindState.pendingSparks.map((spark) => [spark.sparkId, spark]));
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const sparkId of consumedSparkIds) {
+    const url = byId.get(sparkId)?.artifactUrl?.trim();
+    if (url === undefined || url.length === 0 || seen.has(url) || !isSafeArtifactUrl(url)) {
+      continue;
+    }
+    seen.add(url);
+    urls.push(url);
+  }
+  return urls;
+}
+
+function isSafeArtifactUrl(url: string): boolean {
+  // 协议相对地址会跟随页面协议降级，不落盘。
+  if (url.startsWith("//")) return false;
+  if (url.startsWith("/api/artifacts/")) return true;
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 /** 失败摘要会原样进入事件日志与 MindState；按码点截断，避免长响应体撑爆上下文。 */

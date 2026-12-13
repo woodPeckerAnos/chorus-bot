@@ -73,6 +73,10 @@ export function parseDomainEvent(value: unknown): DomainEvent {
       requireString(value, "actualSpokenText");
       requireBoolean(value, "wasInterrupted");
       requireStringArray(value, "consumedSparkIds");
+      // 可选：历史已落盘事件没有该字段，出现时必须是字符串数组。
+      if (value.artifactUrls !== undefined) {
+        requireStringArray(value, "artifactUrls");
+      }
       break;
     case "STANCE_ISSUED":
       requireString(value, "turnId");

@@ -3,6 +3,7 @@ import type {
   CapabilityManifestItem,
   WorkerStepUpdate,
 } from "@chorus-bot/contracts";
+import { EffectScope } from "@chorus-bot/contracts";
 import type { ArtifactStore, SaveArtifactInput } from "@chorus-bot/store";
 import { describe, expect, it, vi } from "vitest";
 
@@ -283,5 +284,77 @@ describe("DefaultWorkerPool", () => {
     // 字节只进产物存储；回执里只剩短 URL。
     expect(updates[0]?.artifact).toBeUndefined();
     expect(updates[0]?.rawPayload).toMatchObject({ artifactUrl: "/api/artifacts/artifact-2" });
+  });
+});
+
+describe("DefaultWorkerPool 作用域", () => {
+  /** 永不响应 abort 的执行器：用来证明取消与销毁不依赖 executor 配合。 */
+  function stubbornExecutor(signals: AbortSignal[]): CapabilityExecutor {
+    return {
+      listToolSchemas: async () => [],
+      execute: ({ signal }) => {
+        signals.push(signal);
+        return new Promise<WorkerStepUpdate>(() => undefined);
+      },
+    };
+  }
+
+  it("detaches the action scope once the action reaches a terminal state", async () => {
+    const spec = makeSpec();
+    const updates: WorkerStepUpdate[] = [];
+    const executor: CapabilityExecutor = {
+      listToolSchemas: async () => [],
+      execute: async ({ actionId, spec: currentSpec }) => ({
+        actionId,
+        capId: currentSpec.capId,
+        status: "DONE",
+        summary: "ok",
+      }),
+    };
+    const pool = new DefaultWorkerPool(registryFor(spec, executor));
+    pool.submit(submission(spec, updates));
+
+    await vi.waitFor(() => expect(updates).toHaveLength(1));
+    // 子域在 #run 的 finally 里销毁，可能略晚于终态回执。
+    await vi.waitFor(() => expect(pool.scopesSnapshot().children).toEqual([]));
+    expect(pool.scopesSnapshot().activeTimers).toBe(0);
+  });
+
+  it("aborts the executor signal and destroys the action scope on cancel", async () => {
+    const spec = makeSpec();
+    const signals: AbortSignal[] = [];
+    const updates: WorkerStepUpdate[] = [];
+    const pool = new DefaultWorkerPool(registryFor(spec, stubbornExecutor(signals)));
+    pool.submit(submission(spec, updates));
+
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(pool.scopesSnapshot().children.map((child) => child.name)).toEqual(["action:action-1"]);
+
+    await pool.cancel("action-1", "stop now");
+
+    expect(signals[0]?.aborted).toBe(true);
+    expect(pool.scopesSnapshot().children).toEqual([]);
+    expect(updates.map((update) => update.status)).toEqual(["CANCELLED"]);
+    expect(pool.isCancelled("action-1")).toBe(true);
+  });
+
+  it("cancels active actions when the pool scope is disposed by its parent", async () => {
+    const spec = makeSpec();
+    const signals: AbortSignal[] = [];
+    const updates: WorkerStepUpdate[] = [];
+    const parent = new EffectScope("app:bot-web");
+    const pool = new DefaultWorkerPool(registryFor(spec, stubbornExecutor(signals)), { parentScope: parent });
+    pool.submit(submission(spec, updates));
+
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(parent.snapshot().children.map((child) => child.name)).toEqual(["worker-pool"]);
+
+    await parent.dispose("shutdown");
+
+    // 父域停机：action 子域先被销毁，pool 清理项补发唯一 CANCELLED 终态。
+    expect(signals[0]?.aborted).toBe(true);
+    expect(updates.map((update) => update.status)).toEqual(["CANCELLED"]);
+    expect(pool.scopesSnapshot().children).toEqual([]);
+    expect(pool.listActiveActions("session-1")).toEqual([]);
   });
 });

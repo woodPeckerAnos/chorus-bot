@@ -7,10 +7,14 @@ import {
   LocalTsExecutor,
   McpClientPool,
   type CapabilityRegistry,
+  type CapabilityRegistryOptions,
+  type DefaultWorkerPoolOptions,
+  type McpClientPoolOptions,
   type SubmitActionInput,
   type WorkerPool,
 } from "@chorus-bot/capabilities";
 import {
+  EffectScope,
   getCurrentTurnTrace,
   type CapabilitiesStatusSummary,
   type CognitiveSidecar,
@@ -27,7 +31,12 @@ import {
 import type { LlmClient } from "@chorus-bot/llm";
 import { EmotionSidecar } from "@chorus-bot/plugin-emotion";
 import { MemorySidecar } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechGate, LlmTalker, type SpeechGate } from "@chorus-bot/speech";
+import {
+  DefaultSpeechGate,
+  LlmTalker,
+  type DefaultSpeechGateOptions,
+  type SpeechGate,
+} from "@chorus-bot/speech";
 import {
   LocalArtifactStore,
   openChorusDatabase,
@@ -56,6 +65,14 @@ export interface WebLlm extends LlmClient {
   reload(): Promise<ReloadOutcome>;
   dispose(): void;
 }
+
+/**
+ * 协作者的可选 parentScope 契约（capabilities / speech 包）。
+ *
+ * 用交叉类型按结构声明，而不是直接写进对象字面量：对方 dist 尚未重建时
+ * typecheck 也不被阻塞；对方的类型与此不一致时会在这里直接报错。
+ */
+type WithParentScope<T> = T & { readonly parentScope?: EffectScope };
 
 export interface WebBotOptions {
   readonly configDirectory: string;
@@ -89,6 +106,10 @@ export interface WebBot {
   readonly gate: SpeechGate;
   readonly registry: CapabilityRegistry;
   readonly bus: EventBus;
+  /** 进程根作用域；停机与诊断（/api/debug/scopes）的唯一入口。 */
+  readonly rootScope: EffectScope;
+  /** 会话域：输入聚合窗定时器与每条 SSE 长连接都挂在这里。 */
+  readonly sessionsScope: EffectScope;
 
   readonly artifacts: ArtifactStore & {
     read(artifactId: string): Promise<{
@@ -113,7 +134,7 @@ export interface WebBot {
   }>;
   /** 立即驱动一次冷场心跳（定时器之外的手动入口，测试与运维用）。 */
   runIdleTick(): Promise<void>;
-  /** 统一停定时器、取消 Worker、关 MCP 子进程、关 SQLite 连接。 */
+  /** 幂等停机：销毁根作用域，由 LIFO 决定停定时器、取消 Worker、关 MCP、关 SQLite 的顺序。 */
   close(): Promise<void>;
 }
 
@@ -146,6 +167,9 @@ function logCapabilityHealth(summary: CapabilitiesStatusSummary): void {
  * 与 apps/bot-cli 的区别：所有内核协作者都被包了一层只读观测（EventBus 发布 /
  * 遥测打点），并且外部 MCP 走常驻连接池 + fail-soft 探活——缺密钥、超时或
  * 不可达只会把能力标为 DEGRADED，绝不阻断进程启动。
+ *
+ * 资源归属交给 EffectScope 树：底层持久化最先登记（停机时最后关闭），业务子域
+ * 与后台循环随后派生/登记，停机顺序因此由 LIFO 决定，不再依赖手写的 close 序列。
  */
 export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
   await mkdir(options.dataDirectory, { recursive: true });
@@ -153,39 +177,78 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
   const reportError = options.onError
     ?? ((error: unknown) => console.error(formatErrorForConsole(error)));
 
-  // 启动时 fail-fast；运行期 models.yaml 变更后整体替换路由快照（见 ReloadableModelRouter）。
-  const modelsPath = resolve(config, "models.yaml");
-  const llm: WebLlm = options.llm ?? await ReloadableModelRouter.load(modelsPath, {
-    watch: options.watchModels ?? true,
-    onReloaded: (profiles) => {
-      console.log(`[llm] ${modelsPath} 已变更，路由热重载生效：`);
-      for (const profile of profiles) {
-        console.log(
-          `  ${profile.profile} → ${profile.provider}/${profile.model} @ ${profile.baseUrl}（key: ${profile.apiKeyEnv}）`,
-        );
-      }
-    },
-    onReloadError: (error) => {
-      reportError(new Error(`LLM 路由热重载失败，继续使用旧路由\n${formatErrorForConsole(error)}`));
-    },
-  });
-
-  const capabilitiesPath = options.capabilitiesPath ?? resolve(config, "capabilities.yaml");
-  const registry = new DefaultCapabilityRegistry({
-    ...(options.env === undefined ? {} : { env: options.env }),
-  });
-  const persona = await readFile(resolve(config, "persona.md"), "utf8");
-
-  const database = openChorusDatabase(resolve(options.dataDirectory, "chorus.db"));
-  const mcpPool = new McpClientPool({
-    diagnostics: (capId, message) => console.error(`[mcp:${capId}] ${message}`),
-    onConnectionLost: (capId, reason) => {
-      registry.markDegraded(capId, reason);
-      console.error(`[mcp:${capId}] 连接中断，能力已降级：${reason}`);
+  // 单步抛错/超时只记入 DisposeReport 并上报，绝不中断其余释放。
+  const rootScope = new EffectScope("app:bot-web", {
+    defaultStepTimeoutMs: 3_000,
+    onCleanupError: (entry) => {
+      reportError(new Error(
+        `[scope:${entry.scopeName}/${entry.label}] 释放失败（${entry.reason}）`,
+        { cause: entry.error },
+      ));
     },
   });
 
   try {
+    // 启动时 fail-fast；运行期 models.yaml 变更后整体替换路由快照（见 ReloadableModelRouter）。
+    const modelsPath = resolve(config, "models.yaml");
+    const llm: WebLlm = options.llm ?? await ReloadableModelRouter.load(modelsPath, {
+      watch: options.watchModels ?? true,
+      onReloaded: (profiles) => {
+        console.log(`[llm] ${modelsPath} 已变更，路由热重载生效：`);
+        for (const profile of profiles) {
+          console.log(
+            `  ${profile.profile} → ${profile.provider}/${profile.model} @ ${profile.baseUrl}（key: ${profile.apiKeyEnv}）`,
+          );
+        }
+      },
+      onReloadError: (error) => {
+        reportError(new Error(`LLM 路由热重载失败，继续使用旧路由\n${formatErrorForConsole(error)}`));
+      },
+    });
+    // llm 早于数据库创建（配置 fail-fast），释放却必须排在两个数据库之后：
+    // 先占位登记，保证下面任何一步抛错都不漏掉文件监听，随后按最终顺序重排。
+    const releaseLlmEarly = rootScope.onDispose("llm", () => llm.dispose());
+
+    // ② 业务子域：fork 顺序即停机逆序（sessions → speech → plugins → capabilities）。
+    // fork 只做记账不触碰资源，可以提前：memory 需要 pluginsScope.signal 中止在途提取。
+    const capabilitiesScope = rootScope.fork("capabilities");
+    const pluginsScope = rootScope.fork("plugins");
+    const speechScope = rootScope.fork("speech");
+    const sessionsScope = rootScope.fork("sessions");
+
+    const database = openChorusDatabase(resolve(options.dataDirectory, "chorus.db"));
+    const memory = new MemorySidecar({
+      databasePath: resolve(options.dataDirectory, "memory.db"),
+      llmClient: llm,
+      onExtractionError: reportError,
+      // 停机时中止在途提取：侧车立刻走确定性降级，drain-commits 不会傻等网络。
+      extractionSignal: pluginsScope.signal,
+    });
+
+    // ① 底层持久化资源最先登记：停机时最后关闭，子域与后台循环不会写进已关闭的库。
+    rootScope.onDispose("sqlite-main", () => database.close());
+    rootScope.onDispose("sidecar-memory-db", () => memory.dispose());
+    releaseLlmEarly();
+    rootScope.onDispose("llm", () => llm.dispose());
+
+    const capabilitiesPath = options.capabilitiesPath ?? resolve(config, "capabilities.yaml");
+    const registryOptions: WithParentScope<CapabilityRegistryOptions> = {
+      ...(options.env === undefined ? {} : { env: options.env }),
+      parentScope: capabilitiesScope,
+    };
+    const registry = new DefaultCapabilityRegistry(registryOptions);
+    const persona = await readFile(resolve(config, "persona.md"), "utf8");
+
+    const mcpPoolOptions: WithParentScope<McpClientPoolOptions> = {
+      diagnostics: (capId, message) => console.error(`[mcp:${capId}] ${message}`),
+      onConnectionLost: (capId, reason) => {
+        registry.markDegraded(capId, reason);
+        console.error(`[mcp:${capId}] 连接中断，能力已降级：${reason}`);
+      },
+      parentScope: capabilitiesScope,
+    };
+    const mcpPool = new McpClientPool(mcpPoolOptions);
+
     await registry.loadManifestFromYaml(capabilitiesPath);
     registry.registerExecutor("mcp_stdio", mcpPool);
     registry.registerExecutor("mcp_streamable_http", mcpPool);
@@ -217,13 +280,34 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       onTurnCommitted: (input) => sidecar.onTurnCommitted(input),
     });
 
-    const memory = new MemorySidecar({
-      databasePath: resolve(options.dataDirectory, "memory.db"),
-      llmClient: llm,
-      onExtractionError: reportError,
-    });
-    registry.registerSidecar(timedSidecar(memory));
+    /**
+     * 记忆侧车的 onTurnCommitted 在内核里是 fire-and-forget：它先写 memory.db，
+     * 内核随后还会把补丁写回主库。停机必须等这些在途写入落定，否则会撞上已关闭
+     * 的连接。追踪一个晚一拍 settle 的影子 Promise，让内核的下游写入也进入等待窗口。
+     */
+    const inFlightCommits = new Set<Promise<void>>();
+    const memorySidecar: CognitiveSidecar = {
+      ...timedSidecar(memory),
+      onTurnCommitted: (input) => {
+        const commit = memory.onTurnCommitted(input);
+        const settled = commit
+          .then(() => undefined, () => undefined)
+          .then(() => new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          }));
+        inFlightCommits.add(settled);
+        void settled.then(() => {
+          inFlightCommits.delete(settled);
+        });
+        return commit;
+      },
+    };
+    registry.registerSidecar(memorySidecar);
     registry.registerSidecar(timedSidecar(new EmotionSidecar()));
+    // 侧车后台写入在 DB 关闭前落定；等待期间新登记的提交也要等到集合为空为止。
+    pluginsScope.onDispose("drain-commits", async () => {
+      while (inFlightCommits.size > 0) await Promise.all([...inFlightCommits]);
+    });
 
     /**
      * 表达链路的失败既进终端也进 SSE：Step 0 静默降级与 Talker 抛错原本都只
@@ -293,7 +377,11 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
     });
     // 预创建产物目录，避免首次产出前目录不存在。
     await mkdir(resolve(options.dataDirectory, "artifacts"), { recursive: true });
-    const innerWorkers = new DefaultWorkerPool(registry, { artifactStore: artifacts });
+    const workerPoolOptions: WithParentScope<DefaultWorkerPoolOptions> = {
+      artifactStore: artifacts,
+      parentScope: capabilitiesScope,
+    };
+    const innerWorkers = new DefaultWorkerPool(registry, workerPoolOptions);
     const workers: WorkerPool = {
       submit: (input: SubmitActionInput) => {
         sessions.ensure(input.sessionId);
@@ -355,7 +443,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       prefetchTimeoutMs: PREFETCH_BUDGET_MS,
       onBackgroundError: reportError,
     });
-    gate = new DefaultSpeechGate({
+    const gateOptions: WithParentScope<DefaultSpeechGateOptions> = {
       gateway,
       talker,
       recentTurns: (sessionId) => eventLog.listRecentTurns(sessionId, 3),
@@ -376,12 +464,15 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
           ...(context.utteranceId === undefined ? {} : { utteranceId: context.utteranceId }),
         });
       },
-    });
+      parentScope: speechScope,
+    };
+    gate = new DefaultSpeechGate(gateOptions);
 
     const ingress = new WebIngress({
       ...(options.defaultCoalesceMs === undefined
         ? {}
         : { defaultCoalesceMs: options.defaultCoalesceMs }),
+      scope: sessionsScope,
       dispatch: (input) => kernel.handleUserInput(input),
       onDispatchError: (error, context) => {
         publishTurnError({ ...context, stage: "ingress", error });
@@ -390,42 +481,50 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
 
     // 活跃会话的冷场心跳：驱动 SpeechGate 的 IDLE_PUSH / Spark 破冰路径。
     // 只遍历有 SSE 订阅或近期活跃的会话，避免为早已离开的会话反复读状态。
-    const runIdleTick = async (): Promise<void> => {
+    // rootScope.signal 是闸栏：停机一旦开始就不再发起新的读库与表达。
+    const inFlightTicks = new Set<Promise<void>>();
+    const runIdleTickOnce = async (): Promise<void> => {
+      if (rootScope.signal.aborted) return;
       const now = Date.now();
       for (const session of sessions.list()) {
+        if (rootScope.signal.aborted) return;
         const idleMs = now - session.lastActivity;
         if (idleMs > ACTIVE_SESSION_WINDOW_MS && bus.subscriberCount(session.sessionId) === 0) {
           continue;
         }
         const state: MindState = await mindStates.get(session.sessionId);
+        if (rootScope.signal.aborted) return;
         await gate.onIdleTick(session.sessionId, idleMs, state);
       }
     };
-    const idleIntervalMs = options.idleTickIntervalMs ?? DEFAULT_IDLE_TICK_MS;
-    const idleTimer = idleIntervalMs > 0
-      ? setInterval(() => {
-        void runIdleTick().catch(reportError);
-      }, idleIntervalMs)
-      : undefined;
-    idleTimer?.unref?.();
-
-    let closed = false;
-    const close = async (): Promise<void> => {
-      if (closed) return;
-      closed = true;
-      if (idleTimer !== undefined) clearInterval(idleTimer);
-      ingress.dispose();
-      // 先取消运行中的 Worker，再停表达层，最后关 MCP 子进程与 SQLite。
-      for (const session of sessions.list()) {
-        for (const action of workers.listActiveActions(session.sessionId)) {
-          await workers.cancel(action.actionId, "bot-web-server 正在关闭");
-        }
+    const runIdleTick = async (): Promise<void> => {
+      const running = runIdleTickOnce();
+      inFlightTicks.add(running);
+      try {
+        await running;
+      } finally {
+        inFlightTicks.delete(running);
       }
-      await gate.dispose();
-      await registry.close();
-      llm.dispose();
-      memory.dispose();
-      database.close();
+    };
+    // ③ 后台驱动循环最后登记：interval 由作用域销毁时自动清除。
+    const idleIntervalMs = options.idleTickIntervalMs ?? DEFAULT_IDLE_TICK_MS;
+    if (idleIntervalMs > 0) {
+      rootScope.setInterval("idle-tick", () => void runIdleTick().catch(reportError), idleIntervalMs);
+    }
+    // 登记在 interval 之后 → LIFO 下最先执行：等在途 tick 落定，
+    // 避免它们在 SQLite 关闭后继续写入。
+    rootScope.onDispose("drain-idle-ticks", async () => {
+      while (inFlightTicks.size > 0) await Promise.all([...inFlightTicks]);
+    });
+
+    const close = async (): Promise<void> => {
+      const report = await rootScope.dispose("shutdown");
+      // 单项失败已在 onCleanupError 里逐条上报；这里只留一句摘要便于发现。
+      if (report.errors.length > 0) {
+        reportError(new Error(
+          `[scope:${report.scopeName}] 停机释放有 ${report.errors.length} 项失败或超时`,
+        ));
+      }
     };
 
     return {
@@ -440,6 +539,8 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       eventLog,
       artifacts,
       ingress,
+      rootScope,
+      sessionsScope,
       capabilitiesStatus: () => registry.status(),
       reloadCapabilities: async () => {
         const outcome = await registry.reloadFromYaml(capabilitiesPath);
@@ -452,9 +553,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
     };
   } catch (error) {
     // 半成品组合根不能留下常驻连接、文件监听与数据库句柄。
-    await registry.close().catch(() => undefined);
-    llm.dispose();
-    database.close();
+    await rootScope.dispose("bootstrap failed");
     throw error;
   }
 }

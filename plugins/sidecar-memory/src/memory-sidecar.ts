@@ -47,6 +47,7 @@ export class MemorySidecar implements CognitiveSidecar {
 
   readonly #store: SqliteMemoryStore;
   readonly #llmClient: MemorySidecarOptions["llmClient"];
+  readonly #extractionSignal: AbortSignal | undefined;
   readonly #maxPrefetchResults: number;
   readonly #hotCandidateLimit: number;
   readonly #maxHotSessions: number;
@@ -62,6 +63,7 @@ export class MemorySidecar implements CognitiveSidecar {
     this.#maxHotSessions = positiveInteger(options.maxHotSessions, 128, 1_024);
     this.#store = new SqliteMemoryStore(options.databasePath ?? ":memory:", options.sqliteVec);
     this.#llmClient = options.llmClient;
+    this.#extractionSignal = options.extractionSignal;
     this.#now = options.now ?? (() => new Date());
     this.#onExtractionError = options.onExtractionError;
   }
@@ -141,7 +143,7 @@ export class MemorySidecar implements CognitiveSidecar {
     let extraction: MemoryExtraction = fallback;
     let extractor: MemoryCommitPatch["extractor"] = "deterministic";
 
-    if (this.#llmClient !== undefined) {
+    if (this.#llmClient !== undefined && !(this.#extractionSignal?.aborted ?? false)) {
       try {
         const result = await this.#llmClient.generateStructured({
           profile: "sidecar_extract",
@@ -162,6 +164,8 @@ export class MemorySidecar implements CognitiveSidecar {
           temperature: 0,
           maxOutputTokens: 360,
           disableReasoning: true,
+          // 停机信号中止在途提取：确定性降级是本地同步代码，不拖住宿主退出。
+          ...(this.#extractionSignal === undefined ? {} : { signal: this.#extractionSignal }),
         });
         // 即使客户端有 schema，也在持久化边界再次解析，避免 Fake/自定义客户端绕过约束。
         extraction = MemoryExtractionSchema.parse(result);

@@ -9,6 +9,7 @@ export default defineWorkspace([
         "packages/*/src/__tests__/**/*.test.ts",
         "plugins/*/src/__tests__/**/*.test.ts",
         "apps/bot-web-server/src/__tests__/**/*.test.ts",
+        "apps/bot-web/src/__tests__/**/*.test.ts",
       ],
     },
   },

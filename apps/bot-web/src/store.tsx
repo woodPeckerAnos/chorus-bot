@@ -11,6 +11,7 @@ import {
 } from "react";
 import * as api from "./api/client";
 import { connectSessionStream } from "./api/sse";
+import { artifactUrlsForEvent } from "./lib/artifacts";
 import type {
   ActiveActionRef,
   CapabilitiesStatusSummary,
@@ -130,30 +131,25 @@ function collectSparkArtifacts(
   return next ?? into;
 }
 
-function artifactForSparks(
-  sparkIds: readonly string[],
-  artifacts: Readonly<Record<string, string>>,
-): string | undefined {
-  for (const sparkId of sparkIds) {
-    const url = artifacts[sparkId];
-    if (url !== undefined) return url;
-  }
-  return undefined;
-}
-
 /** 把 BOT_SPOKE 消费掉的 Spark 产物挂到该 Turn 最后一条 Bot 气泡上。 */
-function attachArtifact(
+function attachArtifacts(
   messages: readonly ChatMessage[],
   turnId: string,
-  artifactUrl: string,
+  artifactUrls: readonly string[],
 ): readonly ChatMessage[] {
   const index = messages.findLastIndex(
     (message) => message.role === "bot" && message.turnId === turnId,
   );
   const current = index === -1 ? undefined : messages[index];
-  if (current === undefined || current.artifactUrl === artifactUrl) return messages;
+  if (current === undefined || current.artifactUrls?.join("\n") === artifactUrls.join("\n")) {
+    return messages;
+  }
   const next = [...messages];
-  next[index] = { ...current, artifactUrl };
+  next[index] = {
+    ...current,
+    artifactUrls,
+    ...(artifactUrls[0] === undefined ? {} : { artifactUrl: artifactUrls[0] }),
+  };
   return next;
 }
 
@@ -174,7 +170,8 @@ function messagesFromEvents(
         turnId: event.turnId,
       });
     } else if (event.type === "BOT_SPOKE") {
-      const artifactUrl = artifactForSparks(event.consumedSparkIds, sparkArtifactUrls);
+      // 事件自带的 artifactUrls 优先；旧历史事件才回退到 consumedSparkIds 推导。
+      const artifactUrls = artifactUrlsForEvent(event, sparkArtifactUrls);
       messages.push({
         id: `b:${event.turnId}:${event.seqId ?? messages.length}`,
         role: "bot",
@@ -183,7 +180,9 @@ function messagesFromEvents(
         at: Date.parse(event.timestamp),
         turnId: event.turnId,
         wasInterrupted: event.wasInterrupted,
-        ...(artifactUrl === undefined ? {} : { artifactUrl }),
+        ...(artifactUrls.length === 0
+          ? {}
+          : { artifactUrls, ...(artifactUrls[0] === undefined ? {} : { artifactUrl: artifactUrls[0] }) }),
       });
     }
   }
@@ -320,9 +319,9 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
       let messages = state.messages;
       const appended = event.event;
       if (appended.type === "BOT_SPOKE") {
-        const artifactUrl = artifactForSparks(appended.consumedSparkIds, state.sparkArtifactUrls);
-        if (artifactUrl !== undefined) {
-          messages = attachArtifact(messages, appended.turnId, artifactUrl);
+        const artifactUrls = artifactUrlsForEvent(appended, state.sparkArtifactUrls);
+        if (artifactUrls.length > 0) {
+          messages = attachArtifacts(messages, appended.turnId, artifactUrls);
         }
       }
       return { ...state, messages, events: [...state.events, appended].slice(-MAX_EVENTS) };
