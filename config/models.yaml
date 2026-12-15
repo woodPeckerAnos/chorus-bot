@@ -20,3 +20,10 @@ profiles:
     model: deepseek-flash
     baseUrlEnv: CHORUS_LLM_BASE_URL
     apiKeyEnv: CHORUS_LLM_API_KEY
+  # 可选在线 Embedding 档位；未配置对应环境变量时自动降级为零依赖字面检索，不阻断启动。
+  memory_embed:
+    provider: openai
+    model: text-embedding-3-small
+    baseUrlEnv: CHORUS_EMBED_BASE_URL
+    apiKeyEnv: CHORUS_EMBED_API_KEY
+    dimensions: 1536

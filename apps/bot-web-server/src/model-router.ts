@@ -147,6 +147,48 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
     });
   }
 
+  // memory_embed 为可选档位：未配置 Key/URL 时静默跳过，不触发启动失败；
+  // 记忆模块据此通过 router.isEmbeddingConfigured() 自动降级字面检索。
+  const embedRaw = yamlProfiles["memory_embed"];
+  if (isRecord(embedRaw) && typeof embedRaw["provider"] === "string" && typeof embedRaw["model"] === "string") {
+    const provider = embedRaw["provider"];
+    const model = embedRaw["model"].trim();
+    const apiKeyEnv = typeof embedRaw["apiKeyEnv"] === "string" ? embedRaw["apiKeyEnv"] : undefined;
+    const baseUrlEnv = typeof embedRaw["baseUrlEnv"] === "string" ? embedRaw["baseUrlEnv"] : undefined;
+    const apiKey = readEnvironment(apiKeyEnv);
+    const configuredBaseUrl = readEnvironment(baseUrlEnv);
+    const dimensions = typeof embedRaw["dimensions"] === "number" && Number.isFinite(embedRaw["dimensions"])
+      ? embedRaw["dimensions"]
+      : undefined;
+    const timeoutMs = typeof embedRaw["timeoutMs"] === "number" && Number.isFinite(embedRaw["timeoutMs"])
+      ? embedRaw["timeoutMs"]
+      : undefined;
+    if (provider in PROVIDERS && model.length > 0 && apiKey !== undefined && apiKeyEnv !== undefined) {
+      const normalizedUrl = configuredBaseUrl?.replace(/\/+$/, "");
+      const baseUrl = normalizedUrl !== undefined && isHttpUrl(normalizedUrl)
+        ? normalizedUrl
+        : (!REQUIRES_EXPLICIT_BASE_URL.has(provider) ? VENDOR_DEFAULT_BASE_URLS[provider] : undefined);
+      if (baseUrl !== undefined) {
+        router.registerProfile("memory_embed", {
+          provider,
+          model,
+          apiKey,
+          baseUrl,
+          ...(dimensions === undefined ? {} : { dimensions }),
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        });
+        resolved.push({
+          profile: "memory_embed",
+          provider,
+          model,
+          apiKeyEnv,
+          ...(baseUrlEnv === undefined ? {} : { baseUrlEnv }),
+          baseUrl,
+        });
+      }
+    }
+  }
+
   if (problems.length > 0) throw new LlmConfigError(problems);
   return { router, profiles: resolved };
 }

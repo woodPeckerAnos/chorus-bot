@@ -1,7 +1,12 @@
 import type { z } from "zod";
 
 /** 路由键，而不是实际发送给上游服务的模型名。 */
-export type ModelProfile = "step0_fast" | "slow_planner" | "talker_chat" | "sidecar_extract";
+export type ModelProfile =
+  | "step0_fast"
+  | "slow_planner"
+  | "talker_chat"
+  | "sidecar_extract"
+  | "memory_embed";
 
 export type LlmMessageRole = "system" | "user" | "assistant" | "tool";
 
@@ -63,10 +68,36 @@ export interface ToolPlanResponse {
   readonly finalSummary?: string;
 }
 
+export interface EmbedRequest {
+  /** 路由档位，缺省走 memory_embed。 */
+  readonly profile?: ModelProfile;
+  /** 单条或批量文本输入。 */
+  readonly input: string | readonly string[];
+  /** 可选输出维度（供支持 Matryoshka 截断的 OpenAI 兼容端点使用）。 */
+  readonly dimensions?: number;
+  /** 单次向量化请求的超时预算（毫秒）。 */
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface EmbedResponse {
+  /** 与 input 顺序一一对应的 L2 归一化向量。 */
+  readonly embeddings: readonly Float32Array[];
+  /** 实际产出向量的模型名，供持久化层记录并按同模型隔离比对。 */
+  readonly model: string;
+  /** 单个向量的维度长度。 */
+  readonly dimensions: number;
+  readonly usage?: LlmUsage;
+}
+
 export interface LlmClient {
   generateStructured<T extends z.ZodTypeAny>(request: StructuredRequest<T>): Promise<z.infer<T>>;
   planToolCalls(request: ToolPlanRequest): Promise<ToolPlanResponse>;
   streamChat(request: StreamChatRequest): AsyncIterable<string>;
+  /** 在线向量化（可选能力）；未配置或不支持时由调用方平滑降级。 */
+  embed?(request: EmbedRequest): Promise<EmbedResponse>;
+  /** 判断当前客户端是否已配置可用的在线 Embedding。 */
+  isEmbeddingConfigured?(): boolean;
 }
 
 export interface ModelProfileConfiguration {
@@ -78,6 +109,10 @@ export interface ModelProfileConfiguration {
   readonly temperature?: number;
   readonly maxOutputTokens?: number;
   readonly disableReasoning?: boolean;
+  /** Embedding 档位默认输出维度。 */
+  readonly dimensions?: number;
+  /** 单次请求默认超时预算（毫秒）。 */
+  readonly timeoutMs?: number;
   /** 合并到请求 JSON 的顶层，便于覆盖特定兼容服务的能力。 */
   readonly providerOptions?: Readonly<Record<string, unknown>>;
   /** OpenAI 新旧模型使用的输出 token 字段不同。 */

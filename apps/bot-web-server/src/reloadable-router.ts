@@ -71,6 +71,15 @@ export class ReloadableModelRouter implements LlmClient {
 
   public streamChat: LlmClient["streamChat"] = (request) => this.#current.streamChat(request);
 
+  public isEmbeddingConfigured = (): boolean => this.#current.isEmbeddingConfigured?.() ?? false;
+
+  public embed: NonNullable<LlmClient["embed"]> = async (request) => {
+    if (this.#current.embed === undefined) {
+      throw new Error("Current LLM router does not support embed().");
+    }
+    return await this.#current.embed(request);
+  };
+
   private constructor(
     path: string,
     snapshot: RouterSnapshot,

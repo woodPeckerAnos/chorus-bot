@@ -1,6 +1,8 @@
 import type { z } from "zod";
 import { LlmError } from "./errors.js";
 import type {
+  EmbedRequest,
+  EmbedResponse,
   LlmClient,
   LlmProviderFactory,
   ModelProfile,
@@ -81,5 +83,33 @@ export class ModelRouter implements LlmClient {
 
   public streamChat(request: StreamChatRequest): AsyncIterable<string> {
     return this.getClient(request.profile).streamChat(request);
+  }
+
+  /** 检查 memory_embed 档位是否已注册且具备可用配置（缺 Key 时返回 false）。 */
+  public isEmbeddingConfigured(profile: ModelProfile = "memory_embed"): boolean {
+    const entry = this.profiles.get(profile);
+    if (entry === undefined) {
+      return false;
+    }
+    if (entry.client !== undefined) {
+      return entry.client.isEmbeddingConfigured?.() ?? (entry.client.embed !== undefined);
+    }
+    if (!this.providers.has(entry.configuration.provider)) {
+      return false;
+    }
+    return (
+      entry.configuration.model.trim().length > 0
+      && entry.configuration.apiKey !== undefined
+      && entry.configuration.apiKey.trim().length > 0
+    );
+  }
+
+  public async embed(request: EmbedRequest): Promise<EmbedResponse> {
+    const profile = request.profile ?? "memory_embed";
+    const client = this.getClient(profile);
+    if (client.embed === undefined) {
+      throw new LlmError(`Registered client for profile "${profile}" does not support embed().`);
+    }
+    return await client.embed({ ...request, profile });
   }
 }

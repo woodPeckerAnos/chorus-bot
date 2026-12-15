@@ -16,6 +16,8 @@ interface YamlProfile {
   readonly model: string;
   readonly baseUrlEnv?: string;
   readonly apiKeyEnv?: string;
+  readonly dimensions?: number;
+  readonly timeoutMs?: number;
 }
 
 /** 从热加载友好的 YAML 构造 ModelRouter；密钥只从环境变量读取，永不写入状态或日志。 */
@@ -50,6 +52,31 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
       ...(apiKey === undefined ? {} : { apiKey }),
       ...(baseUrl === undefined ? {} : { baseUrl }),
     });
+  }
+
+  // memory_embed 为可选档位：缺失或未配置密钥时跳过注册，让记忆层平滑降级字面检索。
+  const embedRaw = yamlProfiles["memory_embed"];
+  if (isRecord(embedRaw) && typeof embedRaw["provider"] === "string" && typeof embedRaw["model"] === "string") {
+    const apiKeyEnv = typeof embedRaw["apiKeyEnv"] === "string" ? embedRaw["apiKeyEnv"] : undefined;
+    const baseUrlEnv = typeof embedRaw["baseUrlEnv"] === "string" ? embedRaw["baseUrlEnv"] : undefined;
+    const apiKey = readEnvironment(apiKeyEnv);
+    const baseUrl = readEnvironment(baseUrlEnv);
+    const dimensions = typeof embedRaw["dimensions"] === "number" && Number.isFinite(embedRaw["dimensions"])
+      ? embedRaw["dimensions"]
+      : undefined;
+    const timeoutMs = typeof embedRaw["timeoutMs"] === "number" && Number.isFinite(embedRaw["timeoutMs"])
+      ? embedRaw["timeoutMs"]
+      : undefined;
+    if (apiKey !== undefined) {
+      router.registerProfile("memory_embed", {
+        provider: embedRaw["provider"],
+        model: embedRaw["model"],
+        apiKey,
+        ...(baseUrl === undefined ? {} : { baseUrl }),
+        ...(dimensions === undefined ? {} : { dimensions }),
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      });
+    }
   }
   return router;
 }

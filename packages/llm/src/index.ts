@@ -1,5 +1,6 @@
 export * from "./abort.js";
 export * from "./client.js";
+export * from "./embedding.js";
 export * from "./errors.js";
 export * from "./fake.js";
 export * from "./structured.js";

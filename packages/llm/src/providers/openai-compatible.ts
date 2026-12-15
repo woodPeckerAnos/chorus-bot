@@ -1,7 +1,10 @@
 import { throwIfAborted } from "../abort.js";
+import { l2Normalize } from "../embedding.js";
 import { LlmProviderError } from "../errors.js";
 import { markLlmFirstRawSse, recordDroppedReasoning } from "../trace.js";
 import type {
+  EmbedRequest,
+  EmbedResponse,
   LlmCompletionRequest,
   LlmCompletionResponse,
   LlmCompletionStreamEvent,
@@ -492,6 +495,136 @@ export class OpenAICompatibleClient extends BaseLlmClient {
     }
     yield { type: "done", response: completion };
   }
+
+  /** 未配置 API Key 或模型名时返回 false，供记忆层平滑降级字面模式。 */
+  public override isEmbeddingConfigured(): boolean {
+    return (
+      this.configuration.model.trim().length > 0
+      && this.configuration.apiKey !== undefined
+      && this.configuration.apiKey.trim().length > 0
+    );
+  }
+
+  /**
+   * 调用标准 OpenAI `/embeddings` 接口并对输出执行 L2 归一化。
+   * 支持自定义 baseUrl、apiKey、model、dimensions、timeoutMs 与 AbortSignal；
+   * 绝不在 SQLite 事务中调用，网络/超时/HTTP 异常均以结构化错误上抛。
+   */
+  public override async embed(request: EmbedRequest): Promise<EmbedResponse> {
+    throwIfAborted(request.signal);
+    const inputs = typeof request.input === "string" ? [request.input] : [...request.input];
+    const requestedDimensions = request.dimensions ?? this.configuration.dimensions;
+    if (inputs.length === 0) {
+      return {
+        embeddings: [],
+        model: this.configuration.model,
+        dimensions: requestedDimensions ?? 0,
+      };
+    }
+
+    const baseUrl = (this.configuration.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      ...(this.configuration.apiKey !== undefined
+        ? { authorization: `Bearer ${this.configuration.apiKey}` }
+        : {}),
+      ...this.configuration.headers,
+    };
+    const payloadBody: JsonObject = {
+      ...this.configuration.providerOptions,
+      model: this.configuration.model,
+      input: inputs,
+      ...(requestedDimensions !== undefined ? { dimensions: requestedDimensions } : {}),
+    };
+
+    const timeoutMs = request.timeoutMs ?? this.configuration.timeoutMs;
+    const controller = new AbortController();
+    const abortFromCaller = (): void => controller.abort(request.signal?.reason);
+    if (request.signal?.aborted === true) {
+      abortFromCaller();
+    } else {
+      request.signal?.addEventListener("abort", abortFromCaller, { once: true });
+    }
+    const timer = timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort(new LlmProviderError(`Embedding request timed out after ${timeoutMs}ms.`));
+        }, timeoutMs)
+      : undefined;
+
+    try {
+      const response = await this.fetchImplementation(`${baseUrl}/embeddings`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payloadBody),
+        signal: controller.signal,
+      });
+      throwIfAborted(controller.signal);
+      if (!response.ok) {
+        const responseBody = await response.text();
+        throw new LlmProviderError(
+          `OpenAI-compatible embedding request failed with HTTP ${response.status} ${response.statusText}.`,
+          { status: response.status, responseBody },
+        );
+      }
+
+      let payload: unknown;
+      try {
+        payload = (await response.json()) as unknown;
+      } catch (cause) {
+        throw new LlmProviderError("OpenAI-compatible embedding response was not valid JSON.", { cause });
+      }
+      throwIfAborted(controller.signal);
+      return parseEmbeddingResponse(payload, inputs.length, this.configuration.model);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      request.signal?.removeEventListener("abort", abortFromCaller);
+    }
+  }
+}
+
+function parseEmbeddingResponse(
+  payload: unknown,
+  expectedCount: number,
+  fallbackModel: string,
+): EmbedResponse {
+  const root = asObject(payload);
+  const rawData = root?.data;
+  if (!Array.isArray(rawData) || rawData.length !== expectedCount) {
+    throw new LlmProviderError(
+      `OpenAI-compatible embedding response data length mismatch: expected ${expectedCount}, got ${Array.isArray(rawData) ? rawData.length : "non-array"}.`,
+      { responseBody: JSON.stringify(payload) },
+    );
+  }
+
+  const indexed = rawData.map((entry, position) => {
+    const object = asObject(entry);
+    const rawEmbedding = object?.embedding;
+    if (object === undefined || !Array.isArray(rawEmbedding) || rawEmbedding.length === 0) {
+      throw new LlmProviderError(`Embedding entry at position ${position} is invalid.`);
+    }
+    const index = numberProperty(object, "index") ?? position;
+    return { index, embedding: l2Normalize(rawEmbedding as readonly number[]) };
+  });
+  indexed.sort((left, right) => left.index - right.index);
+
+  const embeddings = indexed.map((item) => item.embedding);
+  const dimensions = embeddings[0]?.length ?? 0;
+  for (let i = 1; i < embeddings.length; i += 1) {
+    if ((embeddings[i]?.length ?? 0) !== dimensions) {
+      throw new LlmProviderError(
+        `Inconsistent embedding dimensions in batch: expected ${dimensions}, got ${embeddings[i]?.length ?? 0}.`,
+      );
+    }
+  }
+
+  const model = stringProperty(root as JsonObject, "model") ?? fallbackModel;
+  const usage = parseUsage(root?.usage);
+  return {
+    embeddings,
+    model,
+    dimensions,
+    ...(usage !== undefined ? { usage } : {}),
+  };
 }
 
 export const openAICompatibleProvider: LlmProviderFactory = (configuration) =>

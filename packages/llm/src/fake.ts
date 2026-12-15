@@ -1,8 +1,11 @@
 import type { z } from "zod";
 import { abortableDelay, throwIfAborted } from "./abort.js";
+import { l2Normalize } from "./embedding.js";
 import { LlmError } from "./errors.js";
 import { markLlmFirstContent, markLlmFirstRawSse } from "./trace.js";
 import type {
+  EmbedRequest,
+  EmbedResponse,
   LlmClient,
   StreamChatRequest,
   StructuredRequest,
@@ -19,16 +22,23 @@ export type FakeStreamValue = string | readonly string[] | AsyncIterable<string>
 export type FakeStreamHandler = (request: StreamChatRequest) => FakeStreamValue | Promise<FakeStreamValue>;
 export type FakeToolPlanEntry = ToolPlanResponse | FakeToolPlanHandler;
 export type FakeStreamEntry = FakeStreamValue | FakeStreamHandler;
+export type FakeEmbedValue = EmbedResponse | readonly (readonly number[])[];
+export type FakeEmbedHandler = (request: EmbedRequest) => FakeEmbedValue | Promise<FakeEmbedValue>;
+export type FakeEmbedEntry = FakeEmbedValue | FakeEmbedHandler;
 
 export interface FakeLlmClientOptions {
   /** 元素可以是固定结构化值，或根据请求返回值的回调。 */
   readonly structured?: readonly unknown[];
   readonly toolPlan?: readonly FakeToolPlanEntry[];
   readonly streamChat?: readonly FakeStreamEntry[];
+  readonly embeddings?: readonly FakeEmbedEntry[];
   /** 队列耗尽后的可选默认回调。 */
   readonly onStructured?: FakeStructuredHandler;
   readonly onToolPlan?: FakeToolPlanHandler;
   readonly onStreamChat?: FakeStreamHandler;
+  readonly onEmbed?: FakeEmbedHandler;
+  /** Fake embed 默认模型名，便于测试同模型/跨模型隔离。 */
+  readonly embedModel?: string;
   /** 每次异步响应/文本片段前的延时，用于真实测试中止行为。 */
   readonly delayMs?: number;
 }
@@ -83,26 +93,33 @@ export class FakeLlmClient implements LlmClient {
   private readonly structuredQueue: unknown[];
   private readonly toolPlanQueue: FakeToolPlanEntry[];
   private readonly streamQueue: FakeStreamEntry[];
+  private readonly embedQueue: FakeEmbedEntry[];
   private readonly delayMs: number;
+  private readonly embedModel: string;
   private readonly onStructured: FakeStructuredHandler | undefined;
   private readonly onToolPlan: FakeToolPlanHandler | undefined;
   private readonly onStreamChat: FakeStreamHandler | undefined;
+  private readonly onEmbed: FakeEmbedHandler | undefined;
 
   readonly structuredRequests: AnyStructuredRequest[] = [];
   readonly toolPlanRequests: ToolPlanRequest[] = [];
   readonly streamChatRequests: StreamChatRequest[] = [];
+  readonly embedRequests: EmbedRequest[] = [];
 
   public constructor(options: FakeLlmClientOptions = {}) {
     this.structuredQueue = [...(options.structured ?? [])];
     this.toolPlanQueue = [...(options.toolPlan ?? [])];
     this.streamQueue = [...(options.streamChat ?? [])];
+    this.embedQueue = [...(options.embeddings ?? [])];
     this.delayMs = options.delayMs ?? 0;
+    this.embedModel = options.embedModel ?? "fake-embed-v1";
     if (!Number.isFinite(this.delayMs) || this.delayMs < 0) {
       throw new LlmError("FakeLlmClient delayMs must be a non-negative finite number.");
     }
     this.onStructured = options.onStructured;
     this.onToolPlan = options.onToolPlan;
     this.onStreamChat = options.onStreamChat;
+    this.onEmbed = options.onEmbed;
   }
 
   public enqueueStructured(response: unknown | FakeStructuredHandler): void {
@@ -115,6 +132,10 @@ export class FakeLlmClient implements LlmClient {
 
   public enqueueStreamChat(response: FakeStreamEntry): void {
     this.streamQueue.push(response);
+  }
+
+  public enqueueEmbed(response: FakeEmbedEntry): void {
+    this.embedQueue.push(response);
   }
 
   public async generateStructured<T extends z.ZodTypeAny>(
@@ -200,5 +221,36 @@ export class FakeLlmClient implements LlmClient {
       markFakeContentChunk(result.value);
       yield result.value;
     }
+  }
+
+  public isEmbeddingConfigured(): boolean {
+    return this.embedQueue.length > 0 || this.onEmbed !== undefined;
+  }
+
+  public async embed(request: EmbedRequest): Promise<EmbedResponse> {
+    throwIfAborted(request.signal);
+    this.embedRequests.push(request);
+    await abortableDelay(this.delayMs, request.signal);
+
+    let entry: FakeEmbedEntry;
+    if (this.embedQueue.length > 0) {
+      entry = this.embedQueue.shift() as FakeEmbedEntry;
+    } else if (this.onEmbed !== undefined) {
+      entry = this.onEmbed;
+    } else {
+      throw new LlmError("FakeLlmClient has no queued embed response.");
+    }
+
+    const value = typeof entry === "function" ? await entry(request) : entry;
+    throwIfAborted(request.signal);
+    if (!Array.isArray(value)) {
+      return value as EmbedResponse;
+    }
+    const embeddings = (value as readonly (readonly number[])[]).map((vector) => l2Normalize(vector));
+    return {
+      embeddings,
+      model: this.embedModel,
+      dimensions: embeddings[0]?.length ?? request.dimensions ?? 0,
+    };
   }
 }

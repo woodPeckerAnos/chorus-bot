@@ -1,7 +1,10 @@
 import type { z } from "zod";
+import { LlmError } from "../errors.js";
 import { parseStructuredOutputAsync } from "../structured.js";
 import { markLlmFirstContent } from "../trace.js";
 import type {
+  EmbedRequest,
+  EmbedResponse,
   LlmClient,
   LlmCompletionRequest,
   LlmCompletionResponse,
@@ -64,5 +67,13 @@ export abstract class BaseLlmClient implements LlmClient {
         yield event.text;
       }
     }
+  }
+
+  public isEmbeddingConfigured(): boolean {
+    return false;
+  }
+
+  public async embed(_request: EmbedRequest): Promise<EmbedResponse> {
+    throw new LlmError("This LLM provider does not support online embeddings.");
   }
 }
