@@ -55,7 +55,13 @@ export function connectSessionStream(
     for (const type of EVENT_TYPES) {
       current.addEventListener(type, (raw) => {
         try {
-          const event = JSON.parse((raw as MessageEvent<string>).data) as ServerEvent;
+          const parsed: unknown = JSON.parse((raw as MessageEvent<string>).data);
+          if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return;
+          const record = parsed as Record<string, unknown>;
+          // 兼容省略 type 字段的具名 SSE 帧：回退使用 SSE event 名称。
+          const event = (
+            typeof record.type === "string" ? record : { ...record, type }
+          ) as ServerEvent;
           handlers.onEvent(event);
         } catch {
           // 单条坏事件不中断流。

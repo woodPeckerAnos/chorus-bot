@@ -479,13 +479,15 @@ describe("GET /api/stream", () => {
 
     expect(text).toContain("event: snapshot");
     const payload = JSON.parse(text.split("data: ")[1]?.split("\n")[0] ?? "{}") as {
+      type: string;
       sessionId: string;
       stateVersion: number;
       mindState: MindState;
       workers: Array<{ actionId: string }>;
       at: string;
     };
-    // 与其他 SSE 事件一致地携带 sessionId：前端据此忽略非活跃会话的快照。
+    // 与其他 SSE 事件一致地携带 type 与 sessionId：前端据此分派并忽略非活跃会话的快照。
+    expect(payload.type).toBe("snapshot");
     expect(payload.sessionId).toBe("s1");
     expect(payload.stateVersion).toBe(3);
     expect(payload.mindState.verifiedFacts).toEqual(["已确认事实"]);

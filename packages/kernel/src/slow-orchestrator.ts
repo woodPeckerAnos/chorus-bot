@@ -8,8 +8,10 @@ import type { LlmClient } from "@chorus-bot/llm";
 import type { PlannedAction, SlowOrchestrator } from "./silent-kernel.js";
 
 interface ActivePlan {
+  /** 取消信号：同时传给规划 LLM 的调用与 Worker 执行层。 */
   readonly controller: AbortController;
   readonly capId: string;
+  /** 逻辑取消标记；即使底层传输忽略 AbortSignal，也阻止后续步骤和迟到回执。 */
   cancelled: boolean;
 }
 
@@ -18,7 +20,12 @@ interface ActivePlan {
  * Tier 2 Schema 只有在本类中才会加载，并按 capId 缓存；Step 0 永远看不到它。
  */
 export class DefaultSlowOrchestrator implements SlowOrchestrator {
+  /** 在途慢计划：actionId → 控制句柄。spawnAction 结束时移除。 */
   private readonly plans = new Map<string, ActivePlan>();
+  /**
+   * Tier 2 工具 Schema 的懒加载缓存：capId → 加载 Promise。
+   * 加载失败会删除条目以便下次重试；当前不会随能力清单热重载失效。
+   */
   private readonly schemaCache = new Map<string, Promise<readonly ToolJsonSchema[]>>();
 
   public constructor(

@@ -340,6 +340,9 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
     }
     case "utterance.begin":
       return state;
+    default:
+      // 外部 JSON 事件在运行时可能出现未知或缺失的 type，兜底保留原状态避免 useReducer 置为 undefined。
+      return state;
   }
 }
 

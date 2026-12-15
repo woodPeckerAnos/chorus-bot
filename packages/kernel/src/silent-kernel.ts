@@ -17,8 +17,9 @@ export const PlannedActionSchema = z.object({
 export type PlannedAction = z.infer<typeof PlannedActionSchema>;
 
 export const Step0DecisionSchema = z.object({
+  /** 本轮前台发言姿态：只决定怎么开口，不表达取消或打断（见 PREEMPT_SEMANTICS）。 */
   posture: PostureSchema,
-  // 旧黄金标签可以省略；新 Prompt 仍要求模型每次显式输出。
+  /** 意图性质，供确定性清洗层做硬约束：闲聊/纯叫停不得新规划动作。旧黄金标签可省略。 */
   intentNature: z.enum([
     "CHAT_OR_VENT",
     "PURE_CANCEL",
@@ -30,10 +31,15 @@ export const Step0DecisionSchema = z.object({
    * 取消活跃任务（actionsToCancel 非空）时必须为 true，见 docs/PREEMPT_SEMANTICS.md。
    */
   interruptCurrentSpeech: z.boolean().default(false),
+  /** HOLD 姿态的等待预算（毫秒）；到期未完成则由表达层降级为 BRIDGE。 */
   holdTimeoutMs: z.number().int().nonnegative().default(0),
+  /** 建议新启动的动作；内核会按能力白名单与 triggerEvidence 再过滤一次。 */
   actionsToSpawn: z.array(PlannedActionSchema).default([]),
+  /** 建议取消的动作 id；内核只会保留指向仍在执行/未墓碑化动作的取消请求。 */
   actionsToCancel: z.array(z.string()).default([]),
+  /** 用户本轮要求但当前不可用的能力 id，供表达层坦诚说明。 */
   missingCapabilities: z.array(z.string()).default([]),
+  /** 给 Talker 的简短表达角度，不是最终回答。 */
   suggestedAngle: z.string().optional(),
 });
 export type Step0Decision = z.infer<typeof Step0DecisionSchema>;

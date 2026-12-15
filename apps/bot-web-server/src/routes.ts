@@ -246,6 +246,7 @@ export function createHttpApp(bot: WebBot): Hono {
         await stream.writeSSE({
           event: "snapshot",
           data: JSON.stringify({
+            type: "snapshot",
             sessionId,
             stateVersion: mindState.stateVersion,
             mindState,
