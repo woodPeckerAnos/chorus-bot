@@ -1,21 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  acceptMemoryCandidate,
-  MemoryExtractionSchema,
+  computeLiteralScore,
+  extractLiteralTokens,
   preprocessForMemory,
-  type MemoryExtraction,
+  verifyEvidenceAttribution,
 } from "../text.js";
-
-function candidate(overrides: Partial<MemoryExtraction> = {}): MemoryExtraction {
-  return MemoryExtractionSchema.parse({
-    shouldRemember: true,
-    category: "STABLE_PREFERENCE",
-    fact: "用户长期偏好简短回答",
-    evidenceQuote: "偏好简短回答",
-    keywords: [],
-    ...overrides,
-  });
-}
 
 describe("preprocessForMemory", () => {
   it("完整剥离历史连发 envelope，普通编号列表保持原样", () => {
@@ -49,19 +38,28 @@ describe("preprocessForMemory", () => {
   });
 });
 
-describe("acceptMemoryCandidate", () => {
-  it("只接受非 REJECTED 且证据属于本人原文的候选", () => {
-    expect(acceptMemoryCandidate(candidate(), "我长期偏好简短回答")).toBe(true);
-    expect(acceptMemoryCandidate(candidate({ evidenceQuote: "偏好 简短\n回答" }), "我长期偏好简短回答")).toBe(true);
-    expect(acceptMemoryCandidate(candidate({ shouldRemember: false }), "我长期偏好简短回答")).toBe(false);
-    expect(acceptMemoryCandidate(candidate({ category: "REJECTED" }), "我长期偏好简短回答")).toBe(false);
-    expect(acceptMemoryCandidate(candidate({ fact: " " }), "我长期偏好简短回答")).toBe(false);
-  });
+describe("verifyEvidenceAttribution", () => {
+  it("忽略空白差异校验原文归属，拒绝引用区与改写证据", () => {
+    expect(verifyEvidenceAttribution("偏好简短回答", "我长期偏好简短回答")).toBe(true);
+    expect(verifyEvidenceAttribution("偏好 简短\n回答", "我长期偏好简短回答")).toBe(true);
 
-  it("引用区证据、模型改写与空证据都不能通过归属校验", () => {
     const preprocessed = preprocessForMemory("[引用] 用户从没说过的偏好\n请整理这个长期观点");
     for (const evidenceQuote of ["用户从没说过的偏好", "意思相近但已改写", "", "   "]) {
-      expect(acceptMemoryCandidate(candidate({ evidenceQuote }), preprocessed.ownUtterance)).toBe(false);
+      expect(verifyEvidenceAttribution(evidenceQuote, preprocessed.ownUtterance)).toBe(false);
     }
+  });
+});
+
+describe("zero-dependency literal matching (zero Intl.Segmenter)", () => {
+  it("extracts continuous CJK 2-grams and lowercase ASCII/digit tokens", () => {
+    const tokens = extractLiteralTokens("我上周在成都吃火锅，写 Rust2026 代码");
+    expect(tokens).toEqual(expect.arrayContaining(["成都", "火锅", "rust2026"]));
+  });
+
+  it("scores exact substring matches higher than unrelated text", () => {
+    const hit = computeLiteralScore("花生过敏", "用户对花生过敏，不能吃花生酱");
+    const miss = computeLiteralScore("花生过敏", "用户周末想去海边骑行");
+    expect(hit).toBeGreaterThan(1);
+    expect(miss).toBe(0);
   });
 });

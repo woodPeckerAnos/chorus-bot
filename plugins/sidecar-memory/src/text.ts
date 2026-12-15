@@ -1,32 +1,11 @@
-import { z } from "zod";
-
-const MEMORY_CATEGORIES = [
-  "USER_PROFILE",
-  "STABLE_PREFERENCE",
-  "RELATIONSHIP",
-  "ONGOING_EVENT",
-  "REJECTED",
-] as const;
-
 /**
- * 结构化提取 schema 同时约束真实模型与测试 Fake。
- * 所有字段都由模型显式给出；只有 keywords 允许省略。REJECTED 是安全默认值，
- * 但 schema 不会把缺失的 shouldRemember/category 自动补成可保存的候选。
+ * V2 记忆入口清洗、原文归属校验与零依赖字面检索评分（严格零 Intl.Segmenter、零语义分类枚举）。
  */
-export const MemoryExtractionSchema = z.object({
-  shouldRemember: z.boolean(),
-  category: z.enum(MEMORY_CATEGORIES),
-  fact: z.string().trim().max(480),
-  evidenceQuote: z.string(),
-  keywords: z.array(z.string().trim().min(1).max(48)).max(16).default([]),
-});
-
-export type MemoryExtraction = z.infer<typeof MemoryExtractionSchema>;
 
 export interface MemoryPreprocessResult {
   /** 发送者本人新说的话；机械 envelope、引用和转发正文均已移除。 */
   readonly ownUtterance: string;
-  /** 仅供调用方诊断或展示，默认绝不发送给记忆提取器。 */
+  /** 仅供调用方诊断或展示，默认绝不发送给记忆整理器。 */
   readonly quotedContext: string;
   readonly shouldExtract: boolean;
 }
@@ -34,7 +13,7 @@ export interface MemoryPreprocessResult {
 const COALESCED_HEADER = "用户连发多条，合并处理：";
 const QUOTE_OR_FORWARD = /^\[(?:引用(?:消息)?|转发消息)(?:[^\]\r\n]*)\]/u;
 const BOT_META_TOPIC = /(?:思考过程|思维链|推理过程|内心独白|话多|话少|啰嗦|啰唆|唠叨|废话|回复|回答|输出|提示词|提示语|prompt|token|字数|行数|篇幅|太长|过长|简短|简洁)/iu;
-const PERSONAL_FACT = /(?:我(?:是|叫|属|喜欢|偏爱|偏好|讨厌|来自|住在|常住|不吃|不喝|计划|准备|正在|生日)|我的(?:生日|家人|朋友|同事|对象|老公|老婆|住址|工作|职业|项目))/u;
+const PERSONAL_FACT = /(?:我(?:是|叫|属|喜欢|偏爱|偏好|讨厌|来自|住在|常住|不吃|不喝|过敏|计划|准备|正在|生日)|我的(?:生日|家人|朋友|同事|对象|老公|老婆|住址|工作|职业|项目))/u;
 const DURABLE_INSTRUCTION = /(?:以后|今后|下次|从现在|往后|长期|持久|始终|每次|一律|默认|记住|牢记|保存下来|称呼我|叫我)/u;
 const STRONG_REPLY_RULE = /(?:必须|务必|不要|别|禁止|一律|控制在|限制在|保持在|改成|设为).{0,20}(?:回复|回答|输出|语气|格式|字数|行数|篇幅|思考过程|思维链)|(?:回复|回答|输出|语气|格式|字数|行数|篇幅|思考过程|思维链).{0,20}(?:必须|务必|不要|别|禁止|一律|控制在|限制在|保持在|改成|设为)/u;
 const DIRECT_STYLE_RULE = /(?:^|[\n。！？!?；;，,]\s*)(?:请|麻烦)?(?:省略|隐藏|关闭|开启)(?:思考过程|思维链|推理过程)|(?:请|麻烦).{0,12}(?:缩短|简化|控制|限制)(?:回复|回答|输出|篇幅|字数|行数)/u;
@@ -122,16 +101,15 @@ export function preprocessForMemory(raw: string): MemoryPreprocessResult {
 }
 
 /**
- * 持久化前的最后防线。只忽略空白差异，不做大小写、标点或语义归一化；
+ * 持久化前的最后防线：归属校验。
+ * 只忽略空白差异，不做大小写、标点或语义归一化；
  * 因此引用区、模型编造或改写后的句子都不能冒充用户原文证据。
  */
-export function acceptMemoryCandidate(
-  candidate: MemoryExtraction,
+export function verifyEvidenceAttribution(
+  evidenceQuote: string,
   ownUtterance: string,
 ): boolean {
-  if (!candidate.shouldRemember || candidate.category === "REJECTED") return false;
-  if (candidate.fact.trim().length === 0 || candidate.evidenceQuote.trim().length === 0) return false;
-  const evidence = candidate.evidenceQuote.replace(/\s+/gu, "");
+  const evidence = evidenceQuote.replace(/\s+/gu, "");
   const source = ownUtterance.replace(/\s+/gu, "");
   return evidence.length > 0 && source.includes(evidence);
 }
@@ -146,7 +124,7 @@ function normalizeWhitespace(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
 }
 
-/** 按 Unicode 码点截断，避免在emoji等代理对中间切开文本。 */
+/** 按 Unicode 码点截断，避免在 emoji 等代理对中间切开文本。 */
 export function truncateText(text: string, maximum: number): string {
   const characters = Array.from(normalizeWhitespace(text));
   if (characters.length <= maximum) return characters.join("");
@@ -154,48 +132,69 @@ export function truncateText(text: string, maximum: number): string {
 }
 
 /**
- * 无 LLM 时的可重复关键词提取。
- * 英文按单词索引；中文没有空格，因此保留短词组并加入二元滑窗。
- * 二元滑窗让“我上周想去成都吃火锅”之后能被“火锅”或“成都”召回，
- * 同时通过总量上限避免长文本产生无界索引。
+ * 零依赖字面词元提取（严格不使用 Intl.Segmenter）。
+ *
+ * - 连续中文片段提取重叠 2-gram（单字片段保留自身）；
+ * - 连续 ASCII 字母/数字提取小写词元；
+ * - 跳过常见停用词，供字面检索与混合 RRF 融合复用。
  */
-export function extractKeywords(...texts: readonly string[]): readonly string[] {
-  const keywords = new Set<string>();
+export function extractLiteralTokens(...texts: readonly string[]): readonly string[] {
+  const tokens = new Set<string>();
   for (const text of texts) {
-    const matches = text.match(/[\p{Script=Han}]+|[\p{Letter}\p{Number}][\p{Letter}\p{Number}_-]*/gu) ?? [];
-    for (const rawMatch of matches) {
-      const match = rawMatch.toLowerCase();
-      if (/^\p{Script=Han}+$/u.test(match)) {
-        const characters = Array.from(match);
-        if (characters.length <= 8 && !STOP_WORDS.has(match)) keywords.add(match);
-        // 每个中文连续段最多取 24 个二元词，且总体数量在下面统一截断。
-        for (let index = 0; index < characters.length - 1 && index < 24; index += 1) {
-          const bigram = `${characters[index] ?? ""}${characters[index + 1] ?? ""}`;
-          if (!STOP_WORDS.has(bigram)) keywords.add(bigram);
+    const segments = text.match(/[\p{Script=Han}]+|[a-zA-Z0-9][a-zA-Z0-9_-]*/gu) ?? [];
+    for (const rawSegment of segments) {
+      const segment = rawSegment.toLowerCase();
+      if (/^\p{Script=Han}+$/u.test(segment)) {
+        const chars = Array.from(segment);
+        if (chars.length === 1) {
+          tokens.add(segment);
+        } else {
+          for (let index = 0; index < chars.length - 1; index += 1) {
+            const bigram = `${chars[index] ?? ""}${chars[index + 1] ?? ""}`;
+            if (!STOP_WORDS.has(bigram)) {
+              tokens.add(bigram);
+            }
+          }
         }
-      } else if (match.length > 1 && !STOP_WORDS.has(match)) {
-        keywords.add(match);
+      } else if (segment.length > 1 && !STOP_WORDS.has(segment)) {
+        tokens.add(segment);
       }
-      if (keywords.size >= 32) break;
     }
-    if (keywords.size >= 32) break;
   }
-  return Object.freeze([...keywords].slice(0, 32));
+  return Object.freeze([...tokens]);
 }
 
 /**
- * 无模型或模型失败时必须安全降级。没有可验证的语义提取器就不能默认把整轮
- * 对话写成长期事实；原始轮次已经落盘，拒绝长期记忆不会丢失审计依据。
+ * 零依赖字面相似度评分：连续 CJK 2-gram + 小写 ASCII/数字词元重合度 + 完整子串加分。
+ * 无任何命中时返回 0。
  */
-export function deterministicExtraction(
-  _userText?: string,
-  _actualBotSpokenText?: string,
-): MemoryExtraction {
-  return {
-    shouldRemember: false,
-    category: "REJECTED",
-    fact: "",
-    evidenceQuote: "",
-    keywords: [],
-  };
+export function computeLiteralScore(query: string, candidateText: string): number {
+  const normalizedQuery = query.replace(/\s+/gu, "").toLowerCase();
+  const normalizedCandidate = candidateText.replace(/\s+/gu, "").toLowerCase();
+  if (normalizedQuery.length === 0 || normalizedCandidate.length === 0) {
+    return 0;
+  }
+
+  const queryTokens = extractLiteralTokens(query);
+  const candidateTokens = new Set(extractLiteralTokens(candidateText));
+
+  let overlap = 0;
+  for (const token of queryTokens) {
+    if (candidateTokens.has(token)) {
+      overlap += 1;
+    }
+  }
+
+  // 完整子串命中加分：短关键词（如“花生”“Rust”“马拉松”）精确命中时显著提权。
+  let substringBonus = 0;
+  if (normalizedQuery.length >= 2 && normalizedCandidate.includes(normalizedQuery)) {
+    substringBonus = 1.0;
+  }
+
+  if (overlap === 0 && substringBonus === 0) {
+    return 0;
+  }
+
+  const tokenRecall = queryTokens.length > 0 ? overlap / queryTokens.length : 0;
+  return tokenRecall + substringBonus;
 }

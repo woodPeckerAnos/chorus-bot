@@ -1,52 +1,54 @@
+import type { DatabaseSync } from "node:sqlite";
+import type {
+  PragmaticTelemetryItem,
+  PriorityDirective,
+  WorkingCanvasProjection,
+} from "@chorus-bot/contracts";
 import type { LlmClient } from "@chorus-bot/llm";
+import type { WorkingCanvasLimits } from "./working-canvas-manager.js";
 
-/** 热预取只读本地索引，预算与内核约定保持一致。 */
+/** 热路径预算常量（兼容旧导出；V2 记忆热读为 0ms 同步投影）。 */
 export const MEMORY_PREFETCH_BUDGET_MS = 80;
 
-/** 只依赖 LLM 的结构化输出能力，便于注入完整客户端或窄接口 Fake。 */
-export type MemoryExtractionClient = Pick<LlmClient, "generateStructured">;
+/** 记忆侧车依赖的窄 LLM 接口：结构化整理 + 可选在线 Embedding。 */
+export type MemoryExtractionClient = Pick<LlmClient, "generateStructured">
+  & Partial<Pick<LlmClient, "embed" | "isEmbeddingConfigured">>;
 
-export interface SqliteVecOptions {
-  /** sqlite-vec 动态库的绝对路径；不配置时完全不加载扩展。 */
-  readonly extensionPath: string;
-  /** 扩展不可用时只报告并继续使用关键词索引，不让可选能力拖垮插件。 */
-  readonly onLoadError?: (error: unknown) => void;
+export interface MemoryV2MindStateProjection {
+  readonly priorityDirectives: readonly PriorityDirective[];
+  readonly workingCanvas?: WorkingCanvasProjection;
+  readonly pragmaticTelemetry: readonly PragmaticTelemetryItem[];
 }
 
 export interface MemorySidecarOptions {
-  /** 默认为内存库；传入文件路径即可跨进程重启保留轮次与摘要。 */
+  /** 共享主库连接（如 chorus.db 的 `database.raw`）；传入时插件仅借用不关闭。 */
+  readonly database?: DatabaseSync;
+  /** 独立数据库路径，默认为 `:memory:`；若同时传入 `database` 则以 `database` 为准。 */
   readonly databasePath?: string;
   readonly llmClient?: MemoryExtractionClient;
-  readonly sqliteVec?: SqliteVecOptions;
-  /** 单次预取最多返回的摘要数，默认 4，避免提示词无限增长。 */
-  readonly maxPrefetchResults?: number;
-  /** 冷启动时从 SQLite 读入的最近摘要上限，默认 64。 */
-  readonly hotCandidateLimit?: number;
-  /** 进程内保留热索引的会话上限，默认 128，采用 LRU 淘汰。 */
-  readonly maxHotSessions?: number;
+  /** 工作记忆自由画布三档弹性水位（默认 target=1500, soft=1800, hard=2200）。 */
+  readonly canvasLimits?: Partial<WorkingCanvasLimits>;
+  /** 在线 Embedding 单次请求超时（毫秒，默认 1000）。 */
+  readonly embedTimeoutMs?: number;
   /** 测试与嵌入方可注入时钟；生产默认使用系统时间。 */
   readonly now?: () => Date;
-  /** LLM 失败会确定性降级，同时通过该钩子暴露可观测性。 */
+  /** 模型整理或在线 Embedding 失败时的观测回调（不会阻断降级）。 */
   readonly onExtractionError?: (error: unknown) => void;
+  /** 画布超硬上限重试失败回滚时的告警回调。 */
+  readonly onCanvasWarning?: (warning: string) => void;
   /**
-   * 停机中止信号：中止在途的 LLM 提取（立刻降级为本地确定性提取），
-   * 避免宿主停机时傻等一次秒级网络调用。缺省不挂任何信号。
+   * 停机中止信号：中止在途的异步整理与在线 Embedding 请求，
+   * 避免宿主停机时挂死。缺省不挂任何信号。
    */
   readonly extractionSignal?: AbortSignal;
-}
-
-export interface StoredMemory {
-  readonly id: number;
-  readonly sessionId: string;
-  readonly summary: string;
-  readonly keywords: readonly string[];
-  readonly extractor: "llm" | "deterministic";
-  readonly createdAt: string;
 }
 
 export interface MemoryCommitPatch {
   readonly turnId: number;
   readonly remembered: boolean;
-  readonly extractor: "llm" | "deterministic" | "none";
-  readonly keywords: readonly string[];
+  readonly archivedNodeIds: readonly string[];
+  readonly annotatedNodeIds: readonly string[];
+  readonly canvasVersion: number;
+  readonly canvasUpdated: boolean;
+  readonly missedAuditCount: number;
 }
