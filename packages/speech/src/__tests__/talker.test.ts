@@ -121,4 +121,49 @@ describe("LlmTalker", () => {
     });
     expect(healthy.dynamicSystemContext).not.toContain("本轮暂不可用的能力");
   });
+
+  it("V2 KV Cache 保护顺序：静态 persona、低频 priorityDirectives、recentTurns、动态尾部画布与语用遥测", () => {
+    const talker = new LlmTalker(fakeClient([]), "STATIC_PERSONA_PREFIX");
+    const request = talker.buildLlmRequest({
+      userText: "今晚吃什么？",
+      stance: makeStance({ posture: "DIRECT" }),
+      mindState: makeMindState({
+        priorityDirectives: [{
+          ruleId: "prio-1",
+          ruleText: "严禁推荐任何含花生的菜品",
+          source: "USER_EXPLICIT",
+          createdAt: "2026-12-16T00:00:00.000Z",
+        }],
+        workingCanvas: {
+          canvasVersion: 2,
+          sha256Hash: "hash-2",
+          contentMarkdown: "## 饮食偏好\n- 喜欢清淡川菜",
+          charCount: 16,
+          hardLimitChars: 2200,
+          referencedNodeIds: ["node-1"],
+          updatedAt: "2026-12-16T00:00:00.000Z",
+        },
+        pragmaticTelemetry: [{
+          cueKey: "饮食偏好",
+          mentionsInLast3h: 3,
+          botMentionsInLast3h: 2,
+          mentionsInLast7d: 4,
+          lastInitiatedBy: "bot",
+        }],
+      }),
+      recentTurns: [{ role: "user", text: "你好" }],
+      signal: new AbortController().signal,
+    });
+
+    expect(request.cacheableSystemPrefix).toBe("STATIC_PERSONA_PREFIX");
+    expect(request.prioritySystemContext).toContain("Priority 最高优先硬约束");
+    expect(request.prioritySystemContext).toContain("严禁推荐任何含花生的菜品");
+    expect(request.dynamicContextAtTail).toBe(true);
+    expect(request.dynamicSystemContext).toContain("工作记忆画布");
+    expect(request.dynamicSystemContext).toContain("喜欢清淡川菜");
+    expect(request.dynamicSystemContext).toContain("客观语用遥测");
+    expect(request.dynamicSystemContext).toContain("近3小时提及 3 次");
+    expect(request.cacheableSystemPrefix).not.toContain("花生");
+    expect(request.cacheableSystemPrefix).not.toContain("清淡川菜");
+  });
 });
