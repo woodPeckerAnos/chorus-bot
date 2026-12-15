@@ -10,6 +10,8 @@ export function makeMindState(
     updatedAt: "2026-12-06T08:00:00.000Z",
     emotionalState: {},
     recalledMemories: [],
+    priorityDirectives: [],
+    pragmaticTelemetry: [],
     verifiedFacts: [],
     pendingSparks: [],
     passthroughSlots: {},

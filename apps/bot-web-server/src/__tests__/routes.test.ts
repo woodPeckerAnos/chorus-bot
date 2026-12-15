@@ -30,6 +30,8 @@ const mindState: MindState = {
   updatedAt: "2026-12-11T14:00:00.000Z",
   emotionalState: {},
   recalledMemories: [],
+  priorityDirectives: [],
+  pragmaticTelemetry: [],
   verifiedFacts: ["已确认事实"],
   pendingSparks: [],
   passthroughSlots: {},

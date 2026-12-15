@@ -20,6 +20,8 @@ function mindState(stateVersion = 0, pendingSparks: readonly SparkItem[] = []): 
     updatedAt: "2026-01-01T00:00:00.000Z",
     emotionalState: {},
     recalledMemories: [],
+    priorityDirectives: [],
+    pragmaticTelemetry: [],
     verifiedFacts: [],
     pendingSparks,
     passthroughSlots: {},

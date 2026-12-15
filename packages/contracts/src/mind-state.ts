@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  PragmaticTelemetryItemSchema,
+  PriorityDirectiveSchema,
+  WorkingCanvasProjectionSchema,
+} from "./memory.js";
 
 /**
  * 前台发言姿态三态：直接回答、短暂等待或桥接说明。
@@ -84,7 +89,14 @@ export const MindStateSchema = z.object({
   stateVersion: z.number().int().nonnegative(),
   updatedAt: z.string().datetime(),
   emotionalState: z.record(z.string(), z.unknown()).default({}),
+  /** V1 兼容槽位：平滑兼容现有单测与快照序列化。 */
   recalledMemories: z.array(z.string()).readonly().default([]),
+  /** V2 Priority 层：用户/系统显式钉选的最高优先硬规则，模型侧车不可篡改。 */
+  priorityDirectives: z.array(PriorityDirectiveSchema).readonly().default([]),
+  /** V2 Autonomous 层：无枚举自由有界工作记忆画布的当前快照投影。 */
+  workingCanvas: WorkingCanvasProjectionSchema.optional(),
+  /** V2 客观语用遥测：零 LLM 统计的画布线索提及频次与发起方。 */
+  pragmaticTelemetry: z.array(PragmaticTelemetryItemSchema).readonly().default([]),
   verifiedFacts: z.array(z.string()).readonly().default([]),
   pendingSparks: z.array(SparkItemSchema).readonly().default([]),
   passthroughSlots: z.record(z.string(), z.string()).default({}),

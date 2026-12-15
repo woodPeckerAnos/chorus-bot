@@ -25,6 +25,8 @@ function mindState(stateVersion = 0): MindState {
     updatedAt: "2026-01-01T00:00:00.000Z",
     emotionalState: {},
     recalledMemories: [],
+    priorityDirectives: [],
+    pragmaticTelemetry: [],
     verifiedFacts: [],
     pendingSparks: [],
     passthroughSlots: {},

@@ -22,6 +22,8 @@ describe("MindStateSchema", () => {
       updatedAt: validUpdatedAt,
       emotionalState: {},
       recalledMemories: [],
+      priorityDirectives: [],
+      pragmaticTelemetry: [],
       verifiedFacts: [],
       pendingSparks: [],
       passthroughSlots: {},

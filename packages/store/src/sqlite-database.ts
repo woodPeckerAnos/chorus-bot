@@ -167,6 +167,122 @@ export const ARTIFACTS_INDEX_SQL = `
 `;
 
 /**
+ * V2 记忆子系统 6 张无语义枚举表（幂等增量迁移）。
+ *
+ * 1. memory_priority_rules：Priority 护栏层，与自主画布物理隔离；
+ * 2. memory_nodes：不可变冷库底座，记录模型与维度以隔离向量空间；
+ * 3. memory_annotations：非破坏性自由备注，外键级联至 memory_nodes；
+ * 4. working_canvas_snapshots：自由有界工作画布不可变版本快照；
+ * 5. memory_pragmatics：零 LLM 客观语用遥测账本；
+ * 6. miss_recall_audits：漏检反查审计记录。
+ */
+export const MEMORY_PRIORITY_RULES_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS memory_priority_rules (
+    rule_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    rule_text TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('USER_EXPLICIT', 'SYSTEM')),
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_memory_priority_rules_session
+    ON memory_priority_rules(session_id, active, created_at);
+`;
+
+export const MEMORY_NODES_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS memory_nodes (
+    node_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    evidence_quote TEXT NOT NULL,
+    context_brief TEXT,
+    evidence_turn_ids_json TEXT NOT NULL,
+    embedding_model TEXT,
+    embedding_dim INTEGER,
+    embedding_blob BLOB,
+    created_seq INTEGER NOT NULL,
+    event_time TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_memory_nodes_session_seq
+    ON memory_nodes(session_id, created_seq DESC);
+  CREATE INDEX IF NOT EXISTS idx_memory_nodes_session_embed
+    ON memory_nodes(session_id, embedding_model, embedding_dim);
+`;
+
+export const MEMORY_ANNOTATIONS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS memory_annotations (
+    annotation_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    target_node_id TEXT NOT NULL REFERENCES memory_nodes(node_id) ON DELETE CASCADE,
+    note TEXT NOT NULL,
+    source_turn_id TEXT NOT NULL,
+    created_seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_memory_annotations_target_seq
+    ON memory_annotations(target_node_id, created_seq ASC);
+`;
+
+export const WORKING_CANVAS_SNAPSHOTS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS working_canvas_snapshots (
+    snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    canvas_version INTEGER NOT NULL,
+    sha256_hash TEXT NOT NULL,
+    content_markdown TEXT NOT NULL,
+    referenced_node_ids_json TEXT NOT NULL,
+    char_count INTEGER NOT NULL,
+    hard_limit_chars INTEGER NOT NULL,
+    trigger_reason TEXT NOT NULL,
+    trigger_seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (session_id, canvas_version)
+  );
+  CREATE INDEX IF NOT EXISTS idx_working_canvas_session_ver
+    ON working_canvas_snapshots(session_id, canvas_version DESC);
+`;
+
+export const MEMORY_PRAGMATICS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS memory_pragmatics (
+    session_id TEXT NOT NULL,
+    cue_key TEXT NOT NULL,
+    last_mentioned_at TEXT,
+    last_mentioned_seq INTEGER NOT NULL DEFAULT 0,
+    last_initiated_by TEXT CHECK (last_initiated_by IS NULL OR last_initiated_by IN ('user', 'bot')),
+    mention_timestamps_json TEXT NOT NULL,
+    PRIMARY KEY (session_id, cue_key)
+  );
+`;
+
+export const MISS_RECALL_AUDITS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS miss_recall_audits (
+    audit_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    detected_seq INTEGER NOT NULL,
+    user_correction_text TEXT NOT NULL,
+    missed_node_id TEXT NOT NULL REFERENCES memory_nodes(node_id) ON DELETE CASCADE,
+    retrieval_score REAL NOT NULL,
+    surfaced_to_canvas_agent INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_miss_recall_audits_session_seq
+    ON miss_recall_audits(session_id, detected_seq DESC);
+`;
+
+/** V2 记忆子系统全量 DDL，供主库增量迁移与独立测试复用。 */
+export const MEMORY_V2_SCHEMA_SQL: string = [
+  MEMORY_PRIORITY_RULES_TABLE_SQL,
+  MEMORY_NODES_TABLE_SQL,
+  MEMORY_ANNOTATIONS_TABLE_SQL,
+  WORKING_CANVAS_SNAPSHOTS_TABLE_SQL,
+  MEMORY_PRAGMATICS_TABLE_SQL,
+  MISS_RECALL_AUDITS_TABLE_SQL,
+].join("\n");
+
+/**
  * 完整 schema。拆成上面几段常量，是为了让每个 store 在“单表用法”下也能
  * 只建自己那张表；这里再拼回整体，保证两处结构永不漂移。
  */
@@ -177,6 +293,7 @@ export const CHORUS_SCHEMA_SQL: string = [
   MIND_STATES_TABLE_SQL,
   ARTIFACTS_TABLE_SQL,
   ARTIFACTS_INDEX_SQL,
+  MEMORY_V2_SCHEMA_SQL,
 ].join("\n");
 
 /** 打开数据库并幂等地建好全部表；建表失败时关闭连接，避免泄漏句柄。 */

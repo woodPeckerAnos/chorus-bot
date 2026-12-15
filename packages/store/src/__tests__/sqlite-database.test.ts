@@ -92,8 +92,20 @@ describe("SqliteDatabase", () => {
         "domain_events",
         "idx_artifacts_session",
         "idx_events_session_seq",
+        "idx_memory_annotations_target_seq",
+        "idx_memory_nodes_session_embed",
+        "idx_memory_nodes_session_seq",
+        "idx_memory_priority_rules_session",
+        "idx_miss_recall_audits_session_seq",
+        "idx_working_canvas_session_ver",
+        "memory_annotations",
+        "memory_nodes",
+        "memory_pragmatics",
+        "memory_priority_rules",
         "mind_states",
+        "miss_recall_audits",
         "sessions",
+        "working_canvas_snapshots",
       ]);
     } finally {
       second.close();

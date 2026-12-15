@@ -40,6 +40,8 @@ export function createInitialMindState(sessionId: string): MindState {
     updatedAt: new Date().toISOString(),
     emotionalState: {},
     recalledMemories: [],
+    priorityDirectives: [],
+    pragmaticTelemetry: [],
     verifiedFacts: [],
     pendingSparks: [],
     passthroughSlots: {},
