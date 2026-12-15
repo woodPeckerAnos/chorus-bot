@@ -84,12 +84,16 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
         if (call === undefined) continue;
         this.assertToolAllowed(spec, call.name);
         const isFinal = index === response.toolCalls.length - 1;
+        // memory_recall 属于会话作用域内检索：若模型未显式填写 sessionId，由编排层自动补齐当前会话。
+        const effectiveArgs = action.capId === "memory_recall" && typeof call.arguments["sessionId"] !== "string"
+          ? { ...call.arguments, sessionId: params.sessionId }
+          : call.arguments;
         const update = await this.runOneTool({
           sessionId: params.sessionId,
           actionId: action.actionId,
           spec,
           toolName: call.name,
-          args: call.arguments,
+          args: effectiveArgs,
           plan,
           onStepClue: onWorkerUpdate,
         });

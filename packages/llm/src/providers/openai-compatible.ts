@@ -154,16 +154,26 @@ function toSystemMessage(content: string, metadata?: LlmProviderMetadata): JsonO
 
 function toWireMessages(request: LlmCompletionRequest): JsonObject[] {
   const messages: JsonObject[] = [];
+  // 1. 静态 persona 前缀（永久固定，保护 KV Cache 首段）
   if (request.cacheableSystemPrefix !== undefined) {
     messages.push(toSystemMessage(request.cacheableSystemPrefix, request.cacheableSystemPrefixMetadata));
   }
-  if (request.dynamicSystemContext !== undefined) {
+  // 2. 低频 Priority 硬规则（紧随静态前缀，位于 recentTurns 之前）
+  if (request.prioritySystemContext !== undefined) {
+    messages.push(toSystemMessage(request.prioritySystemContext));
+  }
+  if (request.dynamicSystemContext !== undefined && request.dynamicContextAtTail !== true) {
     messages.push(toSystemMessage(request.dynamicSystemContext, request.dynamicSystemContextMetadata));
   }
   if (request.systemPrompt !== undefined) {
     messages.push(toSystemMessage(request.systemPrompt));
   }
+  // 3. 对话历史与本轮输入
   messages.push(...request.messages.map(toWireMessage));
+  // 4. 动态尾部（workingCanvas + pragmaticTelemetry + StanceFrame + verifiedFacts）
+  if (request.dynamicSystemContext !== undefined && request.dynamicContextAtTail === true) {
+    messages.push(toSystemMessage(request.dynamicSystemContext, request.dynamicSystemContextMetadata));
+  }
   return messages;
 }
 

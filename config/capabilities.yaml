@@ -4,6 +4,32 @@
 # 不 spawn 子进程），进程照常启动。可用 `POST /api/capabilities/reload` 在补完环境变量
 # 或拉起本地服务后一键重新探活。/api/health、/api/capabilities 与诊断日志只暴露变量名。
 capabilities:
+  # V2 长期记忆显式冷库回忆：进程内 local_ts 执行，HOLD 等待 1200ms，超时自动降级 BRIDGE。
+  - capId: memory_recall
+    enabled: true
+    domain: 长期记忆回忆
+    summaryForRouter: 当工作记忆画布中仅有简短线索，或用户追问过往历史细节、历史约定与演进背景时，显式检索不可变长期记忆冷库
+    latencyTier: FAST
+    defaultPosture: HOLD
+    holdFallbackMs: 1200
+    transport:
+      type: local_ts
+      handlerKey: memory_recall
+      allowedTools:
+        - recall_memories
+    executionPolicy:
+      timeoutMs: 3000
+      probeTimeoutMs: 3000
+      cancellable: true
+      maxRetries: 0
+      stepCheckpoint: false
+    projectionRule:
+      targetSlot: verified_facts
+      maxSummaryChars: 480
+      maxFactsRetained: 5
+      storeArtifact: false
+      passthroughFields: []
+
   - capId: realtime_search
     enabled: true
     domain: 信息检索

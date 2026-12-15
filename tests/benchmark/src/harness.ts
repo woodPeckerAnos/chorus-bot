@@ -441,6 +441,10 @@ class TracedSidecar implements CognitiveSidecar {
     }
   }
 
+  public getSessionProjection(sessionId: string) {
+    return this.inner.getSessionProjection(sessionId);
+  }
+
   public async prefetch(input: Parameters<CognitiveSidecar["prefetch"]>[0]) {
     const startedAt = performance.now();
     const messageId = this.#messageIdsByText.get(input.userText)?.shift();

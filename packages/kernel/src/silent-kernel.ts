@@ -56,6 +56,10 @@ export interface Step0Router {
      * 只用于让快核把“用户要的能力暂时挂了”写成 missingCapabilities；绝不进入可规划集合。
      */
     readonly unavailableCapabilities?: readonly Tier1RouterCard[];
+    /** V2 Priority 层极简规则摘要，帮助 Step 0 感知已生效硬约束。 */
+    readonly priorityDirectivesSummary?: readonly string[];
+    /** V2 Autonomous 自由工作记忆画布正文，供 Step 0 判断是否需要立项 memory_recall。 */
+    readonly workingCanvasMarkdown?: string;
     readonly signal?: AbortSignal;
   }): Promise<Step0Decision>;
 }

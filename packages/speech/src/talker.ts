@@ -76,14 +76,18 @@ export class LlmTalker implements Talker {
 
   /** 公开纯构造过程，便于测试缓存边界与 posture 提示，不需要真实模型。 */
   public buildLlmRequest(request: TalkerRequest): StreamChatRequest {
+    const prioritySystemContext = buildPrioritySystemContext(request.mindState);
     return {
       profile: "talker_chat",
       disableReasoning: true,
+      // KV Cache 保护顺序：1. 静态 persona → 2. 低频 Priority 护栏 → 3. recentTurns → 4. 动态尾部
       cacheableSystemPrefix: this.cacheableSystemPrefix,
+      ...(prioritySystemContext !== undefined ? { prioritySystemContext } : {}),
       dynamicSystemContext: buildDynamicSystemContext(
         request.stance,
         request.mindState,
       ),
+      dynamicContextAtTail: true,
       messages: buildMessages(request.recentTurns, request.userText, request.stance),
       ...(this.temperature !== undefined
         ? { temperature: this.temperature }
@@ -96,6 +100,23 @@ export class LlmTalker implements Talker {
   }
 }
 
+/**
+ * 组装低频变动的 Priority 护栏上下文（仅在存在生效规则时返回）。
+ * 明确标注为最高优先硬约束，独立于模型自主整理的自由画布。
+ */
+export function buildPrioritySystemContext(mindState: MindState): string | undefined {
+  if (mindState.priorityDirectives.length === 0) {
+    return undefined;
+  }
+  const lines = [
+    "# Priority 最高优先硬约束（用户/系统显式钉选，严禁违背）",
+    ...mindState.priorityDirectives.map((directive, index) =>
+      `${index + 1}. [${directive.source}] ${directive.ruleText}`,
+    ),
+  ];
+  return lines.join("\n");
+}
+
 export function buildDynamicSystemContext(
   stance: StanceFrame,
   mindState: MindState,
@@ -103,7 +124,28 @@ export function buildDynamicSystemContext(
   // 探活降级后，用户要的能力确实不可用：此时坦诚说明“暂时用不了”才是真话，
   // 继续套用“严禁声称不能”会让 Bot 假装能做或编造结果。
   const missingCapabilities = stance.missingCapabilities;
-  const sections = [
+  const sections: string[] = [];
+
+  if (mindState.workingCanvas !== undefined && mindState.workingCanvas.contentMarkdown.trim().length > 0) {
+    sections.push(
+      `# 工作记忆画布（v${mindState.workingCanvas.canvasVersion}，${mindState.workingCanvas.charCount}/${mindState.workingCanvas.hardLimitChars} 字）`,
+      mindState.workingCanvas.contentMarkdown,
+    );
+  }
+
+  if (mindState.pragmaticTelemetry.length > 0) {
+    // 纯客观提及频次注脚，不写死任何机械禁令，由模型结合语境自主把握分寸感。
+    const footnotes = mindState.pragmaticTelemetry.map((item) => {
+      const initiator = item.lastInitiatedBy === undefined ? "未知" : item.lastInitiatedBy;
+      return `- ${item.cueKey}：近3小时提及 ${item.mentionsInLast3h} 次（其中Bot主动 ${item.botMentionsInLast3h} 次），近7天提及 ${item.mentionsInLast7d} 次，最近发起方=${initiator}`;
+    });
+    sections.push(
+      "# 客观语用遥测（近期提及频次注脚，供自然把握分寸）",
+      footnotes.join("\n"),
+    );
+  }
+
+  sections.push(
     "# 当前表达决策",
     `posture=${stance.posture}; interrupt=${stance.interruptCurrentSpeech ? "true" : "false"}; stateVersion=${mindState.stateVersion}; turnId=${stance.turnId}`,
     postureInstruction(stance),
@@ -126,7 +168,7 @@ export function buildDynamicSystemContext(
     "只有引用动态槽位值时才输出 {{slot_xxx}}；禁止创造未列出的占位符，禁止输出 {{unknown}} 或残缺花括号。槽位值由系统替换，不要自行编造。",
     "# 最新 MindState（动态、不可缓存）",
     stableStringify(mindState),
-  ];
+  );
   if (missingCapabilities.length > 0) {
     sections.push(
       "# 本轮暂不可用的能力",

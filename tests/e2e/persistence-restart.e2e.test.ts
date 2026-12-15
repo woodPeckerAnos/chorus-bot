@@ -13,18 +13,22 @@ import { testLlm } from "./helpers/web-bot.js";
 
 const configDirectory = fileURLToPath(new URL("./fixtures/config", import.meta.url));
 
-function memorySidecar(bot: WebBot): CognitiveSidecar {
+function memorySidecar(bot: WebBot): CognitiveSidecar & {
+  getSessionProjection?: (sessionId: string) => {
+    readonly workingCanvas?: { readonly contentMarkdown: string };
+  };
+} {
   const sidecar = bot.registry.listSidecars().find((candidate) => candidate.sidecarId === "memory");
   if (sidecar === undefined) throw new Error("组合根未注册 memory 侧车");
-  return sidecar;
+  return sidecar as CognitiveSidecar & {
+    getSessionProjection?: (sessionId: string) => {
+      readonly workingCanvas?: { readonly contentMarkdown: string };
+    };
+  };
 }
 
-async function recall(bot: WebBot, sessionId: string, userText: string): Promise<readonly string[]> {
-  return memorySidecar(bot).prefetch({
-    sessionId,
-    userText,
-    signal: new AbortController().signal,
-  });
+function currentCanvasMarkdown(bot: WebBot, sessionId: string): string {
+  return memorySidecar(bot).getSessionProjection?.(sessionId)?.workingCanvas?.contentMarkdown ?? "";
 }
 
 describe("持久化重启 E2E", () => {
@@ -50,11 +54,13 @@ describe("持久化重启 E2E", () => {
         onStructured: (request) => request.profile === "step0_fast"
           ? { posture: "DIRECT", intentNature: "CHAT_OR_VENT" }
           : {
-              shouldRemember: true,
-              category: "STABLE_PREFERENCE",
-              fact: "用户希望回答保持简洁",
-              evidenceQuote: "以后都用简洁的回答",
-              keywords: ["简洁", "回答"],
+              canvasEdits: [{ op: "append", newText: "## 沟通偏好\n- 用户希望回答保持简洁" }],
+              referencedNodeIdsToAdd: [],
+              archiveNodes: [{
+                content: "用户希望回答保持简洁",
+                evidenceQuote: "以后都用简洁的回答",
+              }],
+              annotateNodes: [],
             },
         onStreamChat: () => ["好的，", "我记住了。"],
       }),
@@ -75,8 +81,8 @@ describe("持久化重启 E2E", () => {
     const current = bot;
     await waitUntil(async () =>
       (await current.eventLog.replay(sessionId)).some((event) => event.type === "BOT_SPOKE"));
-    // 长期记忆提取发生在 BOT_SPOKE 之后的后台任务里；等它真正可召回再关闭。
-    await waitUntil(async () => (await recall(current, sessionId, "简洁的回答")).length > 0);
+    // 长期记忆整理发生在 BOT_SPOKE 之后的后台任务里；等画布与冷库落盘后再关闭。
+    await waitUntil(() => currentCanvasMarkdown(current, sessionId).includes("简洁"));
 
     const saved = await bot.artifacts.save({
       sessionId,
@@ -126,8 +132,8 @@ describe("持久化重启 E2E", () => {
     expect(httpArtifact.status).toBe(200);
     expect(httpArtifact.headers.get("content-type")).toBe("image/png");
 
-    // 长期记忆跨重启召回。
-    const memories = await recall(bot, sessionId, "简洁的回答");
-    expect(memories.join("\n")).toContain("简洁");
+    // 长期记忆画布跨重启完整恢复。
+    expect(currentCanvasMarkdown(bot, sessionId)).toContain("简洁");
+    expect(state.workingCanvas?.contentMarkdown).toContain("简洁");
   });
 });

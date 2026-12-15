@@ -13,7 +13,14 @@ import {
   type KernelEventSink,
 } from "@chorus-bot/kernel";
 import { EmotionSidecar } from "@chorus-bot/plugin-emotion";
-import { MemorySidecar } from "@chorus-bot/plugin-memory";
+import {
+  MEMORY_RECALL_CAP_ID,
+  MEMORY_RECALL_HANDLER_KEY,
+  MEMORY_RECALL_TOOLS,
+  MemoryRecallExecutor,
+  MemoryRecallProjector,
+  MemorySidecar,
+} from "@chorus-bot/plugin-memory";
 import { DefaultSpeechGate, LlmTalker } from "@chorus-bot/speech";
 import {
   LocalArtifactStore,
@@ -39,22 +46,33 @@ export async function createCliBot(options: CliBotOptions) {
   const llm = await createModelRouter(resolve(config, "models.yaml"));
   const registry = new DefaultCapabilityRegistry();
   await registry.loadManifestFromYaml(resolve(config, "capabilities.yaml"));
+  // 组合根只开一条连接：事件日志、MindState、产物索引与 V2 记忆 6 表共享 chorus.db。
+  const database = openChorusDatabase(resolve(options.dataDirectory, "chorus.db"));
+  const memory = new MemorySidecar({
+    database: database.raw,
+    llmClient: llm,
+    onExtractionError: reportError,
+  });
+
   const mcp = new McpAdapter();
   registry.registerExecutor("mcp_stdio", mcp);
   registry.registerExecutor("mcp_streamable_http", mcp);
   registry.registerExecutor("mcp_sse", mcp);
-  registry.registerExecutor("local_ts", new LocalTsExecutor());
-
-  const memory = new MemorySidecar({
-    databasePath: resolve(options.dataDirectory, "memory.db"),
-    llmClient: llm,
-    onExtractionError: reportError,
+  const localExecutor = new LocalTsExecutor();
+  const memoryRecallExecutor = new MemoryRecallExecutor({
+    coldStore: memory.coldStore,
+    onRecalled: (sessionId, payload) => memory.recordExplicitRecall(sessionId, payload),
   });
+  localExecutor.register(
+    MEMORY_RECALL_HANDLER_KEY,
+    (input) => memoryRecallExecutor.runLocalHandler(input),
+    MEMORY_RECALL_TOOLS,
+  );
+  registry.registerExecutor("local_ts", localExecutor);
+  registry.registerProjector(MEMORY_RECALL_CAP_ID, new MemoryRecallProjector());
+
   registry.registerSidecar(memory);
   registry.registerSidecar(new EmotionSidecar());
-
-  // 组合根只开一条连接：事件日志、MindState 与产物索引必须看到彼此的写入。
-  const database = openChorusDatabase(resolve(options.dataDirectory, "chorus.db"));
   const eventLog = new SqliteEventLog(database);
   const mindStates = new SqliteMindStateStore(database);
   const artifacts = new LocalArtifactStore({

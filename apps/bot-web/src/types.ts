@@ -44,12 +44,41 @@ export interface SparkItem {
   createdAt: string;
 }
 
+export interface PriorityDirective {
+  ruleId: string;
+  ruleText: string;
+  source: "USER_EXPLICIT" | "SYSTEM";
+  createdAt: string;
+}
+
+export interface PragmaticTelemetryItem {
+  cueKey: string;
+  mentionsInLast3h: number;
+  botMentionsInLast3h: number;
+  mentionsInLast7d: number;
+  lastMentionedAt?: string;
+  lastInitiatedBy?: "user" | "bot";
+}
+
+export interface WorkingCanvasProjection {
+  canvasVersion: number;
+  sha256Hash: string;
+  contentMarkdown: string;
+  charCount: number;
+  hardLimitChars: number;
+  referencedNodeIds: readonly string[];
+  updatedAt: string;
+}
+
 export interface MindState {
   sessionId: string;
   stateVersion: number;
   updatedAt: string;
   emotionalState: Record<string, unknown>;
   recalledMemories: readonly string[];
+  priorityDirectives?: readonly PriorityDirective[];
+  workingCanvas?: WorkingCanvasProjection;
+  pragmaticTelemetry?: readonly PragmaticTelemetryItem[];
   verifiedFacts: readonly string[];
   pendingSparks: readonly SparkItem[];
   passthroughSlots: Record<string, string>;

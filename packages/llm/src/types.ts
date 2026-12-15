@@ -48,7 +48,11 @@ export type LlmProviderMetadata = Readonly<Record<string, unknown>>;
 
 export interface StreamChatRequest extends RequestBase {
   readonly cacheableSystemPrefix: string;
+  /** 低频变动的 Priority 护栏约束；紧跟静态 persona 之后，位于 recentTurns 之前以保护 KV Cache。 */
+  readonly prioritySystemContext?: string;
   readonly dynamicSystemContext?: string;
+  /** 为 true 时把 dynamicSystemContext 放在 recentTurns 之后的动态尾部，最大化前缀缓存命中。 */
+  readonly dynamicContextAtTail?: boolean;
   readonly temperature?: number;
   readonly maxOutputTokens?: number;
   readonly disableReasoning?: boolean;
@@ -136,7 +140,9 @@ export interface LlmCompletionRequest {
   readonly messages: readonly LlmMessage[];
   readonly systemPrompt?: string;
   readonly cacheableSystemPrefix?: string;
+  readonly prioritySystemContext?: string;
   readonly dynamicSystemContext?: string;
+  readonly dynamicContextAtTail?: boolean;
   readonly cacheableSystemPrefixMetadata?: LlmProviderMetadata;
   readonly dynamicSystemContextMetadata?: LlmProviderMetadata;
   readonly tools?: readonly LlmToolDefinition[];

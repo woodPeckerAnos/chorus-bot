@@ -4,14 +4,20 @@ import {
   DEFAULT_MAX_FACTS_RETAINED,
   DEFAULT_MAX_SUMMARY_CHARS,
   getCurrentTurnTrace,
+  PragmaticTelemetryItemSchema,
+  PriorityDirectiveSchema,
   runWithTurnTrace,
   SparkUrgencySchema,
+  WorkingCanvasProjectionSchema,
   type CognitiveSidecar,
   type DomainEvent,
   type MindState,
+  type PragmaticTelemetryItem,
+  type PriorityDirective,
   type SparkItem,
   type StanceFrame,
   type WorkerStepUpdate,
+  type WorkingCanvasProjection,
 } from "@chorus-bot/contracts";
 import type { CapabilityRegistry } from "@chorus-bot/capabilities";
 import type { EventLogStore, MindStateStore } from "@chorus-bot/store";
@@ -134,15 +140,25 @@ export class DefaultSilentKernel implements SilentKernel {
 
       const recentTurns = await this.eventLog.listRecentTurns(params.sessionId, 3);
       const activeBefore = [...(this.activeActions.get(params.sessionId)?.values() ?? [])];
+      const currentMindState = await this.mindStates.get(params.sessionId);
+      // 0ms 同步读取 V2 记忆投影（Priority 护栏 + 当前自由画布 + 语用遥测），不触发任何网络或扫描。
+      const syncProjection = this.readSyncMemoryProjection(params.sessionId);
+      const effectivePriorityDirectives = syncProjection?.priorityDirectives ?? currentMindState.priorityDirectives;
+      const effectiveWorkingCanvas = syncProjection?.workingCanvas ?? currentMindState.workingCanvas;
 
-      // Step 0 与全部侧车同时起跑。侧车 80ms 强限时只影响热预取；慢侧车可以在
-      // 后台继续自己的维护，但其本次返回值会被忽略，绝不拖住姿态帧。
+      // Step 0 与全部侧车同时起跑。V2 记忆侧车 prefetch 为 0ms 空操作，热上下文已由 syncProjection 同步挂载。
       const [rawDecision, recalledMemories] = await Promise.all([
         this.step0.decide({
           userText: params.userText,
           recentTurns,
           activeActions: activeBefore.map(({ actionId, capId, intent }) => ({ actionId, capId, intent })),
           routerCards: this.registry.listRouterCards(),
+          ...(effectivePriorityDirectives.length > 0
+            ? { priorityDirectivesSummary: effectivePriorityDirectives.map((rule) => rule.ruleText) }
+            : {}),
+          ...(effectiveWorkingCanvas !== undefined && effectiveWorkingCanvas.contentMarkdown.length > 0
+            ? { workingCanvasMarkdown: effectiveWorkingCanvas.contentMarkdown }
+            : {}),
           // 已登记但探活降级的能力不在名片里；显式告知 Step 0，才能把“用户要的能力
           // 暂时挂了”转成 missingCapabilities，而不是盲目派发必败任务。
           ...(this.registry.listUnavailableCards === undefined
@@ -182,6 +198,13 @@ export class DefaultSilentKernel implements SilentKernel {
       const mindState = await this.mindStates.update(params.sessionId, (current) => ({
         ...current,
         recalledMemories: deduplicate([...recalledMemories, ...current.recalledMemories]).slice(0, 20),
+        ...(syncProjection === undefined
+          ? {}
+          : {
+              priorityDirectives: syncProjection.priorityDirectives,
+              ...(syncProjection.workingCanvas !== undefined ? { workingCanvas: syncProjection.workingCanvas } : {}),
+              pragmaticTelemetry: syncProjection.pragmaticTelemetry,
+            }),
       }));
       const posture = decision.posture === "HOLD" && spawnedActionIds.length === 0
         ? "DIRECT"
@@ -375,8 +398,16 @@ export class DefaultSilentKernel implements SilentKernel {
           actualBotSpokenText: params.actualSpokenText,
         }).then(async (patch) => {
           if (Object.keys(patch).length === 0) return;
+          const v2Projection = extractV2Projection(patch);
           await this.mindStates.update(params.sessionId, (current) => ({
             ...current,
+            ...(v2Projection === undefined
+              ? {}
+              : {
+                  priorityDirectives: v2Projection.priorityDirectives,
+                  ...(v2Projection.workingCanvas !== undefined ? { workingCanvas: v2Projection.workingCanvas } : {}),
+                  pragmaticTelemetry: v2Projection.pragmaticTelemetry,
+                }),
             emotionalState: {
               ...current.emotionalState,
               [sidecar.sidecarId]: this.sidecarNamespacePatch(sidecar.sidecarId, patch),
@@ -546,6 +577,52 @@ export class DefaultSilentKernel implements SilentKernel {
   private turnKey(sessionId: string, turnId: string): string {
     return `${sessionId}\u0000${turnId}`;
   }
+
+  /**
+   * 0ms 同步读取支持 V2 记忆投影的侧车状态（鸭子类型隔离，内核不依赖插件包）。
+   */
+  private readSyncMemoryProjection(sessionId: string): ParsedV2Projection | undefined {
+    for (const sidecar of this.registry.listSidecars()) {
+      const candidate = sidecar as CognitiveSidecar & {
+        getSessionProjection?: (sid: string) => unknown;
+      };
+      if (typeof candidate.getSessionProjection === "function") {
+        const raw = candidate.getSessionProjection(sessionId);
+        const parsed = parseV2Projection(raw);
+        if (parsed !== undefined) return parsed;
+      }
+    }
+    return undefined;
+  }
+}
+
+interface ParsedV2Projection {
+  readonly priorityDirectives: readonly PriorityDirective[];
+  readonly workingCanvas?: WorkingCanvasProjection;
+  readonly pragmaticTelemetry: readonly PragmaticTelemetryItem[];
+}
+
+function parseV2Projection(raw: unknown): ParsedV2Projection | undefined {
+  if (!isRecord(raw)) return undefined;
+  const priorityResult = PriorityDirectiveSchema.array().safeParse(raw["priorityDirectives"] ?? []);
+  const telemetryResult = PragmaticTelemetryItemSchema.array().safeParse(raw["pragmaticTelemetry"] ?? []);
+  if (!priorityResult.success || !telemetryResult.success) return undefined;
+
+  let workingCanvas: WorkingCanvasProjection | undefined;
+  if (raw["workingCanvas"] !== undefined) {
+    const canvasResult = WorkingCanvasProjectionSchema.safeParse(raw["workingCanvas"]);
+    if (canvasResult.success) workingCanvas = canvasResult.data;
+  }
+
+  return {
+    priorityDirectives: priorityResult.data,
+    ...(workingCanvas !== undefined ? { workingCanvas } : {}),
+    pragmaticTelemetry: telemetryResult.data,
+  };
+}
+
+function extractV2Projection(patch: Readonly<Record<string, unknown>>): ParsedV2Projection | undefined {
+  return parseV2Projection(patch["v2Projection"]);
 }
 
 function deduplicate(values: readonly string[]): string[] {

@@ -251,6 +251,7 @@ export class DefaultStep0Router implements Step0Router {
           "明确否定旧请求（如“不对”“不是这个”“还是改成/改为”）后再提出新可执行请求属于改口：interruptCurrentSpeech=true，actionsToCancel 列出仍活跃的旧任务，同时保留新请求动作。单独说“重新”“再次”或重复同一请求不属于改口：仅当旧任务仍活跃时才取消它并 interruptCurrentSpeech=true；旧任务已结束时不得取消、不得打断。",
           "actionId 必须稳定且唯一，intent 是用户可理解的短意图。缺少能力时填 missingCapabilities，绝不可建议前台声称‘没有这个功能’。",
           "unavailableCapabilities 列出当前已登记但暂不可用的能力（探活失败、缺密钥或已禁用）。用户明确要求这些能力时：不得规划动作（actionsToSpawn=[]），posture=DIRECT，把对应 capId 填入 missingCapabilities，suggestedAngle 提示坦诚说明该能力暂时不可用。",
+          "若 capabilityCards 中包含 memory_recall：当用户追问过往历史细节、过往约定或演进背景，且 workingCanvas 中只有简短线索或未覆盖该细节时，可立项 memory_recall（posture=HOLD）；若 workingCanvas 已完整包含答案，或只是普通闲聊/吐槽，则不要误触发 memory_recall。",
           "suggestedAngle 给拟人表达一个简短角度，不要生成最终答案。",
         ].join("\n"),
         messages: [{
@@ -260,6 +261,12 @@ export class DefaultStep0Router implements Step0Router {
             recentTurns: params.recentTurns.slice(-6),
             activeActions: params.activeActions,
             capabilityCards: routerCards,
+            ...(params.priorityDirectivesSummary !== undefined && params.priorityDirectivesSummary.length > 0
+              ? { priorityDirectives: params.priorityDirectivesSummary }
+              : {}),
+            ...(params.workingCanvasMarkdown !== undefined && params.workingCanvasMarkdown.trim().length > 0
+              ? { workingCanvas: params.workingCanvasMarkdown }
+              : {}),
             unavailableCapabilities: (params.unavailableCapabilities ?? []).map((card) => ({
               capId: card.capId,
               domain: card.domain,

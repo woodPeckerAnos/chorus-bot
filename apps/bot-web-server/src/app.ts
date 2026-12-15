@@ -30,7 +30,14 @@ import {
 } from "@chorus-bot/kernel";
 import type { LlmClient } from "@chorus-bot/llm";
 import { EmotionSidecar } from "@chorus-bot/plugin-emotion";
-import { MemorySidecar } from "@chorus-bot/plugin-memory";
+import {
+  MEMORY_RECALL_CAP_ID,
+  MEMORY_RECALL_HANDLER_KEY,
+  MEMORY_RECALL_TOOLS,
+  MemoryRecallExecutor,
+  MemoryRecallProjector,
+  MemorySidecar,
+} from "@chorus-bot/plugin-memory";
 import {
   DefaultSpeechGate,
   LlmTalker,
@@ -217,11 +224,12 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
     const sessionsScope = rootScope.fork("sessions");
 
     const database = openChorusDatabase(resolve(options.dataDirectory, "chorus.db"));
+    // V2 记忆 6 张表直接落在主库 chorus.db，避免跨库连接与孤立文件。
     const memory = new MemorySidecar({
-      databasePath: resolve(options.dataDirectory, "memory.db"),
+      database: database.raw,
       llmClient: llm,
       onExtractionError: reportError,
-      // 停机时中止在途提取：侧车立刻走确定性降级，drain-commits 不会傻等网络。
+      // 停机时中止在途整理与在线 Embedding 请求，drain-commits 绝不傻等网络。
       extractionSignal: pluginsScope.signal,
     });
 
@@ -253,7 +261,18 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
     registry.registerExecutor("mcp_stdio", mcpPool);
     registry.registerExecutor("mcp_streamable_http", mcpPool);
     registry.registerExecutor("mcp_sse", mcpPool);
-    registry.registerExecutor("local_ts", new LocalTsExecutor());
+    const localExecutor = new LocalTsExecutor();
+    const memoryRecallExecutor = new MemoryRecallExecutor({
+      coldStore: memory.coldStore,
+      onRecalled: (sessionId, payload) => memory.recordExplicitRecall(sessionId, payload),
+    });
+    localExecutor.register(
+      MEMORY_RECALL_HANDLER_KEY,
+      (input) => memoryRecallExecutor.runLocalHandler(input),
+      MEMORY_RECALL_TOOLS,
+    );
+    registry.registerExecutor("local_ts", localExecutor);
+    registry.registerProjector(MEMORY_RECALL_CAP_ID, new MemoryRecallProjector());
     if (options.probeCapabilities !== false) {
       logCapabilityHealth(await registry.probeAll());
     }
@@ -286,8 +305,11 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
      * 的连接。追踪一个晚一拍 settle 的影子 Promise，让内核的下游写入也进入等待窗口。
      */
     const inFlightCommits = new Set<Promise<void>>();
-    const memorySidecar: CognitiveSidecar = {
+    const memorySidecar: CognitiveSidecar & {
+      getSessionProjection: MemorySidecar["getSessionProjection"];
+    } = {
       ...timedSidecar(memory),
+      getSessionProjection: (sessionId) => memory.getSessionProjection(sessionId),
       onTurnCommitted: (input) => {
         const commit = memory.onTurnCommitted(input);
         const settled = commit

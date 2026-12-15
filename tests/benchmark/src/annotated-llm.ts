@@ -104,28 +104,33 @@ export class AnnotatedLlmClient implements LlmClient {
   }
 
   public readonly generateStructured: LlmClient["generateStructured"] = async (request) => {
-    if (request.schemaName === "chorus_long_term_memory") {
-      // 记忆提取在 annotated 下也必须可评估：按黄金标签决定是否值得记住，
-      // 这样“噪音是否进入长期记忆”检查的是管线是否把正确文本交给了侧车。
+    if (request.schemaName === "chorus_autonomous_memory_plan") {
+      // V2 记忆整理在 annotated 下按黄金标签决定是否写入冷库与画布，
+      // 严守零语义枚举原则，并验证“remember=false 的噪音是否进入长期记忆”。
       const userText = readMemoryUserText(request.messages);
       const ownUtterance = preprocessForMemory(userText).ownUtterance;
       await sleep(0, request.signal);
       const remember = ownUtterance.length > 0 && (this.#rememberByUserText.get(ownUtterance) ?? false);
       return request.schema.parse(remember
         ? {
-            shouldRemember: true,
-            category: "USER_PROFILE",
-            fact: `用户：${ownUtterance}`.slice(0, 480),
-            evidenceQuote: ownUtterance,
-            keywords: [],
+            canvasEdits: [{ op: "append", newText: `- ${ownUtterance.slice(0, 120)}` }],
+            referencedNodeIdsToAdd: [],
+            archiveNodes: [{
+              content: `用户：${ownUtterance}`.slice(0, 480),
+              evidenceQuote: ownUtterance,
+            }],
+            annotateNodes: [],
           }
         : {
-            shouldRemember: false,
-            category: "REJECTED",
-            fact: "",
-            evidenceQuote: "",
-            keywords: [],
+            canvasEdits: [],
+            referencedNodeIdsToAdd: [],
+            archiveNodes: [],
+            annotateNodes: [],
           });
+    }
+    if (request.schemaName === "chorus_canvas_compaction") {
+      await sleep(0, request.signal);
+      return request.schema.parse({ canvasEdits: [{ op: "append", newText: "" }] });
     }
     if (request.schemaName !== "step0_decision") {
       throw new Error(`标注回放不支持结构化负载 ${request.schemaName}`);
@@ -235,6 +240,14 @@ export class PlannerOverrideClient implements LlmClient {
     this.planner.planToolCalls(request);
   public readonly streamChat = (request: StreamChatRequest): AsyncIterable<string> =>
     this.primary.streamChat(request);
+  public readonly isEmbeddingConfigured = (): boolean =>
+    this.primary.isEmbeddingConfigured?.() ?? false;
+  public readonly embed: NonNullable<LlmClient["embed"]> = async (request) => {
+    if (this.primary.embed === undefined) {
+      throw new Error("Primary LLM client does not support embed().");
+    }
+    return await this.primary.embed(request);
+  };
 }
 
 function hydrateSlots(text: string, slots: Readonly<Record<string, string>>): string {
