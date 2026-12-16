@@ -230,12 +230,29 @@ export function buildReportFromArtifacts(options: BuildReportOptions): LocomoBen
     }));
   }
 
+  const conversationRawTokenStats = options.artifacts
+    .filter((a) => a.runId === "0" && a.rawTranscriptChars !== undefined && a.rawTranscriptEstimatedTokens !== undefined)
+    .map((a) => {
+      const meanPrompt = a.records.length > 0
+        ? Math.round(mean(a.records.map((r) => r.promptTokens)))
+        : undefined;
+      return Object.freeze({
+        sampleId: a.sampleId,
+        rawTranscriptChars: a.rawTranscriptChars!,
+        rawTranscriptEstimatedTokens: a.rawTranscriptEstimatedTokens!,
+        ...(meanPrompt !== undefined ? { run0MeanPromptTokensPerQuestion: meanPrompt } : {}),
+      });
+    });
+
   return Object.freeze({
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     runTag: options.runTag,
     dataPath: options.dataPath,
     conversationIds: Object.freeze(conversationIds),
+    ...(conversationRawTokenStats.length > 0
+      ? { conversationRawTokenStats: Object.freeze(conversationRawTokenStats) }
+      : {}),
     totalConversationsInDataset: options.totalConversationsInDataset,
     config: Object.freeze({
       runs: Object.freeze([...options.runs]),
@@ -358,6 +375,24 @@ export function formatLocomoReportMarkdown(report: LocomoBenchmarkReport): strin
       const proj = report.costProjection10Conversations.find((p) => p.runId === s.runId);
       return `| Run ${s.runId} | ${c.ingestEmbedTokens} | ${c.ingestSidecarPromptTokens}/${c.ingestSidecarCompletionTokens} | ${c.qaStep0PromptTokens}/${c.qaStep0CompletionTokens} | ${c.qaRecallEmbedTokens} | ${c.qaGeneratePromptTokens}/${c.qaGenerateCompletionTokens} | ${usd(c.estimatedUsd)} | ${usd(c.perConversationAvgUsd)} | **${usd(proj?.projected10ConvUsd ?? 0)}** |`;
     }),
+  );
+
+  // 5.1 单题输入 Token 均值与 Run 0 单段对话原始全文 Token 审计
+  lines.push(
+    "",
+    "### 5.1 单题平均输入 Token 与单段对话原始全文规模",
+    "",
+    ...report.runSummaries.map((s) => {
+      const denom = Math.max(1, s.totalQuestions);
+      const meanQaIn = Math.round(s.costs.qaGeneratePromptTokens / denom);
+      const meanStep0In = Math.round(s.costs.qaStep0PromptTokens / denom);
+      return `- **Run ${s.runId}**（${s.totalQuestions} 题）：在线 QA 单题均输入 \`${meanQaIn}\` tokens${s.runId === "B" ? `，Step 0 Router 单题均输入 \`${meanStep0In}\` tokens` : ""}`;
+    }),
+    ...(report.conversationRawTokenStats !== undefined && report.conversationRawTokenStats.length > 0
+      ? report.conversationRawTokenStats.map((stat) =>
+          `- 对话 \`${stat.sampleId}\` 原始全文：\`${stat.rawTranscriptChars}\` chars（估算 \`${stat.rawTranscriptEstimatedTokens}\` tokens${stat.run0MeanPromptTokensPerQuestion !== undefined ? `，Run 0 实测单题均输入 \`${stat.run0MeanPromptTokensPerQuestion}\` tokens` : ""}）`,
+        )
+      : []),
   );
 
   // 6. 双裁判交叉抽检一致性

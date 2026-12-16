@@ -125,7 +125,40 @@ interface ActiveStageContext {
   httpUsage?: HttpCapturedUsage;
 }
 
+export interface ScopedStageTotals {
+  readonly calls: number;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+}
+
+interface MutableScopedTotals {
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  exactUsageCalls: number;
+  estimatedUsageCalls: number;
+  latenciesMs: number[];
+}
+
+/**
+ * 嵌套作用域栈节点：允许外层（如单段对话单 Run）与内层（如并发执行的单道 QA）同时精确隔离记账，
+ * 互不干扰，彻底杜绝并发 worker 共享全局累加器做前后差值导致的 ~N 倍虚高。
+ */
+interface ActiveScopeFrame {
+  readonly ledger: CostLedger;
+  readonly stages: Map<CostStage, MutableScopedTotals>;
+  readonly parent?: ActiveScopeFrame;
+}
+
+export interface ScopedUsageSnapshot {
+  get(stage: CostStage): ScopedStageTotals;
+  summarize(): readonly StageCostSummary[];
+}
+
 const stageStorage = new AsyncLocalStorage<ActiveStageContext>();
+const scopeStorage = new AsyncLocalStorage<ActiveScopeFrame>();
 
 /**
  * 全链路成本与延迟账单累加器。
@@ -143,6 +176,53 @@ export class CostLedger {
 
   public async withStage<T>(stage: CostStage, fn: () => Promise<T>): Promise<T> {
     return await stageStorage.run({ stage }, fn);
+  }
+
+  /**
+   * 在独立异步作用域内执行 `fn`，精确捕获该异步调用树内产生的所有模型与 Embedding 消耗。
+   * 即使多道 QA 并发执行，各作用域之间完全隔离，保证单题累加之和与底层 `LlmClient` 真实 `usage` 严格 1:1 相等。
+   */
+  public async runInScope<T>(
+    fn: () => Promise<T>,
+  ): Promise<{ readonly result: T; readonly usage: ScopedUsageSnapshot }> {
+    const parent = scopeStorage.getStore();
+    const frame: ActiveScopeFrame = {
+      ledger: this,
+      stages: new Map<CostStage, MutableScopedTotals>(),
+      ...(parent !== undefined ? { parent } : {}),
+    };
+    const result = await scopeStorage.run(frame, fn);
+    const usage: ScopedUsageSnapshot = {
+      get: (stage: CostStage): ScopedStageTotals => {
+        const acc = frame.stages.get(stage);
+        return {
+          calls: acc?.calls ?? 0,
+          promptTokens: acc?.promptTokens ?? 0,
+          completionTokens: acc?.completionTokens ?? 0,
+          totalTokens: acc?.totalTokens ?? 0,
+        };
+      },
+      summarize: (): readonly StageCostSummary[] => {
+        const summaries: StageCostSummary[] = [];
+        for (const [stage, acc] of frame.stages.entries()) {
+          const totalLatencyMs = acc.latenciesMs.reduce((sum, v) => sum + v, 0);
+          summaries.push(Object.freeze({
+            stage,
+            calls: acc.calls,
+            promptTokens: acc.promptTokens,
+            completionTokens: acc.completionTokens,
+            totalTokens: acc.totalTokens,
+            exactUsageCalls: acc.exactUsageCalls,
+            estimatedUsageCalls: acc.estimatedUsageCalls,
+            latencyP50Ms: computePercentile(acc.latenciesMs, 50),
+            latencyP95Ms: computePercentile(acc.latenciesMs, 95),
+            totalLatencyMs: Math.round(totalLatencyMs * 100) / 100,
+          }));
+        }
+        return Object.freeze(summaries);
+      },
+    };
+    return { result, usage };
   }
 
   public get currentStage(): CostStage | undefined {
@@ -199,6 +279,37 @@ export class CostLedger {
     acc.latenciesMs.push(Math.max(0, input.latencyMs));
     if (input.model !== undefined && input.model.trim().length > 0) {
       this.#observedModels.set(input.stage, input.model.trim());
+    }
+
+    // 同步写入当前异步调用链上的全部嵌套作用域帧（仅归属于同一 CostLedger 实例），保证并发单题记账零串读。
+    let frame = scopeStorage.getStore();
+    while (frame !== undefined) {
+      if (frame.ledger === this) {
+        let scoped = frame.stages.get(input.stage);
+        if (scoped === undefined) {
+          scoped = {
+            calls: 0,
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            exactUsageCalls: 0,
+            estimatedUsageCalls: 0,
+            latenciesMs: [],
+          };
+          frame.stages.set(input.stage, scoped);
+        }
+        scoped.calls += 1;
+        scoped.promptTokens += prompt;
+        scoped.completionTokens += completion;
+        scoped.totalTokens += prompt + completion;
+        if (input.exact) {
+          scoped.exactUsageCalls += 1;
+        } else {
+          scoped.estimatedUsageCalls += 1;
+        }
+        scoped.latenciesMs.push(Math.max(0, input.latencyMs));
+      }
+      frame = frame.parent;
     }
   }
 

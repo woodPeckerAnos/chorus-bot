@@ -223,6 +223,9 @@ export interface ConversationRunArtifact {
   readonly routerPromptSha256?: string;
   readonly ingestion?: ConversationIngestionSummary;
   readonly workingCanvasSnapshot?: string;
+  /** Run 0 原始对话全文字符数与估算 Token 数（便于审计单题实际输入规模）。 */
+  readonly rawTranscriptChars?: number;
+  readonly rawTranscriptEstimatedTokens?: number;
   readonly records: readonly QaRunRecord[];
   readonly stageCosts: readonly StageCostSummary[];
 }
@@ -260,6 +263,13 @@ export interface LocomoBenchmarkReport {
   readonly runTag: string;
   readonly dataPath: string;
   readonly conversationIds: readonly string[];
+  /** 每段对话的原始全文 Token 规模审计（Run 0 实测均值 / 估算值）。 */
+  readonly conversationRawTokenStats?: readonly {
+    readonly sampleId: string;
+    readonly rawTranscriptChars: number;
+    readonly rawTranscriptEstimatedTokens: number;
+    readonly run0MeanPromptTokensPerQuestion?: number;
+  }[];
   readonly totalConversationsInDataset: number;
   readonly config: {
     readonly runs: readonly BenchmarkRunId[];
