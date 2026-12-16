@@ -10,7 +10,11 @@ import type { MemoryDatabase } from "./memory-db.js";
 const CORRECTION_OR_REMINDER_SIGNAL =
   /(?:我(?:都|之前|早就|以前|刚才|上次|明明)?说过|不是说过|提过|告诉过你|忘了吗?|又忘了|不对|不是这个|不是那样|不行|不能吃|不能喝|别推荐|不要推荐|过敏|忌口|重申|强调过|早就讲过|没记住|记错了|搞错了|换一个吧|不要这个|我不吃|我不喝|我不用)/u;
 
-const HYBRID_SCORE_THRESHOLD = 0.015;
+// RRF (k=60) 理论值：
+// - 仅靠弱语义或字面单通道排第 1：1/61 ≈ 0.01639；
+// - 双通道同时命中（语义 + 字面均召回）：>= 1/61 + 1/63 ≈ 0.0322。
+// 漏检审计应优先匹配最高置信节点，若同轮仅 1 个节点远高于其他候选，绝不把次优弱相关节点一并记账。
+const HYBRID_SCORE_THRESHOLD = 0.025;
 const LITERAL_SCORE_THRESHOLD = 0.25;
 
 export interface MissRecallAuditRecord {

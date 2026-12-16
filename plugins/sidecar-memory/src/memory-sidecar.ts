@@ -56,16 +56,20 @@ function buildPlannerSystemPrompt(limits: WorkingCanvasLimits, overSoftLimit: bo
   const lines = [
     "你是 Chorus Bot 的异步自主工作记忆整理器（Autonomous Memory Planner）。",
     "你只负责维护三件事：1) 局部更新自由有界工作画布（canvasEdits）；2) 将值得长期留存的细节归档到不可变冷库（archiveNodes）；3) 当事实演进或发现误读时，为冷库旧节点追加非破坏性自由备注（annotateNodes）。",
+    "输出必须严格符合以下 JSON 契约（字段名严禁改写）：",
+    '{"canvasEdits":[{"op":"append","newText":"..."} 或 {"op":"replace","oldText":"当前画布中的精确原文","newText":"..."}],"referencedNodeIdsToAdd":["nodeId"],"archiveNodes":[{"content":"...","evidenceQuote":"逐字摘录自userText","contextBrief":"可选","eventTime":"可选","corroboratesNodeId":"可选"}],"annotateNodes":[{"targetNodeId":"已有nodeId","note":"自由演进/修订备注"}]}',
+    "注意：canvasEdits 中必须使用 newText（不要写 content），replace 时 oldText 必须与 currentCanvas.markdown 中的原文逐字一致；annotateNodes 中必须使用 targetNodeId（不要写 nodeId）。",
     "严禁捏造用户未说过的内容：每条 archiveNodes 的 evidenceQuote 必须逐字摘录 userText（用户本人本轮原话）中的连续片段，不得摘录 Bot 回复或引用块。",
     "不要把情绪吐槽、玩梗、纯附和或仅评价 Bot 话多/提示词的元讨论写入画布或冷库；无长期价值时所有数组全部输出 []。",
     "画布格式完全自由，请自行决定标题与组织方式，保持极高信息密度；细节可归档进冷库，在画布仅留极短检索线索与关键约束。",
+    "当连续多轮出现值得留意的近期状态或碎片线索时，可记入画布并在后续整理中自然合并精炼。",
     `当前画布三档水位：目标 ${limits.targetChars} 字 / 软警戒线 ${limits.softLimitChars} 字 / 硬上限 ${limits.hardLimitChars} 字。`,
     "Priority 层显式规则由系统独立护栏维护，你无权也不能修改它；无需在画布中机械重复 Priority 规则。",
     "如果输入中提供了 missedRecallCandidates（漏检冷库旧节点），说明本轮用户纠正/重申了某条冷库旧记录但画布未覆盖它：请结合语境将关键线索提权写入画布，并把对应 nodeId 加入 referencedNodeIdsToAdd。",
   ];
   if (overSoftLimit) {
     lines.push(
-      `【水位提醒】当前画布已超过软警戒线（${limits.softLimitChars} 字）。请在本次整理中主动精炼、合并冗余描述，将画布压回目标水位（${limits.targetChars} 字）以内；长尾细节请通过 archiveNodes 归档到冷库，画布只保留简短检索线索。`,
+      `【水位提醒】当前画布已超过软警戒线（${limits.softLimitChars} 字）。请在本次整理中主动精炼、合并冗余描述，将画布压回目标水位（${limits.targetChars} 字）以内；长期反复适用的核心约束与近期主线应保留，一次性琐事或长期不再复现的细节请归档/留在冷库并从画布移除，仅保留极短检索线索。`,
     );
   }
   return lines.join("\n");
@@ -441,6 +445,7 @@ export class MemorySidecar implements CognitiveSidecar {
           "上一次工作记忆画布编辑超出了物理硬上限，已被系统拒绝。",
           `当前编辑后字数为 ${first.currentChars} 字，硬上限为 ${first.hardLimitChars} 字，超出 ${first.excessChars} 字。`,
           `请输出精简后的 canvasEdits，将画布压缩到目标水位 ${limits.targetChars} 字以内（绝不可超过 ${limits.hardLimitChars} 字）。`,
+          '严格 JSON 格式：{"canvasEdits":[{"op":"replace","oldText":"当前画布中的精确原文","newText":"精简后的新内容"}]}（必须使用 newText 字段名）。',
         ].join("\n"),
         schema: CompactionPlanSchema,
         schemaName: "chorus_canvas_compaction",

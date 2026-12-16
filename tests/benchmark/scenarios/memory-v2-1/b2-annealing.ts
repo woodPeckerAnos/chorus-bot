@@ -326,7 +326,8 @@ export async function runB2AnnealingSuite(options: SuiteRunOptions): Promise<B2S
   const limits: WorkingCanvasLimits = options.mode === "live"
     ? { targetChars: 350, softLimitChars: 450, hardLimitChars: 600 }
     : { targetChars: 1500, softLimitChars: 1800, hardLimitChars: 2200 };
-  const flushRounds = options.mode === "live" ? 13 : 60;
+  // live 模式下按规范冲刷 15 轮（12-15 轮高密度话题）以保证至少触发 3 次真实 COMPACT
+  const flushRounds = options.mode === "live" ? 15 : 60;
 
   const caseResults: B2CaseResult[] = [];
 
