@@ -77,7 +77,7 @@ function buildPlannerSystemPrompt(limits: WorkingCanvasLimits, overSoftLimit: bo
   ];
   if (overSoftLimit) {
     lines.push(
-      `[Capacity Meter Notice] The canvas is currently above the soft watermark (${limits.softLimitChars} chars; comfortable target ${limits.targetChars} chars; hard physical ceiling ${limits.hardLimitChars} chars). You may use \`rewrite\` (or \`replace\`) to merge overlapping entries and condense older/redundant phrasing so new updates fit cleanly within the ${limits.hardLimitChars}-char physical ceiling.`,
+      `[Capacity Meter Notice] The canvas is currently above the soft watermark (${limits.softLimitChars} chars; comfortable target ${limits.targetChars} chars; hard physical ceiling ${limits.hardLimitChars} chars). Use \`rewrite\` to merge overlapping entries and shorten older phrasing down toward ~${limits.targetChars} chars so both existing highlights and new updates fit comfortably within the ${limits.hardLimitChars}-char physical ceiling.`,
     );
   }
   return lines.join("\n");
@@ -372,6 +372,7 @@ export class MemorySidecar implements CognitiveSidecar {
       currentCanvas: {
         markdown: input.currentCanvasMarkdown,
         charCount: input.currentChars,
+        remainingHeadroomChars: Math.max(0, limits.hardLimitChars - input.currentChars),
         targetChars: limits.targetChars,
         softLimitChars: limits.softLimitChars,
         hardLimitChars: limits.hardLimitChars,
@@ -451,13 +452,14 @@ export class MemorySidecar implements CognitiveSidecar {
 
     try {
       const limits = this.canvasManager.limits;
+      const keepRatioPct = Math.max(30, Math.min(85, Math.round((limits.targetChars / first.currentChars) * 100)));
       const retryRaw = await this.#llmClient.generateStructured({
         profile: "sidecar_extract",
         systemPrompt: [
           "The previous Working Canvas edit exceeded the hard physical character ceiling and was rejected.",
-          `Objective meter feedback: resulting length=${first.currentChars} chars, hardLimitChars=${first.hardLimitChars} chars, excess=${first.excessChars} chars (comfortable target=${limits.targetChars} chars, softLimitChars=${limits.softLimitChars} chars).`,
-          `Return a condensed \`canvasEdits\` list (you may use \`{"op":"rewrite","content":"..."}\` to cleanly reorganize the whole canvas, or \`replace\` edits) that fits strictly within ${limits.hardLimitChars} chars while preserving the same language as the canvas.`,
-          'Strict JSON schema: {"canvasEdits":[{"op":"rewrite","content":"..."} | {"op":"replace","oldText":"...","newText":"..."}]}.',
+          `Objective meter feedback: attemptedDraftMarkdown length=${first.currentChars} chars, hardLimitChars=${first.hardLimitChars} chars, excess=${first.excessChars} chars (comfortable target=${limits.targetChars} chars, softLimitChars=${limits.softLimitChars} chars).`,
+          `Use \`{"op":"rewrite","content":"..."}\` to condense \`attemptedDraftMarkdown\` down to roughly ${keepRatioPct}% of its current length (around ~${limits.targetChars} chars, strictly <= ${limits.hardLimitChars} chars) so it stays well within the physical ceiling while incorporating the latest session updates and preserving the same language.`,
+          'Strict JSON schema: {"canvasEdits":[{"op":"rewrite","content":"..."}]}.',
         ].join("\n"),
         schema: CompactionPlanSchema,
         schemaName: "chorus_canvas_compaction",
@@ -465,7 +467,7 @@ export class MemorySidecar implements CognitiveSidecar {
           role: "user",
           content: JSON.stringify({
             currentCanvasMarkdown: input.currentCanvasMarkdown,
-            rejectedEdits: input.edits,
+            attemptedDraftMarkdown: first.attemptedContent,
             currentChars: first.currentChars,
             hardLimitChars: first.hardLimitChars,
             excessChars: first.excessChars,

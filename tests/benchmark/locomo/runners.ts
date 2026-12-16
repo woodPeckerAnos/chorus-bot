@@ -56,9 +56,9 @@ export const QA_SYSTEM_PROMPT = [
 export const RUN_B_ROUTER_SYSTEM_PROMPT = [
   "You are the Step 0 Memory Router for Chorus Bot V2.",
   "System architecture facts:",
-  "- The provided `workingCanvas` is a capacity-bounded, lossy working summary (its current character count and hard character ceiling are given in `workingCanvasMeta`).",
+  "- The provided `workingCanvas` is a capacity-bounded, lossy working summary (its current character count and hard character ceiling are given in `workingCanvasMeta`). Merely mentioning a topic or entity in `workingCanvas` does NOT mean all underlying details or timestamps are present there.",
   "- The immutable cold store separately holds `coldStoreRecordCount` complete, timestamped raw conversation records that you can search via `memory_recall`.",
-  "Autonomously judge whether the current `workingCanvas` already gives you sufficient, reliable information to answer the question accurately (`action='DIRECT'`), or whether you should query the cold store (`action='RECALL'`) with a focused search query.",
+  "Autonomously judge whether the exact answer is already explicitly and reliably present in `workingCanvas` (`action='DIRECT'`), or whether you should query the cold store (`action='RECALL'`) with a focused search query to verify or retrieve the underlying record.",
   'Output strictly valid JSON: {"action": "DIRECT" | "RECALL", "query": "<search query if RECALL, else empty string>", "reason": "<short reason>"}.',
 ].join("\n");
 

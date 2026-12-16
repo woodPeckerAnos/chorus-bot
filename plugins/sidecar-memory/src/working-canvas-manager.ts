@@ -58,6 +58,8 @@ export type ApplyCanvasEditsResult =
       readonly currentChars: number;
       readonly hardLimitChars: number;
       readonly excessChars: number;
+      /** 本次被物理硬上限拦截的草稿全文，供 1 次自主收缩重试直接参照缩短。 */
+      readonly attemptedContent: string;
     }
   | {
       readonly ok: false;
@@ -218,6 +220,7 @@ export class WorkingCanvasManager {
           currentChars: charCount,
           hardLimitChars: this.#limits.hardLimitChars,
           excessChars: charCount - this.#limits.hardLimitChars,
+          attemptedContent: normalizedContent,
         };
       }
 
