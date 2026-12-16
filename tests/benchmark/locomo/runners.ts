@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { z } from "zod";
 import type { MemoryRecallPayload, RecalledMemoryNode } from "@chorus-bot/contracts";
 import type { LlmClient } from "@chorus-bot/llm";
 import {
@@ -67,20 +66,74 @@ export const RUN_B_HOP2_SYSTEM_PROMPT = [
   'Output strictly valid JSON: {"action": "ANSWER" | "RECALL", "query": "<refined query if RECALL, else empty string>", "reason": "<short reason>"}.',
 ].join("\n");
 
-const QaAnswerSchema = z.object({
-  answer: z.string(),
+type StructuredSchemaArg = Parameters<LlmClient["generateStructured"]>[0]["schema"];
+
+/** 零外部依赖的结构化校验器适配层（兼容 @chorus-bot/llm 的 parseStructuredOutputAsync 与 FakeLlmClient）。 */
+export function createRuntimeJsonSchema<T>(
+  validate: (raw: unknown) => T,
+): StructuredSchemaArg & { readonly _output: T } {
+  const safeParse = (raw: unknown): { success: true; data: T } | { success: false; error: Error } => {
+    try {
+      return { success: true, data: validate(raw) };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error : new Error(String(error)) };
+    }
+  };
+  return {
+    parse: (raw: unknown): T => validate(raw),
+    parseAsync: async (raw: unknown): Promise<T> => validate(raw),
+    safeParse,
+    safeParseAsync: async (raw: unknown) => safeParse(raw),
+  } as unknown as StructuredSchemaArg & { readonly _output: T };
+}
+
+function asObjectRecord(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("Expected JSON object.");
+  }
+  return raw as Record<string, unknown>;
+}
+
+const QaAnswerSchema = createRuntimeJsonSchema<{ readonly answer: string }>((raw) => {
+  const obj = asObjectRecord(raw);
+  if (typeof obj["answer"] !== "string") {
+    throw new Error("Expected string field 'answer'.");
+  }
+  return { answer: obj["answer"] };
 });
 
-const RunBHop1DecisionSchema = z.object({
-  action: z.enum(["DIRECT", "RECALL"]),
-  query: z.string().default(""),
-  reason: z.string().default(""),
+const RunBHop1DecisionSchema = createRuntimeJsonSchema<{
+  readonly action: "DIRECT" | "RECALL";
+  readonly query: string;
+  readonly reason: string;
+}>((raw) => {
+  const obj = asObjectRecord(raw);
+  const action = obj["action"];
+  if (action !== "DIRECT" && action !== "RECALL") {
+    throw new Error("Expected action to be 'DIRECT' or 'RECALL'.");
+  }
+  return {
+    action,
+    query: typeof obj["query"] === "string" ? obj["query"] : "",
+    reason: typeof obj["reason"] === "string" ? obj["reason"] : "",
+  };
 });
 
-const RunBHop2DecisionSchema = z.object({
-  action: z.enum(["ANSWER", "RECALL"]),
-  query: z.string().default(""),
-  reason: z.string().default(""),
+const RunBHop2DecisionSchema = createRuntimeJsonSchema<{
+  readonly action: "ANSWER" | "RECALL";
+  readonly query: string;
+  readonly reason: string;
+}>((raw) => {
+  const obj = asObjectRecord(raw);
+  const action = obj["action"];
+  if (action !== "ANSWER" && action !== "RECALL") {
+    throw new Error("Expected action to be 'ANSWER' or 'RECALL'.");
+  }
+  return {
+    action,
+    query: typeof obj["query"] === "string" ? obj["query"] : "",
+    reason: typeof obj["reason"] === "string" ? obj["reason"] : "",
+  };
 });
 
 export function sha256Hex(text: string): string {

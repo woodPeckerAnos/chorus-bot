@@ -1,14 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import type { z } from "zod";
 import type {
   EmbedRequest,
   EmbedResponse,
   LlmClient,
   ModelProfile,
   StreamChatRequest,
-  StructuredRequest,
   ToolPlanRequest,
   ToolPlanResponse,
 } from "@chorus-bot/llm";
@@ -211,8 +209,8 @@ export class CostLedger {
   public createFetchInterceptor(baseFetch: typeof globalThis.fetch = globalThis.fetch): typeof globalThis.fetch {
     const self = this;
     return async function interceptedFetch(
-      input: RequestInfo | URL,
-      init?: RequestInit,
+      input: Parameters<typeof globalThis.fetch>[0],
+      init?: Parameters<typeof globalThis.fetch>[1],
     ): Promise<Response> {
       const response = await baseFetch(input, init);
       const store = stageStorage.getStore();
@@ -340,9 +338,7 @@ export class CostTrackingLlmClient implements LlmClient {
     return this.#inner.isEmbeddingConfigured?.() ?? (this.#inner.embed !== undefined);
   }
 
-  public async generateStructured<T extends z.ZodTypeAny>(
-    request: StructuredRequest<T>,
-  ): Promise<z.infer<T>> {
+  public readonly generateStructured: LlmClient["generateStructured"] = async (request) => {
     const stage = this.#ledger.currentStage ?? inferDefaultStage(request.profile);
     const t0 = performance.now();
     // 每次调用建立独立子上下文，避免同阶段连续调用间串读上一次的 httpUsage。
@@ -375,7 +371,7 @@ export class CostTrackingLlmClient implements LlmClient {
       }
       return result;
     });
-  }
+  };
 
   public async planToolCalls(request: ToolPlanRequest): Promise<ToolPlanResponse> {
     const stage = this.#ledger.currentStage ?? inferDefaultStage(request.profile);

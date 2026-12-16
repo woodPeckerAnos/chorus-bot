@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
-import { z } from "zod";
 import type { LlmClient } from "@chorus-bot/llm";
 import { CostLedger } from "./cost-ledger.js";
+import { createRuntimeJsonSchema } from "./runners.js";
 import {
   LOCOMO_ALL_CATEGORIES,
   type DualJudgeAgreementStats,
@@ -38,9 +38,22 @@ export const ADVERSARIAL_JUDGE_SYSTEM_PROMPT = [
   'Output strictly valid JSON: {"verdict": "CORRECT" | "WRONG", "reason": "<brief 1-sentence justification>"}.',
 ].join("\n");
 
-const JudgeVerdictSchema = z.object({
-  verdict: z.enum(["CORRECT", "WRONG"]),
-  reason: z.string().default(""),
+const JudgeVerdictSchema = createRuntimeJsonSchema<{
+  readonly verdict: "CORRECT" | "WRONG";
+  readonly reason: string;
+}>((raw) => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("Expected judge verdict JSON object.");
+  }
+  const obj = raw as Record<string, unknown>;
+  const verdict = obj["verdict"];
+  if (verdict !== "CORRECT" && verdict !== "WRONG") {
+    throw new Error(`Invalid judge verdict: ${String(verdict)}`);
+  }
+  return {
+    verdict,
+    reason: typeof obj["reason"] === "string" ? obj["reason"] : "",
+  };
 });
 
 /**

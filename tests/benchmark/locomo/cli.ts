@@ -10,7 +10,6 @@ import {
   type LlmClient,
   type ModelProfile,
 } from "@chorus-bot/llm";
-import { parse } from "yaml";
 import {
   CostLedger,
   CostTrackingLlmClient,
@@ -170,6 +169,45 @@ export function parseLocomoCliArgs(argv: readonly string[]): LocomoCliArgs {
   };
 }
 
+/** 极简两层 YAML 解析器，专用于读取 `config/models.yaml` 的 `profiles` 映射，零外部依赖。 */
+function parseSimpleModelsYaml(content: string): Record<string, Record<string, string | number>> {
+  const profiles: Record<string, Record<string, string | number>> = {};
+  let inProfiles = false;
+  let currentProfile: string | undefined;
+
+  for (const rawLine of content.split(/\r?\n/u)) {
+    const line = rawLine.replace(/#.*$/u, "");
+    if (line.trim().length === 0) continue;
+    const indent = line.length - line.trimStart().length;
+    const trimmed = line.trim();
+
+    if (indent === 0) {
+      inProfiles = trimmed === "profiles:";
+      currentProfile = undefined;
+      continue;
+    }
+    if (!inProfiles) continue;
+
+    if (indent === 2 && trimmed.endsWith(":")) {
+      currentProfile = trimmed.slice(0, -1).trim();
+      profiles[currentProfile] = {};
+      continue;
+    }
+    if (indent >= 4 && currentProfile !== undefined) {
+      const colonIdx = trimmed.indexOf(":");
+      if (colonIdx <= 0) continue;
+      const key = trimmed.slice(0, colonIdx).trim();
+      const rawVal = trimmed.slice(colonIdx + 1).trim().replace(/^["']|["']$/g, "");
+      const num = Number(rawVal);
+      profiles[currentProfile]![key] =
+        rawVal.length > 0 && Number.isFinite(num) && /^\d+(?:\.\d+)?$/.test(rawVal)
+          ? num
+          : rawVal;
+    }
+  }
+  return profiles;
+}
+
 /**
  * 装载带 HTTP Usage 拦截器的真实 ModelRouter（零修改 `packages/llm` 生产代码）。
  * 自动复用 `.env`、`/config/models.yaml` 与 `CHORUS_EMBED_*` 环境变量。
@@ -189,10 +227,7 @@ async function createTrackedLiveRouter(ledger: CostLedger): Promise<{
 
   const configDirectory = path.resolve(process.env["CHORUS_CONFIG_DIR"] ?? path.resolve(repoRoot, "config"));
   const modelsYamlPath = path.resolve(configDirectory, "models.yaml");
-  const document = parse(readFileSync(modelsYamlPath, "utf8")) as {
-    readonly profiles?: Record<string, Record<string, unknown>>;
-  };
-  const yamlProfiles = document.profiles ?? {};
+  const yamlProfiles = parseSimpleModelsYaml(readFileSync(modelsYamlPath, "utf8"));
 
   const interceptedFetch = ledger.createFetchInterceptor(globalThis.fetch);
   const router = new ModelRouter()
