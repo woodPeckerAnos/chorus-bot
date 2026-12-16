@@ -10,6 +10,7 @@ import {
   DEFAULT_PRICING_TABLE,
 } from "../cost-ledger.js";
 import {
+  ADVERSARIAL_JUDGE_SYSTEM_PROMPT,
   computeCohensKappa,
   computeRetrievalProbeMetrics,
   computeTokenF1,
@@ -846,6 +847,13 @@ describe("LoCoMo benchmark adapter (deterministic offline suite)", () => {
           };
         }
         if (req.schemaName === "locomo_run_b_step0") {
+          const payload = JSON.parse(req.messages[0]!.content) as {
+            workingCanvasMeta?: { currentChars: number; hardLimitChars: number };
+            coldStoreRecordCount?: number;
+          };
+          expect(payload.coldStoreRecordCount).toBe(10);
+          expect(payload.workingCanvasMeta?.currentChars).toBeGreaterThan(0);
+          expect(payload.workingCanvasMeta?.hardLimitChars).toBe(2200);
           return { action: "RECALL", query: "Alice marathon race training", reason: "Verify cold store." };
         }
         if (req.schemaName === "locomo_run_b_hop2") {
@@ -894,5 +902,9 @@ describe("LoCoMo benchmark adapter (deterministic offline suite)", () => {
     const trace = runB.records[0]!.recallTraces[0]!;
     expect(trace.recalledCount).toBe(8);
     expect(trace.recalledDiaIds.length).toBeGreaterThanOrEqual(16);
+
+    // 验证 Cat 5 裁判提示词明确校准“主体张冠李戴纠偏”场景（如 conv-30:q100）。
+    expect(ADVERSARIAL_JUDGE_SYSTEM_PROMPT).toContain("entity-swap");
+    expect(ADVERSARIAL_JUDGE_SYSTEM_PROMPT).toContain("judge CORRECT");
   });
 });

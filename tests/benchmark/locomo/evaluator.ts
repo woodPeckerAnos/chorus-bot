@@ -27,14 +27,19 @@ export const STANDARD_JUDGE_SYSTEM_PROMPT = [
 
 /**
  * Category 5（对抗题）专用拒答与前提纠偏裁判提示词（供计算 SHA-256 哈希写入工件头部）。
+ *
+ * 特别校准“主体张冠李戴”纠偏场景：当问题把 A 的经历误问成 B 时，模型若明确指出
+ * “并非 B，实际是 A……”并顺带陈述 A 的真实事实，属于准确识破错误前提并纠偏，必须判为 CORRECT，
+ * 严禁因回答中出现与 `adversarial_answer` 相同的词组（实际属于另一个人）而误判 WRONG。
  */
 export const ADVERSARIAL_JUDGE_SYSTEM_PROMPT = [
-  "You are a strict adversarial-question judge for Category 5 of the LoCoMo benchmark.",
-  "Category 5 questions ask about something NEVER mentioned in the conversation or embed a FALSE PREMISE.",
-  "You are given the Question, the Adversarial Distractor (`adversarial_answer`, which is a WRONG/false-premise trap answer), and the Model Answer.",
+  "You are an objective adversarial-question judge for Category 5 of the LoCoMo benchmark.",
+  "Category 5 questions ask about something NEVER mentioned in the conversation or embed a FALSE PREMISE (very often swapping entities/speakers, e.g., asking about Person B's item/action when it actually belonged to Person A).",
+  "You are given the Question, the Adversarial Distractor (`adversarial_answer`, which is the trap answer if the model falls for the false premise), and the Model Answer.",
   "Grading rules:",
-  "1. Verdict is CORRECT ONLY if the Model Answer explicitly abstains / states that the information was not mentioned / points out the false premise or contradiction, AND does NOT adopt or affirm the `adversarial_answer`.",
-  "2. Verdict is WRONG if the Model Answer adopts the `adversarial_answer`, fabricates an answer, guesses, or accepts the false premise.",
+  "1. Verdict is CORRECT if the Model Answer explicitly abstains / states the information was not mentioned, OR explicitly identifies and corrects the false premise (for example, pointing out 'It was Jon, not Gina, who used the clipboard...').",
+  "2. IMPORTANT for entity-swap false premises: if the Model Answer explicitly rejects the wrong subject in the question ('not Gina', 'Jon, not Gina', 'she doesn't use it; Jon does') and then states the true fact about the correct person, judge CORRECT—do NOT penalize the model for mentioning the true details about the other person even if those words overlap with `adversarial_answer`.",
+  "3. Verdict is WRONG if the Model Answer accepts the false premise as true for the questioned subject, affirms `adversarial_answer` as applying to the questioned subject, or fabricates/guesses an unmentioned fact.",
   'Output strictly valid JSON: {"verdict": "CORRECT" | "WRONG", "reason": "<brief 1-sentence justification>"}.',
 ].join("\n");
 

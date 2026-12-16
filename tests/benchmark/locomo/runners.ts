@@ -28,41 +28,45 @@ import type {
 export const DEFAULT_RUN_A_TOP_K = 8;
 export const DEFAULT_RUN_B_TOP_K = 8;
 
-/** Run B Priority 层唯一注入的独立 SYSTEM 护栏规则。 */
+/** Run B Priority 层唯一注入的独立 SYSTEM 护栏规则（保持简洁客观，不引入机械拒答偏置）。 */
 export const RUN_B_SYSTEM_PRIORITY_RULE =
-  "只依据工作记忆与召回的历史记录作答；若未提及或前提与事实矛盾，必须明确说明未提及或指出矛盾，严禁猜测。";
+  "Ground your answers in the working memory and recalled records; never fabricate unmentioned facts, and clearly point out unmentioned topics or false premises.";
 
 /**
  * 三组对照（Run 0 / Run A / Run B）共享的统一 QA 系统提示词。
- * 保证唯一变量是上下文获取架构，而非回答格式或拒答策略差异。
+ * 保证唯一变量是上下文获取架构，而非回答格式或拒答策略差异：
+ * - 保留“绝不凭空编造未出现过的具体事实”的诚实底线；
+ * - 允许基于对话中已有事实进行合理的常识综合与审慎推断，避免在 open_domain 题上机械拒答。
  */
 export const QA_SYSTEM_PROMPT = [
-  "You are a precise factual QA assistant answering questions strictly based on the provided conversation memory/context.",
-  "Rules:",
-  "1. Answer concisely and directly with exact facts (names, dates, places, numbers, or short phrases) grounded ONLY in the provided context.",
+  "You are a factual QA assistant answering questions based on the provided conversation memory/context.",
+  "Guidelines:",
+  "1. Answer concisely and directly with accurate facts (names, dates, places, numbers, or short phrases) supported by the provided context.",
   "2. Resolve relative dates (e.g., 'yesterday', 'last week', 'next month') into explicit dates using the session date headers when available.",
-  "3. If the question asks about something NOT mentioned in the context, or contains a false premise that contradicts the context, explicitly state that it was not mentioned or point out the contradiction. NEVER guess or fabricate.",
-  '4. Output strictly valid JSON: {"answer": "<your concise answer>"}.',
+  "3. Reasonable commonsense synthesis and careful inference grounded in the facts present in the conversation are allowed when the question asks for a general judgment or open-domain conclusion.",
+  "4. Never fabricate specific facts, events, or attributes not supported by the context. If the question asks about something never mentioned or contains a false premise (such as attributing one speaker's experience to the other), explicitly state that it was not mentioned or correct the false premise.",
+  '5. Output strictly valid JSON: {"answer": "<your concise answer>"}.',
 ].join("\n");
 
-/** Run B Step 0 控制决策提示词（首跳路由：DIRECT vs RECALL）。 */
+/**
+ * Run B Step 0 控制决策提示词（严格零规则清单，仅提供客观架构认知）。
+ * 如实告知模型：WorkingCanvas 是有容量上限的有损工作摘要，底层冷库另存有 N 条带时间戳的完整原始记录，
+ * 由模型自主判断当前信息是否足以准确作答。
+ */
 export const RUN_B_ROUTER_SYSTEM_PROMPT = [
   "You are the Step 0 Memory Router for Chorus Bot V2.",
-  "Given the Priority Directives, Working Canvas (bounded working memory), the conversation's latest date, and a user question, decide whether the Working Canvas already contains complete, exact information to answer directly, or whether you must invoke explicit `memory_recall` against the immutable cold store.",
-  "Guidelines:",
-  "- Choose action='DIRECT' ONLY if the Working Canvas explicitly and unambiguously contains the exact answer (including exact dates/details if asked).",
-  "- Choose action='RECALL' whenever specific details, exact dates, multi-hop links, photo descriptions, or verification of potentially unmentioned/contradictory premises are needed.",
-  "- When action='RECALL', write a focused, high-signal search query (keywords, speaker names, entities, events) in `query`.",
+  "System architecture facts:",
+  "- The provided `workingCanvas` is a capacity-bounded, lossy working summary (its current character count and hard character ceiling are given in `workingCanvasMeta`).",
+  "- The immutable cold store separately holds `coldStoreRecordCount` complete, timestamped raw conversation records that you can search via `memory_recall`.",
+  "Autonomously judge whether the current `workingCanvas` already gives you sufficient, reliable information to answer the question accurately (`action='DIRECT'`), or whether you should query the cold store (`action='RECALL'`) with a focused search query.",
   'Output strictly valid JSON: {"action": "DIRECT" | "RECALL", "query": "<search query if RECALL, else empty string>", "reason": "<short reason>"}.',
 ].join("\n");
 
-/** Run B 第二跳显式回忆决策提示词（阅读首跳召回结果后决定直接作答或改写查询追查）。 */
+/** Run B 第二跳显式回忆决策提示词（阅读首跳召回投影摘要后自主决定作答或二次追查）。 */
 export const RUN_B_HOP2_SYSTEM_PROMPT = [
-  "You are the Multi-Hop Memory Controller for Chorus Bot V2 (Hop 2 check).",
-  "Review the Working Canvas, the question, and the Hop-1 recalled cold-store records (with timestamps and annotations).",
-  "Decide whether you now have sufficient evidence to answer, OR whether a second recall hop with a refined/bridging query is needed (e.g., for multi-hop links, secondary entities discovered in Hop 1, or verifying a premise).",
-  "- Choose action='ANSWER' if Hop-1 records + Working Canvas are sufficient, or if the topic clearly does not exist in memory.",
-  "- Choose action='RECALL' ONLY if a distinct refined query is likely to retrieve missing bridging facts.",
+  "You are the Hop-2 Memory Controller for Chorus Bot V2.",
+  "You are given the bounded `workingCanvas`, the user question, the Hop-1 query, and the compact Hop-1 recalled summary from the immutable cold store.",
+  "Autonomously decide whether the gathered evidence is now sufficient to answer (`action='ANSWER'`), or whether one more cold-store search (`action='RECALL'`) with a distinct, refined query is worthwhile.",
   'Output strictly valid JSON: {"action": "ANSWER" | "RECALL", "query": "<refined query if RECALL, else empty string>", "reason": "<short reason>"}.',
 ].join("\n");
 
@@ -459,6 +463,14 @@ export async function runConversationExperiment(
   const canvasManager = new WorkingCanvasManager(options.db);
   const currentCanvas = canvasManager.getCurrentSnapshot(sessionId);
   workingCanvasSnapshot = currentCanvas?.contentMarkdown ?? "";
+  const workingCanvasMeta = Object.freeze({
+    currentChars: currentCanvas?.charCount ?? 0,
+    hardLimitChars: currentCanvas?.hardLimitChars ?? canvasManager.limits.hardLimitChars,
+  });
+  const coldCountRow = options.db.prepare(
+    "SELECT COUNT(*) AS cnt FROM memory_nodes WHERE session_id = ?",
+  ).get(sessionId) as { cnt?: number } | undefined;
+  const coldStoreRecordCount = Number(coldCountRow?.cnt ?? 0);
 
   const coldStore = new MemoryColdStore(options.db, {
     embedClient: options.llmClient,
@@ -498,6 +510,8 @@ export async function runConversationExperiment(
                   participants: [sample.speakerA, sample.speakerB],
                   latestConversationDate: sample.finalSessionIsoDate,
                   priorityDirectives: priorityBlock,
+                  workingCanvasMeta,
+                  coldStoreRecordCount,
                   workingCanvas: workingCanvasSnapshot ?? "",
                   question: qa.question,
                 }),
