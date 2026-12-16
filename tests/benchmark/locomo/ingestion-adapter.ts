@@ -427,9 +427,39 @@ export async function ingestLocomoConversation(
       const warnings: string[] = [];
       let currentClock = new Date(sample.sessions[0]!.isoDateTime);
 
+      // 消除 LoCoMo 适配器冷库双写污染：
+      // 阶段 1 已将带完整 dia_ids 与 eventTime 的无损原始窗口写入共享 `memory_nodes` 底表，
+      // 因此阶段 2 的 Session 整理仅将变化应用于自由画布（canvasEdits）与既有节点非破坏性备注（annotateNodes），
+      // 拦截并置空 `archiveNodes`，绝不再往共享冷库重复写入无溯源 dia_id 的摘要副本。
+      const canvasOnlyLlmClient: LlmClient = {
+        ...(options.llmClient.isEmbeddingConfigured !== undefined
+          ? { isEmbeddingConfigured: () => options.llmClient.isEmbeddingConfigured!() }
+          : {}),
+        ...(options.llmClient.embed !== undefined
+          ? { embed: (req) => options.llmClient.embed!(req) }
+          : {}),
+        planToolCalls: (req) => options.llmClient.planToolCalls(req),
+        streamChat: (req) => options.llmClient.streamChat(req),
+        generateStructured: async (req) => {
+          const parsed = await options.llmClient.generateStructured(req);
+          if (
+            req.schemaName === "chorus_autonomous_memory_plan"
+            && typeof parsed === "object"
+            && parsed !== null
+            && !Array.isArray(parsed)
+          ) {
+            return {
+              ...(parsed as Record<string, unknown>),
+              archiveNodes: [],
+            } as typeof parsed;
+          }
+          return parsed;
+        },
+      };
+
       const sidecar = new MemorySidecar({
         database: db.raw,
-        llmClient: options.llmClient,
+        llmClient: canvasOnlyLlmClient,
         embedTimeoutMs,
         now: () => currentClock,
         ...(options.canvasLimits !== undefined ? { canvasLimits: options.canvasLimits } : {}),
@@ -462,10 +492,10 @@ export async function ingestLocomoConversation(
           if (chunk.length === 0) continue;
           const prevHash = sidecar.canvasManager.getCurrentSnapshot(sessionId)?.sha256Hash ?? sha256("");
 
-          // 注入当前对话日期锚点 + 双人完整原话（含 blip_caption），帮助模型锚定相对时间表达。
+          // 仅如实附带当前会话的客观日期时间戳与双人完整原话（保持英文中性，不强加模板或中文偏置）。
           const userPayload = [
-            `当前对话日期: ${session.isoDate} (${session.isoDateTime})`,
-            `会话片段: ${session.sessionId} (${sample.speakerA} & ${sample.speakerB})`,
+            `Session Timestamp: ${session.isoDate} (${session.isoDateTime})`,
+            `Session: ${session.sessionId} (${sample.speakerA} & ${sample.speakerB})`,
             ...chunk.map(formatLocomoTurn),
           ].join("\n");
 
@@ -512,7 +542,9 @@ export async function ingestLocomoConversation(
         readonly trigger_reason: string;
       }[];
 
-      const compactCount = snapshotRows.filter((row) => row.trigger_reason.includes("compacted")).length;
+      const compactCount = snapshotRows.filter(
+        (row) => row.trigger_reason === "COMPACT" || row.trigger_reason.includes("compacted"),
+      ).length;
       const hardLimitBreaches = snapshotRows.filter(
         (row) => Number(row.char_count) > Number(row.hard_limit_chars),
       ).length;

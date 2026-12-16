@@ -55,7 +55,10 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
 
         // 常规异步自主整理计划（chorus_autonomous_memory_plan）
         turnIndex += 1;
-        if (request.systemPrompt.includes("水位提醒")) {
+        if (
+          request.systemPrompt.includes("Capacity Meter Notice")
+          || request.systemPrompt.includes("水位提醒")
+        ) {
           softLimitPromptSeenCount += 1;
         }
         const payload = JSON.parse(request.messages[0]?.content ?? "{}") as {

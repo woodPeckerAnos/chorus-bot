@@ -96,7 +96,7 @@ export function parseLocomoCliArgs(argv: readonly string[]): LocomoCliArgs {
         "  --out <dir>                   报告与原始工件输出目录",
         "  --run-tag <tag>               本次实验标签（同时用于 SQLite 缓存隔离目录）",
         "  --pricing <path>              自定义模型每百万 Token 单价 JSON",
-        "  --top-k <N>                   冷库检索 Top-K（Run A 默认 8，Run B 上限 5）",
+        "  --top-k <N>                   冷库检索 Top-K（Run A 与 Run B 均默认 8）",
         "  --temperature <num>           QA 生成温度（默认 0）",
         "  --concurrency <N>             单对话内 QA 并发度（默认 4）",
         "  --skip-judge                  仅跑 QA 与 Token F1，跳过 LLM-as-a-Judge",

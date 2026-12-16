@@ -50,6 +50,8 @@ export interface MemoryRecallExecutorOptions {
   readonly resolveSessionId?: () => string | undefined;
   /** 每次显式回忆完成后通知 MemorySidecar，供同轮漏检审计去重与整理上下文复用。 */
   readonly onRecalled?: (sessionId: string, payload: MemoryRecallPayload) => void;
+  /** 允许工具入参请求的最大 topK 上限（默认 5，最高 20，与 MemoryColdStore.recall 对齐）。 */
+  readonly maxTopK?: number;
 }
 
 /**
@@ -62,11 +64,13 @@ export class MemoryRecallExecutor implements CapabilityExecutor {
   readonly #coldStore: MemoryColdStore;
   readonly #resolveSessionId: (() => string | undefined) | undefined;
   readonly #onRecalled: ((sessionId: string, payload: MemoryRecallPayload) => void) | undefined;
+  readonly #maxTopK: number;
 
   public constructor(options: MemoryRecallExecutorOptions) {
     this.#coldStore = options.coldStore;
     this.#resolveSessionId = options.resolveSessionId;
     this.#onRecalled = options.onRecalled;
+    this.#maxTopK = Math.max(1, Math.min(20, Math.floor(options.maxTopK ?? DEFAULT_RECALL_TOP_K)));
   }
 
   public async listToolSchemas(
@@ -112,7 +116,7 @@ export class MemoryRecallExecutor implements CapabilityExecutor {
       : (this.#resolveSessionId?.() ?? "");
     const rawTopK = input.args["topK"];
     const topK = typeof rawTopK === "number" && Number.isFinite(rawTopK)
-      ? Math.max(1, Math.min(5, Math.floor(rawTopK)))
+      ? Math.max(1, Math.min(this.#maxTopK, Math.floor(rawTopK)))
       : DEFAULT_RECALL_TOP_K;
 
     if (query.length === 0 || sessionId.length === 0) {

@@ -244,7 +244,13 @@ describe("LoCoMo benchmark adapter (deterministic offline suite)", () => {
                 { op: "append", newText: "- 2023-05-08: Caroline adopted rescue dog Milo; Melanie enjoys sunrise oil painting." },
               ],
               referencedNodeIdsToAdd: [],
-              archiveNodes: [],
+              // 故意返回 archiveNodes，验证适配器会拦截双写，绝不往共享冷库写入无 dia_id 摘要副本。
+              archiveNodes: [
+                {
+                  content: "Duplicate summary node that must not pollute memory_nodes",
+                  evidenceQuote: "adopted a rescue dog named Milo",
+                },
+              ],
               annotateNodes: [],
             };
           }
@@ -323,8 +329,9 @@ describe("LoCoMo benchmark adapter (deterministic offline suite)", () => {
     expect(allSeen).not.toContain(PRE_SUMMARY_SENTINEL);
     expect(allSeen).not.toContain(PRE_EVENT_SENTINEL);
     expect(allSeen).not.toContain(PRE_OBS_SENTINEL);
-    expect(allSeen).toContain("当前对话日期: 2023-05-08");
-    expect(allSeen).toContain("当前对话日期: 2023-05-14");
+    expect(allSeen).toContain("Session Timestamp: 2023-05-08");
+    expect(allSeen).toContain("Session Timestamp: 2023-05-14");
+    expect(first.summary.v2CanvasStats?.archivedBySidecarCount).toBe(0);
 
     const embedCallsAfterFirst = fake.embedRequests.length;
     const structuredCallsAfterFirst = fake.structuredRequests.length;
@@ -794,5 +801,98 @@ describe("LoCoMo benchmark adapter (deterministic offline suite)", () => {
     expect(runBArt.stageCosts.find((s) => s.stage === "qa_generate")?.promptTokens).toBe(expectedRunBQaPrompt);
     expect(ledger.getStageSummary("qa_step0").promptTokens).toBe(expectedStep0PromptTotal);
     expect(ledger.getStageSummary("qa_generate").promptTokens).toBe(expectedQaPromptTotal);
+  });
+
+  it("aligns Run B recall topK=8 with Run A and eliminates empty recalled_dia_ids nodes", async () => {
+    const dir = createTempDir();
+    // 构造 10 个独立 Session，确保冷库共有 10 个带 dia_ids 的无损窗口节点。
+    const multiSessionConv: Record<string, unknown> = {
+      speaker_a: "Alice",
+      speaker_b: "Bob",
+    };
+    for (let s = 1; s <= 10; s += 1) {
+      multiSessionConv[`session_${s}_date_time`] = `1:00 pm on ${s} May, 2023`;
+      multiSessionConv[`session_${s}`] = [
+        { dia_id: `D${s}:1`, speaker: "Alice", text: `Session ${s}: I trained for the marathon race today.` },
+        { dia_id: `D${s}:2`, speaker: "Bob", text: `Session ${s}: Great marathon running progress!` },
+      ];
+    }
+    const fixturePath = path.join(dir, "locomo-topk8.json");
+    writeFileSync(fixturePath, JSON.stringify([{
+      sample_id: "conv-topk8",
+      conversation: multiSessionConv,
+      qa: [{
+        question: "What race did Alice train for?",
+        answer: "Marathon",
+        evidence: ["D1:1"],
+        category: 4,
+      }],
+    }]), "utf8");
+
+    const sample = loadLocomoDataset(fixturePath).samples[0]!;
+    const fake = new FakeLlmClient({
+      embedModel: "embed-topk8",
+      onEmbed: (req) => {
+        const inputs = typeof req.input === "string" ? [req.input] : [...req.input];
+        return inputs.map(() => [1, 0, 0]);
+      },
+      onStructured: (req) => {
+        if (req.schemaName === "chorus_autonomous_memory_plan") {
+          return {
+            canvasEdits: [{ op: "rewrite", content: "- Alice trains for a marathon." }],
+            referencedNodeIdsToAdd: [],
+            archiveNodes: [{ content: "No dia_id summary", evidenceQuote: "trained for the marathon" }],
+            annotateNodes: [],
+          };
+        }
+        if (req.schemaName === "locomo_run_b_step0") {
+          return { action: "RECALL", query: "Alice marathon race training", reason: "Verify cold store." };
+        }
+        if (req.schemaName === "locomo_run_b_hop2") {
+          return { action: "ANSWER", query: "", reason: "Sufficient." };
+        }
+        return { answer: "Marathon" };
+      },
+    });
+
+    const ledger = new CostLedger();
+    const tracked = new CostTrackingLlmClient(fake, ledger);
+    const ingested = await ingestLocomoConversation({
+      sample,
+      dbPath: path.join(dir, "topk8.db"),
+      llmClient: tracked,
+      ledger,
+      llmModelName: "deepseek-flash",
+      fallbackEmbedModelName: "embed-topk8",
+      buildWorkingCanvas: true,
+      consolidateMode: "session",
+      resume: false,
+    });
+
+    // 确认冷库严格只有 10 个无损原始窗口，无双写副本，且触发了 COMPACT 统计。
+    const nodeCount = ingested.db.prepare("SELECT COUNT(*) AS cnt FROM memory_nodes WHERE session_id = ?")
+      .get(ingested.summary.sessionId) as { cnt: number };
+    expect(Number(nodeCount.cnt)).toBe(10);
+    expect(ingested.summary.v2CanvasStats?.archivedBySidecarCount).toBe(0);
+    expect(ingested.summary.v2CanvasStats?.compactCount).toBeGreaterThan(0);
+
+    const runB = await runConversationExperiment({
+      runId: "B",
+      runTag: "topk8-test",
+      sample,
+      llmClient: tracked,
+      ledger,
+      qaModelName: "deepseek-flash",
+      embedModelName: "embed-topk8",
+      db: ingested.db,
+      ingestion: ingested.summary,
+      topK: 8,
+      qaConcurrency: 1,
+    });
+    ingested.db.close();
+
+    const trace = runB.records[0]!.recallTraces[0]!;
+    expect(trace.recalledCount).toBe(8);
+    expect(trace.recalledDiaIds.length).toBeGreaterThanOrEqual(16);
   });
 });

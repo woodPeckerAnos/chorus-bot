@@ -26,7 +26,7 @@ import type {
 } from "./types.js";
 
 export const DEFAULT_RUN_A_TOP_K = 8;
-export const DEFAULT_RUN_B_TOP_K = 5;
+export const DEFAULT_RUN_B_TOP_K = 8;
 
 /** Run B Priority 层唯一注入的独立 SYSTEM 护栏规则。 */
 export const RUN_B_SYSTEM_PRIORITY_RULE =
@@ -221,7 +221,7 @@ export interface RunConversationOptions {
   /** Run A / Run B 需要提供建库完成的 SQLite 数据库与建库摘要。 */
   readonly db?: MemoryDatabase;
   readonly ingestion?: ConversationIngestionSummary;
-  /** Run A 默认 topK=8，Run B 默认 topK=5。 */
+  /** Run A 与 Run B 均默认 topK=8，严格对齐检索候选容量。 */
   readonly topK?: number;
   readonly embedTimeoutMs?: number;
   readonly qaConcurrency?: number;
@@ -439,9 +439,9 @@ export async function runConversationExperiment(
   // ===========================================================================
   // Run B：完整 chorus-bot V2 架构
   // PriorityRuleStore (1 条独立 SYSTEM 规则) + WorkingCanvas + Step 0 路由 +
-  // MemoryRecallExecutor (最多 2 跳显式回忆) + MemoryRecallProjector
+  // MemoryRecallExecutor (最多 2 跳显式回忆，topK 与 Run A 严格对齐) + MemoryRecallProjector
   // ===========================================================================
-  const topK = Math.min(5, Math.max(1, options.topK ?? DEFAULT_RUN_B_TOP_K));
+  const topK = Math.max(1, Math.min(20, Math.floor(options.topK ?? DEFAULT_RUN_B_TOP_K)));
   const priorityStore = new PriorityRuleStore(options.db);
   const existingRules = priorityStore.listActiveDirectives(sessionId);
   if (!existingRules.some((r) => r.source === "SYSTEM" && r.ruleText === RUN_B_SYSTEM_PRIORITY_RULE)) {
@@ -468,10 +468,12 @@ export async function runConversationExperiment(
   const recallExecutor = new MemoryRecallExecutor({
     coldStore,
     resolveSessionId: () => sessionId,
+    maxTopK: topK,
   });
+  // 投影预算按 topK 等比预留（默认 topK=8 -> 2400 tokens），确保 8 条原始对话窗口不被过早腰斩。
   const recallProjector = new MemoryRecallProjector({
     maxNodes: topK,
-    maxSummaryTokens: 600,
+    maxSummaryTokens: Math.max(1_600, topK * 300),
   });
 
   const { result: records, usage: runUsage } = await options.ledger.runInScope(() =>
