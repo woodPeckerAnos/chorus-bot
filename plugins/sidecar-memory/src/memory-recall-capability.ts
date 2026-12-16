@@ -8,12 +8,16 @@ import {
   type ToolJsonSchema,
   type WorkerStepUpdate,
 } from "@chorus-bot/contracts";
-import type { MemoryColdStore } from "./memory-cold-store.js";
+import {
+  DEFAULT_RECALL_TOP_K,
+  type MemoryColdStore,
+} from "./memory-cold-store.js";
 import { truncateText } from "./text.js";
 
 export const MEMORY_RECALL_CAP_ID = "memory_recall";
 export const MEMORY_RECALL_HANDLER_KEY = "memory_recall";
 export const MEMORY_RECALL_TOOL_NAME = "recall_memories";
+export const DEFAULT_RECALL_PROJECTOR_MAX_SUMMARY_TOKENS = 280;
 
 export const MEMORY_RECALL_TOOLS: readonly ToolJsonSchema[] = Object.freeze([
   {
@@ -32,7 +36,7 @@ export const MEMORY_RECALL_TOOLS: readonly ToolJsonSchema[] = Object.freeze([
         },
         topK: {
           type: "number",
-          description: "返回条数上限（默认 3，最大 5）。",
+          description: "返回条数上限（默认 5，最大 5）。",
         },
       },
       required: ["query"],
@@ -109,7 +113,7 @@ export class MemoryRecallExecutor implements CapabilityExecutor {
     const rawTopK = input.args["topK"];
     const topK = typeof rawTopK === "number" && Number.isFinite(rawTopK)
       ? Math.max(1, Math.min(5, Math.floor(rawTopK)))
-      : 3;
+      : DEFAULT_RECALL_TOP_K;
 
     if (query.length === 0 || sessionId.length === 0) {
       const emptyPayload: MemoryRecallPayload = {
@@ -150,12 +154,62 @@ export class MemoryRecallExecutor implements CapabilityExecutor {
 }
 
 /**
+ * 零依赖保守 token 估算（以 1/4 token 为单位）：
+ * ASCII 码点计 1 单位（约 0.25 token），非 ASCII（中文等）计 4 单位（约 1 token）。
+ * 与 `packages/capabilities` 中 `limitSummary` 的预算尺度保持一致。
+ */
+function estimateQuarterTokens(text: string): number {
+  let total = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    total += cp <= 0x7f ? 1 : 4;
+  }
+  return total;
+}
+
+/** 按 1/4 token 预算从头部安全截断，不在代理对中间切开。 */
+function truncateByQuarterTokens(text: string, maxQuarterTokens: number): string {
+  const budget = Math.max(4, Math.floor(maxQuarterTokens));
+  if (estimateQuarterTokens(text) <= budget) return text;
+  // 预留 1 个中文宽度（4 单位）给省略号。
+  let remaining = Math.max(1, budget - 4);
+  let end = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const cost = cp <= 0x7f ? 1 : 4;
+    if (cost > remaining) break;
+    remaining -= cost;
+    end += ch.length;
+  }
+  return `${text.slice(0, end)}…`;
+}
+
+export interface MemoryRecallProjectorOptions {
+  /** 最多投影的召回节点数（默认 5，与默认 topK 对齐）。 */
+  readonly maxNodes?: number;
+  /** 本次投影允许占用的总摘要 token 上限（默认 280）。 */
+  readonly maxSummaryTokens?: number;
+}
+
+/**
  * 显式 `memory_recall` 结果投影器。
  *
- * 将 Top 3 召回节点（附带 `eventTime`、独立证据数与按 `createdSeq` 排序的全部自由备注）
- * 格式化为紧凑的 `verifiedFacts` 文本块注入本轮 `MindState`。
+ * 将 Top 5 召回节点（附带 `eventTime`、独立证据数与按 `createdSeq` 排序的全部自由备注）
+ * 在 `maxSummaryTokens`（默认 280）有界预算内按排位顺序格式化为紧凑的 `verifiedFacts` 文本块：
+ * 优先完整保留排位靠前的节点及其全部 `annotations`，超出总预算的靠后节点按序截断丢弃，
+ * 避免 5 条召回撑爆下轮 Talker 的上下文预算。
  */
 export class MemoryRecallProjector implements ResultProjector {
+  readonly #maxNodes: number;
+  readonly #maxSummaryTokens: number;
+
+  public constructor(options: MemoryRecallProjectorOptions = {}) {
+    this.#maxNodes = Math.max(1, Math.floor(options.maxNodes ?? DEFAULT_RECALL_TOP_K));
+    this.#maxSummaryTokens = Math.max(1, Math.floor(
+      options.maxSummaryTokens ?? DEFAULT_RECALL_PROJECTOR_MAX_SUMMARY_TOKENS,
+    ));
+  }
+
   public projectToFacts(update: WorkerStepUpdate): {
     facts: readonly string[];
     passthroughSlots: Readonly<Record<string, string>>;
@@ -177,21 +231,52 @@ export class MemoryRecallProjector implements ResultProjector {
       };
     }
 
-    const facts = payload.nodes.slice(0, 3).map((node) => {
+    const facts: string[] = [];
+    let remainingQuarterTokens = this.#maxSummaryTokens * 4;
+
+    for (const node of payload.nodes.slice(0, this.#maxNodes)) {
       const metaParts = [
         `node=${node.nodeId}`,
         `证据=${node.evidenceCount}次`,
         ...(node.eventTime !== undefined ? [`时间=${node.eventTime}`] : []),
       ];
       const base = `[冷库回忆][${metaParts.join(" | ")}] ${node.content}`;
-      if (node.annotations.length === 0) {
-        return truncateText(base, 360);
+      const formatted = node.annotations.length === 0
+        ? truncateText(base, 360)
+        : truncateText(
+            `${base}｜演进备注：${node.annotations
+              .map((ann, idx) => `备注${idx + 1}(seq=${ann.createdSeq}): ${ann.note}`)
+              .join("；")}`,
+            480,
+          );
+
+      const cost = estimateQuarterTokens(formatted);
+      if (cost <= remainingQuarterTokens) {
+        facts.push(formatted);
+        remainingQuarterTokens -= cost;
+        continue;
       }
-      const notes = node.annotations
-        .map((ann, idx) => `备注${idx + 1}(seq=${ann.createdSeq}): ${ann.note}`)
-        .join("；");
-      return truncateText(`${base}｜演进备注：${notes}`, 480);
-    });
+
+      if (facts.length === 0) {
+        // 即使第 1 条单节点超出总预算，也要优先保留完整 annotations，再对主干正文做截断。
+        if (node.annotations.length > 0) {
+          const notesSuffix = `｜演进备注：${node.annotations
+            .map((ann, idx) => `备注${idx + 1}(seq=${ann.createdSeq}): ${ann.note}`)
+            .join("；")}`;
+          const suffixCost = estimateQuarterTokens(notesSuffix);
+          if (suffixCost + 32 <= remainingQuarterTokens) {
+            const fittedBase = truncateByQuarterTokens(base, remainingQuarterTokens - suffixCost);
+            facts.push(`${fittedBase}${notesSuffix}`);
+          } else {
+            facts.push(truncateByQuarterTokens(formatted, remainingQuarterTokens));
+          }
+        } else {
+          facts.push(truncateByQuarterTokens(formatted, remainingQuarterTokens));
+        }
+      }
+      // 剩余预算不足以完整容纳当前排位靠后节点时，停止追加以保证高位节点与备注完整性。
+      break;
+    }
 
     return {
       facts: Object.freeze(facts),

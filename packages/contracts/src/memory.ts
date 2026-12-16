@@ -69,6 +69,8 @@ export const RecalledMemoryNodeSchema = z.object({
   eventTime: z.string().optional(),
   createdSeq: z.number().int().nonnegative(),
   score: z.number(),
+  /** hybrid_online 模式下节点向量与查询向量的 L2 归一化点积原始值；literal_fallback 下为 undefined。 */
+  rawCosine: z.number().optional(),
   annotations: z.array(MemoryAnnotationViewSchema).readonly().default([]),
 });
 export type RecalledMemoryNode = z.infer<typeof RecalledMemoryNodeSchema>;

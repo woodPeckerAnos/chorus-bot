@@ -12,6 +12,13 @@ const RRF_K = 60;
 const DEFAULT_EMBED_TIMEOUT_MS = 1_000;
 const MIN_SEMANTIC_SCORE = 0.2;
 
+/** `MemoryColdStore.recall()` 未显式指定 `topK` 时的默认返回条数。 */
+export const DEFAULT_RECALL_TOP_K = 5;
+/** `hybrid_online` 模式下 RRF 语义通道默认权重（语义优先，抑制高表面词诱饵把语义目标挤出前位）。 */
+export const DEFAULT_RRF_SEMANTIC_WEIGHT = 1.0;
+/** `hybrid_online` 模式下 RRF 字面 2-gram 通道默认权重（仅作弱加权辅助，不与语义通道 1:1 等权）。 */
+export const DEFAULT_RRF_LITERAL_WEIGHT = 0.35;
+
 export type MemoryEmbeddingClient = Pick<LlmClient, "embed" | "isEmbeddingConfigured">;
 
 interface MemoryNodeRow {
@@ -70,6 +77,12 @@ export interface MemoryColdStoreOptions {
   readonly embedTimeoutMs?: number;
   readonly now?: () => Date;
   readonly onEmbeddingError?: (error: unknown) => void;
+  /** `hybrid_online` 模式下 RRF 语义通道权重（默认 1.0）。 */
+  readonly rrfSemanticWeight?: number;
+  /** `hybrid_online` 模式下 RRF 字面通道权重（默认 0.35）。 */
+  readonly rrfLiteralWeight?: number;
+  /** `recall()` 未显式指定 `topK` 时的默认返回条数（默认 5）。 */
+  readonly defaultTopK?: number;
 }
 
 function parseTurnIds(json: string): string[] {
@@ -120,6 +133,9 @@ export class MemoryColdStore {
   readonly #embedTimeoutMs: number;
   readonly #now: () => Date;
   readonly #onEmbeddingError: ((error: unknown) => void) | undefined;
+  readonly #rrfSemanticWeight: number;
+  readonly #rrfLiteralWeight: number;
+  readonly #defaultTopK: number;
 
   public constructor(db: MemoryDatabase, options: MemoryColdStoreOptions = {}) {
     this.#db = db;
@@ -127,6 +143,9 @@ export class MemoryColdStore {
     this.#embedTimeoutMs = options.embedTimeoutMs ?? DEFAULT_EMBED_TIMEOUT_MS;
     this.#now = options.now ?? (() => new Date());
     this.#onEmbeddingError = options.onEmbeddingError;
+    this.#rrfSemanticWeight = options.rrfSemanticWeight ?? DEFAULT_RRF_SEMANTIC_WEIGHT;
+    this.#rrfLiteralWeight = options.rrfLiteralWeight ?? DEFAULT_RRF_LITERAL_WEIGHT;
+    this.#defaultTopK = options.defaultTopK ?? DEFAULT_RECALL_TOP_K;
   }
 
   /**
@@ -272,12 +291,14 @@ export class MemoryColdStore {
   /**
    * 显式冷库检索（严格只读，绝不更新 evidence_turn_ids_json 或任何权重）。
    *
-   * - 在线模式（hybrid_online）：同模型同维度点积语义排序 + 零依赖字面排序，经 RRF (1/(60+rank)) 融合；
-   * - 降级模式（literal_fallback）：Embedding 未配置、超时或网络失败时自动平滑走零依赖字面排序。
+   * - 在线模式（hybrid_online）：同模型同维度 L2 归一化点积语义排序 + 零依赖字面排序，
+   *   采用语义优先加权 RRF（`w_vec / (60 + rank_vec) + w_lit / (60 + rank_lit)`，默认 `w_vec=1.0, w_lit=0.35`）融合，
+   *   并透出各命中节点的原始余弦点积 `rawCosine`；未命中通道不补默认排位分；
+   * - 降级模式（literal_fallback）：Embedding 未配置、超时或网络失败时自动平滑走零依赖字面排序，`rawCosine` 保持 `undefined`。
    */
   public async recall(input: RecallMemoryInput): Promise<MemoryRecallPayload> {
     const query = input.query.trim();
-    const topK = Math.max(1, Math.min(20, Math.floor(input.topK ?? 3)));
+    const topK = Math.max(1, Math.min(20, Math.floor(input.topK ?? this.#defaultTopK)));
     if (query.length === 0 || input.sessionId.trim().length === 0) {
       return Object.freeze({ query, mode: "literal_fallback", nodes: [] });
     }
@@ -347,7 +368,8 @@ export class MemoryColdStore {
       return Object.freeze({ query, mode, nodes: Object.freeze(matched) });
     }
 
-    // hybrid_online：分别按语义分与字面分排名，再通过 RRF 1/(60 + rank) 融合。
+    // hybrid_online：分别按语义分与字面分排名，再通过语义优先加权 RRF 融合。
+    // 当节点仅命中单一通道时，只累加该通道分值（不给未命中通道补默认排位分）。
     const semanticRanked = candidates
       .filter((item) => item.semanticScore !== null && item.semanticScore >= MIN_SEMANTIC_SCORE)
       .sort((left, right) => (right.semanticScore ?? 0) - (left.semanticScore ?? 0));
@@ -368,8 +390,8 @@ export class MemoryColdStore {
       .map((item) => {
         const sRank = semanticRanks.get(item.row.node_id);
         const lRank = literalRanks.get(item.row.node_id);
-        const rrf = (sRank === undefined ? 0 : 1 / (RRF_K + sRank))
-          + (lRank === undefined ? 0 : 1 / (RRF_K + lRank));
+        const rrf = (sRank === undefined ? 0 : this.#rrfSemanticWeight / (RRF_K + sRank))
+          + (lRank === undefined ? 0 : this.#rrfLiteralWeight / (RRF_K + lRank));
         return { ...item, rrf };
       })
       .filter((item) => item.rrf > 0)
@@ -379,7 +401,14 @@ export class MemoryColdStore {
         || Number(right.row.created_seq) - Number(left.row.created_seq),
       )
       .slice(0, topK)
-      .map((item) => this.#toRecalledNode(item.row, item.annotations, item.rrf));
+      .map((item) =>
+        this.#toRecalledNode(
+          item.row,
+          item.annotations,
+          item.rrf,
+          item.semanticScore ?? undefined,
+        ),
+      );
 
     return Object.freeze({ query, mode, nodes: Object.freeze(fused) });
   }
@@ -398,6 +427,7 @@ export class MemoryColdStore {
     row: MemoryNodeRow,
     annotations: readonly MemoryAnnotationView[],
     score: number,
+    rawCosine?: number,
   ): RecalledMemoryNode {
     const turnIds = parseTurnIds(row.evidence_turn_ids_json);
     return Object.freeze({
@@ -409,6 +439,7 @@ export class MemoryColdStore {
       ...(row.event_time !== null ? { eventTime: row.event_time } : {}),
       createdSeq: Number(row.created_seq),
       score: Math.round(score * 100_000) / 100_000,
+      ...(rawCosine !== undefined ? { rawCosine } : {}),
       annotations,
     });
   }

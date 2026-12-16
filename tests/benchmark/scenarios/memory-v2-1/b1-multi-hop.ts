@@ -357,10 +357,11 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
           : "";
 
         if (rewrittenQuery.length > 0) {
+          // V2 实验组使用 MemoryRecallExecutor 默认 topK（5），对照组 Naive Single-Shot RAG 仍保持 topK=3。
           const stepUpdate = await recallExec.runLocalHandler({
             actionId: recallAction.actionId,
             toolName: "recall_memories",
-            args: { query: rewrittenQuery, sessionId, topK: 3 },
+            args: { query: rewrittenQuery, sessionId },
             signal: new AbortController().signal,
           });
           const projector = new MemoryRecallProjector();
