@@ -166,4 +166,24 @@ describe("LlmTalker", () => {
     expect(request.cacheableSystemPrefix).not.toContain("花生");
     expect(request.cacheableSystemPrefix).not.toContain("清淡川菜");
   });
+
+  it("recentTurns 尾部已包含当前 userText 时不重复追加，保护 KV Cache 前缀稳定", () => {
+    const talker = new LlmTalker(fakeClient([]), "STATIC_PERSONA");
+    const request = talker.buildLlmRequest({
+      userText: "今晚吃什么？",
+      stance: makeStance({ posture: "DIRECT" }),
+      mindState: makeMindState(),
+      recentTurns: [
+        { role: "user", text: "你好" },
+        { role: "assistant", text: "你好！" },
+        { role: "user", text: "今晚吃什么？" },
+      ],
+      signal: new AbortController().signal,
+    });
+    expect(request.messages).toEqual([
+      { role: "user", content: "你好" },
+      { role: "assistant", content: "你好！" },
+      { role: "user", content: "今晚吃什么？" },
+    ]);
+  });
 });

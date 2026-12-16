@@ -7,6 +7,7 @@ import type {
   LlmProviderFactory,
   ModelProfile,
   ModelProfileConfiguration,
+  RawRequestPayloadObserver,
   StreamChatRequest,
   StructuredRequest,
   ToolPlanRequest,
@@ -22,6 +23,22 @@ interface ProfileEntry {
 export class ModelRouter implements LlmClient {
   private readonly providers = new Map<string, LlmProviderFactory>();
   private readonly profiles = new Map<ModelProfile, ProfileEntry>();
+  private rawPayloadObserver: RawRequestPayloadObserver | undefined;
+
+  /**
+   * 附加全局只读原始请求载荷观察钩子（供 Prefix-Cache 字节级验证使用）。
+   * 若某个 profile 已显式传入自定义钩子，则按顺序同时触发两者。
+   */
+  public setRawRequestPayloadObserver(observer: RawRequestPayloadObserver | undefined): this {
+    this.rawPayloadObserver = observer;
+    // 使已缓存的工厂 client 失效，确保后续请求立即可被观测。
+    for (const [profile, entry] of this.profiles) {
+      if (entry.configuration.provider !== "custom") {
+        this.profiles.set(profile, { configuration: entry.configuration });
+      }
+    }
+    return this;
+  }
 
   public registerProvider(provider: string, factory: LlmProviderFactory): this {
     if (provider.trim().length === 0) {
@@ -66,7 +83,19 @@ export class ModelRouter implements LlmClient {
         `No provider \"${entry.configuration.provider}\" registered for profile \"${profile}\".`,
       );
     }
-    const client = factory(entry.configuration);
+    const profileObserver = entry.configuration.onRawRequestPayload;
+    const routerObserver = this.rawPayloadObserver;
+    const mergedObserver: RawRequestPayloadObserver | undefined =
+      profileObserver !== undefined && routerObserver !== undefined
+        ? (event) => {
+            profileObserver(event);
+            routerObserver(event);
+          }
+        : (profileObserver ?? routerObserver);
+    const effectiveConfig: ModelProfileConfiguration = mergedObserver !== undefined
+      ? { ...entry.configuration, onRawRequestPayload: mergedObserver }
+      : entry.configuration;
+    const client = factory(effectiveConfig);
     this.profiles.set(profile, { configuration: entry.configuration, client });
     return client;
   }

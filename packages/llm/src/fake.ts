@@ -2,11 +2,14 @@ import type { z } from "zod";
 import { abortableDelay, throwIfAborted } from "./abort.js";
 import { l2Normalize } from "./embedding.js";
 import { LlmError } from "./errors.js";
+import { toOpenAIWireMessages, toOpenAIWireTools } from "./providers/openai-compatible.js";
 import { markLlmFirstContent, markLlmFirstRawSse } from "./trace.js";
 import type {
   EmbedRequest,
   EmbedResponse,
   LlmClient,
+  LlmCompletionRequest,
+  RawRequestPayloadObserver,
   StreamChatRequest,
   StructuredRequest,
   ToolPlanRequest,
@@ -41,6 +44,8 @@ export interface FakeLlmClientOptions {
   readonly embedModel?: string;
   /** 每次异步响应/文本片段前的延时，用于真实测试中止行为。 */
   readonly delayMs?: number;
+  /** 可选只读观察钩子，以与真实 OpenAI-compatible 相同的线缆序列化格式记录每次请求。 */
+  readonly onRawRequestPayload?: RawRequestPayloadObserver;
 }
 
 async function nextWithAbort<T>(
@@ -100,6 +105,7 @@ export class FakeLlmClient implements LlmClient {
   private readonly onToolPlan: FakeToolPlanHandler | undefined;
   private readonly onStreamChat: FakeStreamHandler | undefined;
   private readonly onEmbed: FakeEmbedHandler | undefined;
+  private readonly onRawRequestPayload: RawRequestPayloadObserver | undefined;
 
   readonly structuredRequests: AnyStructuredRequest[] = [];
   readonly toolPlanRequests: ToolPlanRequest[] = [];
@@ -120,6 +126,34 @@ export class FakeLlmClient implements LlmClient {
     this.onToolPlan = options.onToolPlan;
     this.onStreamChat = options.onStreamChat;
     this.onEmbed = options.onEmbed;
+    this.onRawRequestPayload = options.onRawRequestPayload;
+  }
+
+  private emitRawPayload(request: LlmCompletionRequest, stream: boolean): void {
+    if (this.onRawRequestPayload === undefined) {
+      return;
+    }
+    const messages = toOpenAIWireMessages(request);
+    const tools = toOpenAIWireTools(request.tools);
+    const body = {
+      model: `fake:${request.profile}`,
+      messages,
+      stream,
+      ...(tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
+    };
+    try {
+      this.onRawRequestPayload({
+        profile: request.profile,
+        provider: "fake",
+        model: `fake:${request.profile}`,
+        stream,
+        messages,
+        tools,
+        bodyJson: JSON.stringify(body),
+      });
+    } catch {
+      // 只读观察钩子绝不干扰测试替身主流程。
+    }
   }
 
   public enqueueStructured(response: unknown | FakeStructuredHandler): void {
@@ -143,6 +177,12 @@ export class FakeLlmClient implements LlmClient {
   ): Promise<z.infer<T>> {
     throwIfAborted(request.signal);
     this.structuredRequests.push(request);
+    this.emitRawPayload({
+      profile: request.profile,
+      messages: request.messages,
+      systemPrompt: request.systemPrompt,
+      structuredOutput: { schemaName: request.schemaName },
+    }, false);
     await abortableDelay(this.delayMs, request.signal);
 
     let entry: unknown;
@@ -164,6 +204,12 @@ export class FakeLlmClient implements LlmClient {
   public async planToolCalls(request: ToolPlanRequest): Promise<ToolPlanResponse> {
     throwIfAborted(request.signal);
     this.toolPlanRequests.push(request);
+    this.emitRawPayload({
+      profile: request.profile,
+      messages: request.messages,
+      systemPrompt: request.systemPrompt,
+      tools: request.tools,
+    }, false);
     await abortableDelay(this.delayMs, request.signal);
 
     let entry: FakeToolPlanEntry;
@@ -182,6 +228,7 @@ export class FakeLlmClient implements LlmClient {
   public async *streamChat(request: StreamChatRequest): AsyncIterable<string> {
     throwIfAborted(request.signal);
     this.streamChatRequests.push(request);
+    this.emitRawPayload(request, true);
     await abortableDelay(this.delayMs, request.signal);
 
     let entry: FakeStreamEntry;

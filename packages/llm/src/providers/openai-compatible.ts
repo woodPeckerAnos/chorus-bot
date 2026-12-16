@@ -13,6 +13,7 @@ import type {
   LlmProviderFactory,
   LlmProviderMetadata,
   LlmToolCall,
+  LlmToolDefinition,
   LlmUsage,
   ModelProfileConfiguration,
 } from "../types.js";
@@ -152,7 +153,7 @@ function toSystemMessage(content: string, metadata?: LlmProviderMetadata): JsonO
   return { ...metadata, role: "system", content };
 }
 
-function toWireMessages(request: LlmCompletionRequest): JsonObject[] {
+export function toOpenAIWireMessages(request: LlmCompletionRequest): JsonObject[] {
   const messages: JsonObject[] = [];
   // 1. 静态 persona 前缀（永久固定，保护 KV Cache 首段）
   if (request.cacheableSystemPrefix !== undefined) {
@@ -175,6 +176,20 @@ function toWireMessages(request: LlmCompletionRequest): JsonObject[] {
     messages.push(toSystemMessage(request.dynamicSystemContext, request.dynamicSystemContextMetadata));
   }
   return messages;
+}
+
+export function toOpenAIWireTools(tools?: readonly LlmToolDefinition[]): JsonObject[] {
+  if (tools === undefined || tools.length === 0) {
+    return [];
+  }
+  return tools.map((tool) => ({
+    type: "function",
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.inputSchema,
+    },
+  }));
 }
 
 function firstChoice(payload: unknown): JsonObject {
@@ -348,25 +363,21 @@ export class OpenAICompatibleClient extends BaseLlmClient {
     const disableReasoning = request.disableReasoning ?? this.configuration.disableReasoning;
     const maxTokensParameter = this.configuration.maxTokensParameter ?? "max_tokens";
 
+    const wireMessages = toOpenAIWireMessages(request);
+    const wireTools = toOpenAIWireTools(request.tools);
+
     return {
       ...this.configuration.providerOptions,
       model: this.configuration.model,
-      messages: toWireMessages(request),
+      messages: wireMessages,
       stream,
       ...(stream ? { stream_options: { include_usage: true } } : {}),
       ...(temperature !== undefined ? { temperature } : {}),
       ...(maxOutputTokens !== undefined ? { [maxTokensParameter]: maxOutputTokens } : {}),
       ...(request.structuredOutput !== undefined ? { response_format: { type: "json_object" } } : {}),
-      ...(request.tools !== undefined && request.tools.length > 0
+      ...(wireTools.length > 0
         ? {
-            tools: request.tools.map((tool) => ({
-              type: "function",
-              function: {
-                name: tool.name,
-                description: tool.description,
-                parameters: tool.inputSchema,
-              },
-            })),
+            tools: wireTools,
             tool_choice: "auto",
           }
         : {}),
@@ -386,12 +397,30 @@ export class OpenAICompatibleClient extends BaseLlmClient {
       ...this.configuration.headers,
     };
 
+    const payload = this.requestPayload(request, stream);
+    const bodyJson = JSON.stringify(payload);
+    if (this.configuration.onRawRequestPayload !== undefined) {
+      try {
+        this.configuration.onRawRequestPayload({
+          profile: request.profile,
+          provider: this.configuration.provider ?? "openai-compatible",
+          model: this.configuration.model,
+          stream,
+          messages: Array.isArray(payload.messages) ? (payload.messages as JsonObject[]) : [],
+          tools: Array.isArray(payload.tools) ? (payload.tools as JsonObject[]) : [],
+          bodyJson,
+        });
+      } catch {
+        // 只读观察钩子绝不阻断生产请求。
+      }
+    }
+
     // Node 全局 fetch（undici）默认通过内置连接池复用 Keep-Alive 连接；
     // 无需引入自定义 Agent，也不应设置 Connection: close。
     const response = await this.fetchImplementation(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers,
-      body: JSON.stringify(this.requestPayload(request, stream)),
+      body: bodyJson,
       ...(request.signal !== undefined ? { signal: request.signal } : {}),
     });
     throwIfAborted(request.signal);

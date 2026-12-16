@@ -233,7 +233,12 @@ function buildMessages(
     content: turn.text,
   }));
   if (userText !== undefined && userText.length > 0) {
-    messages.push({ role: "user", content: userText });
+    // EventLog 在调用 SpeechGate 前已提交本轮 USER_INPUT；若 recentTurns 尾部已包含同条用户消息，
+    // 不再重复追加，避免重复 user 帧既污染上下文又在下一轮击穿 KV-Cache 字节前缀。
+    const last = messages.at(-1);
+    if (!(last?.role === "user" && last.content === userText)) {
+      messages.push({ role: "user", content: userText });
+    }
   } else if (stance.suggestedAngle !== undefined) {
     messages.push({
       role: "user",

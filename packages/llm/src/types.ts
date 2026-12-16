@@ -104,6 +104,19 @@ export interface LlmClient {
   isEmbeddingConfigured?(): boolean;
 }
 
+export interface RawRequestPayloadEvent {
+  readonly profile: ModelProfile;
+  readonly provider: string;
+  readonly model: string;
+  readonly stream: boolean;
+  readonly messages: readonly Readonly<Record<string, unknown>>[];
+  readonly tools: readonly Readonly<Record<string, unknown>>[];
+  readonly bodyJson: string;
+}
+
+/** 只读原始请求载荷观察钩子：用于 Prefix-Cache 字节级契约校验与诊断，绝不改写请求。 */
+export type RawRequestPayloadObserver = (event: RawRequestPayloadEvent) => void;
+
 export interface ModelProfileConfiguration {
   readonly provider: string;
   readonly model: string;
@@ -122,6 +135,8 @@ export interface ModelProfileConfiguration {
   /** OpenAI 新旧模型使用的输出 token 字段不同。 */
   readonly maxTokensParameter?: "max_tokens" | "max_completion_tokens";
   readonly fetch?: typeof globalThis.fetch;
+  /** 可选只读观察钩子，截获最终序列化发往上游的 messages/tools 与完整 JSON。 */
+  readonly onRawRequestPayload?: RawRequestPayloadObserver;
 }
 
 export type LlmProviderFactory = (configuration: ModelProfileConfiguration) => LlmClient;
