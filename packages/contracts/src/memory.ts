@@ -41,6 +41,10 @@ export const WorkingCanvasProjectionSchema = z.object({
   contentMarkdown: z.string(),
   charCount: z.number().int().nonnegative(),
   hardLimitChars: z.number().int().positive(),
+  /** 语言无关确定性估算 Token 数（CJK/全角=1.0，ASCII/其他=0.25，向上取整）。 */
+  estimatedTokens: z.number().int().nonnegative().optional(),
+  /** 物理安全阀 Token 上限（默认 2000）。 */
+  hardLimitTokens: z.number().int().positive().optional(),
   referencedNodeIds: z.array(z.string()).readonly().default([]),
   updatedAt: z.string().datetime(),
 });

@@ -2,15 +2,42 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { WorkingCanvasProjection } from "@chorus-bot/contracts";
 import type { MemoryDatabase } from "./memory-db.js";
+import { estimateCanvasTokens } from "./text.js";
 
-export const DEFAULT_CANVAS_TARGET_CHARS = 1_500;
-export const DEFAULT_CANVAS_SOFT_LIMIT_CHARS = 1_800;
-export const DEFAULT_CANVAS_HARD_LIMIT_CHARS = 2_200;
+/** Freehand 式三档弹性 Token 水位默认值（纯物理量纲，不附带机械压缩规则）。 */
+export const DEFAULT_CANVAS_TARGET_TOKENS = 900;
+export const DEFAULT_CANVAS_SOFT_LIMIT_TOKENS = 1_200;
+export const DEFAULT_CANVAS_HARD_LIMIT_TOKENS = 2_000;
+
+/** @deprecated 兼容旧导出，请改用 `DEFAULT_CANVAS_TARGET_TOKENS` 等 Token 常量。 */
+export const DEFAULT_CANVAS_TARGET_CHARS = DEFAULT_CANVAS_TARGET_TOKENS;
+/** @deprecated 兼容旧导出，请改用 `DEFAULT_CANVAS_SOFT_LIMIT_TOKENS`。 */
+export const DEFAULT_CANVAS_SOFT_LIMIT_CHARS = DEFAULT_CANVAS_SOFT_LIMIT_TOKENS;
+/** @deprecated 兼容旧导出，请改用 `DEFAULT_CANVAS_HARD_LIMIT_TOKENS`。 */
+export const DEFAULT_CANVAS_HARD_LIMIT_CHARS = DEFAULT_CANVAS_HARD_LIMIT_TOKENS;
 
 export interface WorkingCanvasLimits {
-  readonly targetChars: number;
-  readonly softLimitChars: number;
-  readonly hardLimitChars: number;
+  /** 参考舒适水位（仅作客观 Meter 反馈，绝不阻断写入）。 */
+  readonly targetTokens: number;
+  /** 软压力线（仅作客观提示与 COMPACT 遥测判定，绝不拒写）。 */
+  readonly softLimitTokens: number;
+  /** 物理安全阀（唯一触发拦截与原地裁切重试的硬墙）。 */
+  readonly hardLimitTokens: number;
+}
+
+/**
+ * 画布水位配置输入：主口径为 Token 三档；同时兼容旧版 `*Chars` 键名（1:1 映射为 Token）。
+ */
+export interface WorkingCanvasLimitsInput {
+  readonly targetTokens?: number;
+  readonly softLimitTokens?: number;
+  readonly hardLimitTokens?: number;
+  /** @deprecated 请改用 `targetTokens`。 */
+  readonly targetChars?: number;
+  /** @deprecated 请改用 `softLimitTokens`。 */
+  readonly softLimitChars?: number;
+  /** @deprecated 请改用 `hardLimitTokens`。 */
+  readonly hardLimitChars?: number;
 }
 
 /**
@@ -50,15 +77,20 @@ export type ApplyCanvasEditsResult =
   | {
       readonly ok: true;
       readonly changed: boolean;
+      /** 本次落盘是否被客观归类为 COMPACT（超软水位、Token 净减少、rewrite 或显式标记）。 */
+      readonly isCompact: boolean;
+      readonly prevTokens: number;
+      readonly nextTokens: number;
       readonly snapshot: WorkingCanvasProjection;
     }
   | {
       readonly ok: false;
       readonly reason: "hard_limit_exceeded";
+      readonly currentTokens: number;
+      readonly hardLimitTokens: number;
+      readonly excessTokens: number;
       readonly currentChars: number;
-      readonly hardLimitChars: number;
-      readonly excessChars: number;
-      /** 本次被物理硬上限拦截的草稿全文，供 1 次自主收缩重试直接参照缩短。 */
+      /** 本次被物理安全阀拦截的超限候选画布全文，供原地裁切重试直接递回给模型。 */
       readonly attemptedContent: string;
     }
   | {
@@ -85,32 +117,52 @@ function parseNodeIds(json: string): string[] {
   }
 }
 
-function toProjection(row: CanvasSnapshotRow): WorkingCanvasProjection {
+/**
+ * 将 `hardLimitTokens` 换算为物理上界字符数（按纯 ASCII 0.25 token/char 换算即 4x），
+ * 确保 SQLite 兼容列 `hard_limit_chars` 在任何合法快照下始终满足 `char_count <= hard_limit_chars`。
+ */
+function tokenLimitToMaxChars(hardLimitTokens: number): number {
+  return hardLimitTokens * 4;
+}
+
+function toProjection(row: CanvasSnapshotRow, fallbackHardLimitTokens?: number): WorkingCanvasProjection {
+  const estimatedTokens = estimateCanvasTokens(row.content_markdown);
+  const hardLimitChars = Number(row.hard_limit_chars);
+  const hardLimitTokens = fallbackHardLimitTokens
+    ?? Math.max(1, Math.round(hardLimitChars / 4));
   return Object.freeze({
     canvasVersion: Number(row.canvas_version),
     sha256Hash: row.sha256_hash,
     contentMarkdown: row.content_markdown,
     charCount: Number(row.char_count),
-    hardLimitChars: Number(row.hard_limit_chars),
+    hardLimitChars,
+    estimatedTokens,
+    hardLimitTokens,
     referencedNodeIds: Object.freeze(parseNodeIds(row.referenced_node_ids_json)),
     updatedAt: row.created_at,
   });
 }
 
-function validateLimits(limits?: Partial<WorkingCanvasLimits>): WorkingCanvasLimits {
-  const targetChars = Math.floor(limits?.targetChars ?? DEFAULT_CANVAS_TARGET_CHARS);
-  const softLimitChars = Math.floor(limits?.softLimitChars ?? DEFAULT_CANVAS_SOFT_LIMIT_CHARS);
-  const hardLimitChars = Math.floor(limits?.hardLimitChars ?? DEFAULT_CANVAS_HARD_LIMIT_CHARS);
+function validateLimits(limits?: WorkingCanvasLimitsInput): WorkingCanvasLimits {
+  const targetTokens = Math.floor(
+    limits?.targetTokens ?? limits?.targetChars ?? DEFAULT_CANVAS_TARGET_TOKENS,
+  );
+  const softLimitTokens = Math.floor(
+    limits?.softLimitTokens ?? limits?.softLimitChars ?? DEFAULT_CANVAS_SOFT_LIMIT_TOKENS,
+  );
+  const hardLimitTokens = Math.floor(
+    limits?.hardLimitTokens ?? limits?.hardLimitChars ?? DEFAULT_CANVAS_HARD_LIMIT_TOKENS,
+  );
   if (
-    !Number.isFinite(targetChars) || targetChars <= 0
-    || !Number.isFinite(softLimitChars) || softLimitChars < targetChars
-    || !Number.isFinite(hardLimitChars) || hardLimitChars < softLimitChars
+    !Number.isFinite(targetTokens) || targetTokens <= 0
+    || !Number.isFinite(softLimitTokens) || softLimitTokens < targetTokens
+    || !Number.isFinite(hardLimitTokens) || hardLimitTokens < softLimitTokens
   ) {
     throw new RangeError(
-      `Invalid canvas limits: target=${targetChars}, soft=${softLimitChars}, hard=${hardLimitChars}`,
+      `Invalid canvas token limits: target=${targetTokens}, soft=${softLimitTokens}, hard=${hardLimitTokens}`,
     );
   }
-  return Object.freeze({ targetChars, softLimitChars, hardLimitChars });
+  return Object.freeze({ targetTokens, softLimitTokens, hardLimitTokens });
 }
 
 /**
@@ -127,7 +179,7 @@ export class WorkingCanvasManager {
   public constructor(
     db: MemoryDatabase,
     options: {
-      readonly limits?: Partial<WorkingCanvasLimits>;
+      readonly limits?: WorkingCanvasLimitsInput;
       readonly now?: () => Date;
     } = {},
   ) {
@@ -149,20 +201,22 @@ export class WorkingCanvasManager {
       ORDER BY canvas_version DESC
       LIMIT 1
     `).get(sessionId) as unknown as CanvasSnapshotRow | undefined;
-    return row === undefined ? undefined : toProjection(row);
+    return row === undefined ? undefined : toProjection(row, this.#limits.hardLimitTokens);
   }
 
   public isOverSoftLimit(snapshot: WorkingCanvasProjection | undefined): boolean {
-    return (snapshot?.charCount ?? 0) > this.#limits.softLimitChars;
+    if (snapshot === undefined) return false;
+    const tokens = snapshot.estimatedTokens ?? estimateCanvasTokens(snapshot.contentMarkdown);
+    return tokens > this.#limits.softLimitTokens;
   }
 
   /**
    * 原子应用画布编辑操作（`replace` / `append` / `rewrite`）。
-   * - 底座只守唯一硬物理边界 `hardLimitChars`，不做 `<= targetChars` 的机械拦截；
-   * - 任意 `replace` 的 `oldText` 未精确命中时直接拒绝，不落半成品；
-   * - 新字数超过 `hardLimitChars` 时拒绝提交并返回精确字数与超限差值，供调用方触发最多 1 次自主收缩重试；
+   * - 弹性区内（`<= hardLimitTokens`）所有合法编辑一律先落盘、不回滚，绝不做 `<= targetTokens` 的机械拦截；
+   * - 任意 `replace` 的 `oldText` 未精确命中时直接返回 `old_text_not_found`，不落半成品；
+   * - 仅当估算 Token 超过唯一物理安全阀 `hardLimitTokens` 时拦截，返回超限草稿全文与精确超额 Token 供原地裁切重试；
    * - 仅当 `sha256_hash` 发生变化时才递增 `canvas_version` 并写入新快照；
-   * - 遥测口径：当本次成功提交源自超软水位整理、导致总字数净减少或执行了 `rewrite` 精炼时，
+   * - 遥测口径：当本次成功提交源自超软压力线、导致估算 Token 净减少或执行了 `rewrite` 精炼时，
    *   `trigger_reason` 客观记为 `'COMPACT'`，确保运行态可观测。
    */
   public applyEdits(input: {
@@ -174,7 +228,9 @@ export class WorkingCanvasManager {
   }): ApplyCanvasEditsResult {
     return this.#db.transaction(() => {
       const current = this.getCurrentSnapshot(input.sessionId);
-      const prevCharCount = current?.charCount ?? 0;
+      const prevTokens = current === undefined
+        ? 0
+        : (current.estimatedTokens ?? estimateCanvasTokens(current.contentMarkdown));
       const wasOverSoftLimit = this.isOverSoftLimit(current);
       let nextContent = current?.contentMarkdown ?? "";
       let usedRewrite = false;
@@ -194,7 +250,7 @@ export class WorkingCanvasManager {
             nextContent = `${nextContent.slice(0, index)}${edit.newText}${nextContent.slice(index + edit.oldText.length)}`;
           }
         } else if (edit.op === "rewrite") {
-          // 原子整块替换画布内容，允许模型在冗余累积或逼近硬上限时自主重排合并。
+          // 原子整块替换画布内容，允许模型在冗余累积或逼近安全阀时自主重排合并。
           nextContent = edit.content;
           usedRewrite = true;
         } else {
@@ -212,14 +268,18 @@ export class WorkingCanvasManager {
 
       const normalizedContent = nextContent.trimEnd();
       const charCount = unicodeCharCount(normalizedContent);
-      // 唯一硬物理边界：绝不写入超过 hardLimitChars 的快照，但绝不机械拦截 <= targetChars。
-      if (charCount > this.#limits.hardLimitChars) {
+      const nextTokens = estimateCanvasTokens(normalizedContent);
+      const hardLimitChars = tokenLimitToMaxChars(this.#limits.hardLimitTokens);
+
+      // 唯一物理安全阀：绝不写入超过 hardLimitTokens 的快照；弹性区内（<= hardLimitTokens）一律放行落盘。
+      if (nextTokens > this.#limits.hardLimitTokens) {
         return {
           ok: false,
           reason: "hard_limit_exceeded",
+          currentTokens: nextTokens,
+          hardLimitTokens: this.#limits.hardLimitTokens,
+          excessTokens: nextTokens - this.#limits.hardLimitTokens,
           currentChars: charCount,
-          hardLimitChars: this.#limits.hardLimitChars,
-          excessChars: charCount - this.#limits.hardLimitChars,
           attemptedContent: normalizedContent,
         };
       }
@@ -244,10 +304,20 @@ export class WorkingCanvasManager {
           return {
             ok: true,
             changed: false,
+            isCompact: false,
+            prevTokens,
+            nextTokens,
             snapshot: Object.freeze({ ...current, referencedNodeIds: Object.freeze(mergedNodeIds) }),
           };
         }
-        return { ok: true, changed: false, snapshot: current };
+        return {
+          ok: true,
+          changed: false,
+          isCompact: false,
+          prevTokens,
+          nextTokens,
+          snapshot: current,
+        };
       }
 
       if (current === undefined && normalizedContent.length === 0) {
@@ -256,21 +326,30 @@ export class WorkingCanvasManager {
           sha256Hash: hash,
           contentMarkdown: "",
           charCount: 0,
-          hardLimitChars: this.#limits.hardLimitChars,
+          hardLimitChars,
+          estimatedTokens: 0,
+          hardLimitTokens: this.#limits.hardLimitTokens,
           referencedNodeIds: Object.freeze(mergedNodeIds),
           updatedAt: this.#now().toISOString(),
         });
-        return { ok: true, changed: false, snapshot: emptySnapshot };
+        return {
+          ok: true,
+          changed: false,
+          isCompact: false,
+          prevTokens: 0,
+          nextTokens: 0,
+          snapshot: emptySnapshot,
+        };
       }
 
       // 客观 COMPACT 遥测判定：
-      // 1) 编辑前已超过软警戒线；或
-      // 2) 本次提交导致总字符数净减少；或
+      // 1) 编辑前已超过软压力线；或
+      // 2) 本次提交导致估算 Token 数净减少；或
       // 3) 模型显式执行了 rewrite 重组精炼；或
       // 4) 调用方已显式标记为 COMPACT / compacted。
       const isCompactionCommit =
         wasOverSoftLimit
-        || (current !== undefined && charCount < prevCharCount)
+        || (current !== undefined && nextTokens < prevTokens)
         || usedRewrite
         || input.triggerReason === "COMPACT"
         || input.triggerReason.includes("compacted");
@@ -291,7 +370,7 @@ export class WorkingCanvasManager {
         normalizedContent,
         JSON.stringify(mergedNodeIds),
         charCount,
-        this.#limits.hardLimitChars,
+        hardLimitChars,
         effectiveTriggerReason,
         input.triggerSeq,
         createdAt,
@@ -300,12 +379,17 @@ export class WorkingCanvasManager {
       return {
         ok: true,
         changed: true,
+        isCompact: isCompactionCommit,
+        prevTokens,
+        nextTokens,
         snapshot: Object.freeze({
           canvasVersion: nextVersion,
           sha256Hash: hash,
           contentMarkdown: normalizedContent,
           charCount,
-          hardLimitChars: this.#limits.hardLimitChars,
+          hardLimitChars,
+          estimatedTokens: nextTokens,
+          hardLimitTokens: this.#limits.hardLimitTokens,
           referencedNodeIds: Object.freeze(mergedNodeIds),
           updatedAt: createdAt,
         }),
@@ -361,6 +445,8 @@ export class WorkingCanvasManager {
         contentMarkdown: target.content_markdown,
         charCount: Number(target.char_count),
         hardLimitChars: Number(target.hard_limit_chars),
+        estimatedTokens: estimateCanvasTokens(target.content_markdown),
+        hardLimitTokens: this.#limits.hardLimitTokens,
         referencedNodeIds: Object.freeze(parseNodeIds(target.referenced_node_ids_json)),
         updatedAt: createdAt,
       });

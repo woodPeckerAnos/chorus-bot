@@ -132,6 +132,43 @@ export function truncateText(text: string, maximum: number): string {
 }
 
 /**
+ * 判断 Unicode 码点是否属于 CJK 统一表意字符或全角标点/符号区间。
+ * 纯码点区间判断，零外部依赖、零 Intl.Segmenter。
+ */
+function isCjkOrFullwidthCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x3000 && cp <= 0x303f) // CJK 符号与标点（含全角空格、顿号、句号、书名号等）
+    || (cp >= 0x3040 && cp <= 0x30ff) // 日文假名
+    || (cp >= 0x3400 && cp <= 0x4dbf) // CJK 统一表意字符扩展 A
+    || (cp >= 0x4e00 && cp <= 0x9fff) // CJK 统一表意字符基本区
+    || (cp >= 0xf900 && cp <= 0xfaff) // CJK 兼容表意字符
+    || (cp >= 0xfe30 && cp <= 0xfe4f) // CJK 兼容形式标点
+    || (cp >= 0xff00 && cp <= 0xffef) // 全角 ASCII 与全角标点
+    || (cp >= 0x20000 && cp <= 0x2fa1f) // CJK 统一表意字符扩展 B–G 及兼容补充
+  );
+}
+
+/**
+ * 纯确定性、语言无关的画布 Token 估算器（零外部依赖、零 Intl.Segmenter）。
+ *
+ * 计权口径：
+ * - CJK 统一表意字符与全角标点按 `1.0` token/char（4 个 1/4 token 单位）计权；
+ * - ASCII 与其他字符按 `0.25` token/char（1 个 1/4 token 单位）计权；
+ * - 总计向上取整（`Math.ceil`），使用整数累加避免浮点舍入误差。
+ *
+ * 使中文与英文画布拥有接近一致的信息承载容量，消除裸字符上限下英文被压扁 2/3 的量纲扭曲。
+ */
+export function estimateCanvasTokens(text: string): number {
+  if (text.length === 0) return 0;
+  let quarterTokens = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    quarterTokens += isCjkOrFullwidthCodePoint(cp) ? 4 : 1;
+  }
+  return Math.ceil(quarterTokens / 4);
+}
+
+/**
  * 零依赖字面词元提取（严格不使用 Intl.Segmenter）。
  *
  * - 连续中文片段提取重叠 2-gram（单字片段保留自身）；

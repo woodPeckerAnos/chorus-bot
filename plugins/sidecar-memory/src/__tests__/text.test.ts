@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   computeLiteralScore,
+  estimateCanvasTokens,
   extractLiteralTokens,
   preprocessForMemory,
   verifyEvidenceAttribution,
@@ -61,5 +65,33 @@ describe("zero-dependency literal matching (zero Intl.Segmenter)", () => {
     const miss = computeLiteralScore("花生过敏", "用户周末想去海边骑行");
     expect(hit).toBeGreaterThan(1);
     expect(miss).toBe(0);
+  });
+});
+
+describe("estimateCanvasTokens (language-agnostic, zero Intl.Segmenter)", () => {
+  it("estimates English ASCII at 0.25 token/char, CJK & fullwidth at 1.0 token/char, and mixed text with Math.ceil", () => {
+    expect(estimateCanvasTokens("")).toBe(0);
+    // 纯英文（ASCII）：400 chars -> 100 tokens；401 chars -> ceil(100.25) = 101 tokens
+    expect(estimateCanvasTokens("a".repeat(400))).toBe(100);
+    expect(estimateCanvasTokens("a".repeat(401))).toBe(101);
+    // 纯中文 + 全角标点：100 chars -> 100 tokens
+    const chinese100 = "中文测试，。".repeat(16) + "中文测试";
+    expect(Array.from(chinese100).length).toBe(100);
+    expect(estimateCanvasTokens(chinese100)).toBe(100);
+    // 中英混排：10 个 CJK/全角 (10.0) + 17 个 ASCII (4.25) -> ceil(14.25) = 15 tokens
+    expect(estimateCanvasTokens("今天进度：1234567890abcdefg")).toBe(10); // 5 CJK/fullwidth + 17 ASCII = 5 + 4.25 = 9.25 -> 10
+    expect(estimateCanvasTokens("今天完成了全部测试：1234567890abcdefg")).toBe(15); // 10 CJK/fullwidth + 17 ASCII = 10 + 4.25 = 14.25 -> 15
+    // 同等 Token 预算下英文字符容量约为中文的 4 倍（消除 2/3 容量压扁）
+    expect(estimateCanvasTokens("Hello world! ".repeat(300))).toBeLessThan(1000);
+  });
+
+  it("never invokes or references Intl.Segmenter in text.ts", () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(path.join(dir, "..", "text.ts"), "utf8");
+    // 剥离注释后严禁出现 Intl.Segmenter 调用
+    const codeOnly = source
+      .replace(/\/\*[\s\S]*?\*\//gu, "")
+      .replace(/\/\/.*$/gmu, "");
+    expect(codeOnly).not.toContain("Segmenter");
   });
 });

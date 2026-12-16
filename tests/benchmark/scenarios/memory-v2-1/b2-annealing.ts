@@ -238,7 +238,7 @@ function buildMockLlmForB2(
       }
 
       const payload = JSON.parse(req.messages[0]?.content ?? "{}") as {
-        currentCanvas: { markdown: string; charCount: number };
+        currentCanvas: { markdown: string; estimatedTokens: number; charCount: number; overSoftLimit: boolean };
         userText: string;
         missedRecallCandidates?: Array<{ nodeId: string; content: string }>;
       };
@@ -260,14 +260,13 @@ function buildMockLlmForB2(
         };
       }
 
-      // 若已超过软警戒线，执行主动精炼（退火淘汰不再复现的陈年小吐槽，保留长期约束与近期工作）
-      if (req.systemPrompt.includes("水位提醒") || payload.currentCanvas.charCount > limits.softLimitChars) {
+      // 若已超过软压力线，执行主动精炼（退火淘汰不再复现的陈年小吐槽，保留长期约束与近期工作）
+      if (payload.currentCanvas.overSoftLimit || payload.currentCanvas.estimatedTokens > limits.softLimitTokens) {
         compactSerial += 1;
         return {
           canvasEdits: [{
-            op: "replace",
-            oldText: payload.currentCanvas.markdown,
-            newText: [
+            op: "rewrite",
+            content: [
               "## 长期重要约束",
               testCase.criticalConstraint.shortCanvasLine,
               `## 近期推进（精炼#${compactSerial}）`,
@@ -280,7 +279,7 @@ function buildMockLlmForB2(
         };
       }
 
-      // 阶段 2 常规冲刷：追加较高密度项目进展以反复冲破 softLimitChars
+      // 阶段 2 常规冲刷：追加较高密度项目进展以反复冲破 softLimitTokens
       return {
         canvasEdits: [{
           op: "append",
@@ -315,8 +314,8 @@ async function collectStream(iterable: AsyncIterable<string>): Promise<string> {
 
 /**
  * 运行 B2：“避免创伤性过拟合”漏检提权 + 长程退火压测。
- * - mock 模式：默认水位（1500/1800/2200）完整 60 轮冲刷；
- * - live 模式：等比缩水位（350/450/600）13 轮高密度冲刷，确保 >= 3 次真实 COMPACT。
+ * - mock 模式：默认 Token 水位（900/1200/2000）完整 60 轮冲刷；
+ * - live 模式：等比缩 Token 水位（350/450/600）15 轮高密度冲刷，确保 >= 3 次真实 COMPACT。
  */
 export async function runB2AnnealingSuite(options: SuiteRunOptions): Promise<B2SuiteReport> {
   if (options.mode === "live" && options.liveLlm === undefined) {
@@ -324,8 +323,8 @@ export async function runB2AnnealingSuite(options: SuiteRunOptions): Promise<B2S
   }
 
   const limits: WorkingCanvasLimits = options.mode === "live"
-    ? { targetChars: 350, softLimitChars: 450, hardLimitChars: 600 }
-    : { targetChars: 1500, softLimitChars: 1800, hardLimitChars: 2200 };
+    ? { targetTokens: 350, softLimitTokens: 450, hardLimitTokens: 600 }
+    : { targetTokens: 900, softLimitTokens: 1200, hardLimitTokens: 2000 };
   // live 模式下按规范冲刷 15 轮（12-15 轮高密度话题）以保证至少触发 3 次真实 COMPACT
   const flushRounds = options.mode === "live" ? 15 : 60;
 
@@ -429,22 +428,23 @@ export async function runB2AnnealingSuite(options: SuiteRunOptions): Promise<B2S
         );
 
         const snap = sidecar.canvasManager.getCurrentSnapshot(sessionId);
+        const currTokens = snap?.estimatedTokens ?? 0;
         const currChars = snap?.charCount ?? 0;
-        if (currChars > limits.hardLimitChars) {
+        if (currTokens > limits.hardLimitTokens) {
           hardLimitBreaches += 1;
         }
-        // 判定发生真实精炼/COMPACT：字数从高水位明显回落，或触发了 _compacted 快照
+        // 判定发生真实精炼/COMPACT：字数从高水位明显回落，或触发了 COMPACT 快照
         if (currChars < prevChars - 30) {
           compactCount += 1;
         }
         prevChars = currChars;
       }
 
-      // 统计数据库快照表中的 _compacted 记录，取二者较大值作为真实 COMPACT 计数
+      // 统计数据库快照表中的 COMPACT / _compacted 记录，取二者较大值作为真实 COMPACT 计数
       const compactedRows = db.prepare(`
         SELECT COUNT(*) AS cnt
         FROM working_canvas_snapshots
-        WHERE session_id = ? AND trigger_reason LIKE '%compacted%'
+        WHERE session_id = ? AND (trigger_reason = 'COMPACT' OR trigger_reason LIKE '%compacted%')
       `).get(sessionId) as { cnt?: number } | undefined;
       compactCount = Math.max(compactCount, Number(compactedRows?.cnt ?? 0));
 

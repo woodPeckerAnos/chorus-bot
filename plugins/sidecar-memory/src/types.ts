@@ -5,7 +5,7 @@ import type {
   WorkingCanvasProjection,
 } from "@chorus-bot/contracts";
 import type { LlmClient } from "@chorus-bot/llm";
-import type { WorkingCanvasLimits } from "./working-canvas-manager.js";
+import type { WorkingCanvasLimitsInput } from "./working-canvas-manager.js";
 
 /** 热路径预算常量（兼容旧导出；V2 记忆热读为 0ms 同步投影）。 */
 export const MEMORY_PREFETCH_BUDGET_MS = 80;
@@ -20,21 +20,51 @@ export interface MemoryV2MindStateProjection {
   readonly pragmaticTelemetry: readonly PragmaticTelemetryItem[];
 }
 
+/**
+ * 单轮自由画布整理结果的互斥归因分类（彻底拆解未变更遥测，消灭静默失败黑洞）：
+ * - `applied`：编辑合法且内容发生实质变更，已落盘新快照（另由 `canvasCompacted` 标明是否属于 COMPACT）；
+ * - `intentionalNoOp`：模型主动返回空编辑、内容哈希未变或本轮无需整理；
+ * - `hardLimitRollback`：候选画布撞破安全阀 `hardLimitTokens` 且原地裁切重试耗尽后被迫回滚；
+ * - `replaceMiss`：`replace.oldText` 未精确命中当前画布导致未写入；
+ * - `schemaFallback`：JSON 解析失败、Zod 校验失败或 LLM 调用异常降级。
+ */
+export type CanvasEditOutcome =
+  | "applied"
+  | "intentionalNoOp"
+  | "hardLimitRollback"
+  | "replaceMiss"
+  | "schemaFallback";
+
+/** 会话级自由画布累计运行态遥测快照。 */
+export interface CanvasSessionTelemetry {
+  readonly totalTurns: number;
+  readonly applied: number;
+  readonly compactApplied: number;
+  readonly intentionalNoOp: number;
+  readonly hardLimitRollback: number;
+  readonly replaceMiss: number;
+  readonly schemaFallback: number;
+  readonly safetyValveRetryCount: number;
+  readonly safetyValveRescuedCount: number;
+}
+
 export interface MemorySidecarOptions {
   /** 共享主库连接（如 chorus.db 的 `database.raw`）；传入时插件仅借用不关闭。 */
   readonly database?: DatabaseSync;
   /** 独立数据库路径，默认为 `:memory:`；若同时传入 `database` 则以 `database` 为准。 */
   readonly databasePath?: string;
   readonly llmClient?: MemoryExtractionClient;
-  /** 工作记忆自由画布三档弹性水位（默认 target=1500, soft=1800, hard=2200）。 */
-  readonly canvasLimits?: Partial<WorkingCanvasLimits>;
+  /** 工作记忆自由画布三档弹性 Token 水位（默认 target=900, soft=1200, hard=2000）。 */
+  readonly canvasLimits?: WorkingCanvasLimitsInput;
+  /** 安全阀超限原地裁切最大重试次数（默认 2）。 */
+  readonly maxSafetyRetries?: number;
   /** 在线 Embedding 单次请求超时（毫秒，默认 1000）。 */
   readonly embedTimeoutMs?: number;
   /** 测试与嵌入方可注入时钟；生产默认使用系统时间。 */
   readonly now?: () => Date;
   /** 模型整理或在线 Embedding 失败时的观测回调（不会阻断降级）。 */
   readonly onExtractionError?: (error: unknown) => void;
-  /** 画布超硬上限重试失败回滚时的告警回调。 */
+  /** 画布编辑被拒或安全阀回滚时的告警回调。 */
   readonly onCanvasWarning?: (warning: string) => void;
   /**
    * 停机中止信号：中止在途的异步整理与在线 Embedding 请求，
@@ -50,5 +80,9 @@ export interface MemoryCommitPatch {
   readonly annotatedNodeIds: readonly string[];
   readonly canvasVersion: number;
   readonly canvasUpdated: boolean;
+  readonly canvasCompacted: boolean;
+  readonly canvasOutcome: CanvasEditOutcome;
+  readonly safetyValveRetries: number;
+  readonly safetyValveRescued: boolean;
   readonly missedAuditCount: number;
 }

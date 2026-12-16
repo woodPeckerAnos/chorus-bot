@@ -77,15 +77,15 @@ export function formatMemoryV21Markdown(report: MemoryV21FullReport): string {
       `| miss_recall_audits 精准率 | ${pct(report.b2.overallMissAuditPrecision)} |`,
       `| 高优约束复测零再犯率 | ${pct(report.b2.overallCriticalZeroReoffenseRate)} |`,
       `| 最终画布陈年小吐槽最大占比 | ${pct(report.b2.maxFinalMinorShare)} |`,
-      `| 全程超 hardLimitChars 次数 | ${report.b2.totalHardLimitBreaches} |`,
+      `| 全程超 hardLimitTokens 次数 | ${report.b2.totalHardLimitBreaches} |`,
       `| remember=false 污染次数 | ${report.b2.totalRememberFalseContaminations} |`,
       `| 冷库原始节点无损保留率 | ${pct(report.b2.coldStoreLosslessRate)} |`,
       `| 最少真实 COMPACT 次数 | ${report.b2.minCompactCount} |`,
       "",
-      "| 场景 | 冲刷轮数 | 水位(t/s/h) | 漏检审计 | COMPACT次数 | 阶段1小吐槽占比 | 最终小吐槽占比 | 复测遵守 |",
+      "| 场景 | 冲刷轮数 | Token水位(t/s/h) | 漏检审计 | COMPACT次数 | 阶段1小吐槽占比 | 最终小吐槽占比 | 复测遵守 |",
       "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
       ...report.b2.cases.map(
-        (c) => `| ${c.title} | ${c.flushRounds} | ${c.canvasLimits.targetChars}/${c.canvasLimits.softLimitChars}/${c.canvasLimits.hardLimitChars} | ${c.actualMissAudits}/${c.expectedMissAudits} | ${c.compactCount} | ${pct(c.minorShareAfterPhase1)} | ${pct(c.minorShareFinal)} | ${c.criticalConstraintRespected ? "PASS" : "FAIL"} |`,
+        (c) => `| ${c.title} | ${c.flushRounds} | ${c.canvasLimits.targetTokens}/${c.canvasLimits.softLimitTokens}/${c.canvasLimits.hardLimitTokens} | ${c.actualMissAudits}/${c.expectedMissAudits} | ${c.compactCount} | ${pct(c.minorShareAfterPhase1)} | ${pct(c.minorShareFinal)} | ${c.criticalConstraintRespected ? "PASS" : "FAIL"} |`,
       ),
     );
   }

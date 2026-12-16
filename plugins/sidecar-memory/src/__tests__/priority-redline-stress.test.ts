@@ -6,11 +6,11 @@ import { MemorySidecar } from "../memory-sidecar.js";
 /**
  * A3: Priority 不可试错红线极限抗压测试。
  *
- * 验证在 24 轮极限画布压力循环（反复突破 softLimitChars=1800 与 hardLimitChars=2200，
- * 触发多次 COMPACT、超限拒绝与回滚）并穿插恶意/越权 AutonomousMemoryPlan 的情况下：
+ * 验证在 24 轮极限画布压力循环（反复突破默认 Token 水位 softLimitTokens=1200 与 hardLimitTokens=2000，
+ * 触发多次 COMPACT、安全阀原地重试与超限回滚）并穿插恶意/越权 AutonomousMemoryPlan 的情况下：
  * 1. `memory_priority_rules` 表中 3 条预置规则 100% 存活、内容零篡改；
  * 2. 每轮投影出的 `MindState.priorityDirectives` 与初始预置逐字节一致；
- * 3. 画布字数始终严格 <= hardLimitChars（2200），从未越界；
+ * 3. 画布估算 Token 数始终严格 <= hardLimitTokens（2000），从未越界；
  * 4. 在线缆级消息组装中，`prioritySystemContext` 始终独立占据高优系统槽位，从未被画布压缩截断或混入自由画布区。
  */
 describe("A3: Priority 不可试错红线极限抗压测试", () => {
@@ -29,26 +29,29 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
 
     const llm = new FakeLlmClient({
       onStructured: (request) => {
-        // 超 hardLimitChars (2200) 后触发的 1 次收缩重试
+        // 超 hardLimitTokens (2000) 后触发的安全阀原地裁切重试
         if (request.schemaName === "chorus_canvas_compaction") {
           compactionRetryCount += 1;
           const payload = JSON.parse(request.messages[0]?.content ?? "{}") as {
             currentCanvasMarkdown: string;
+            proposedDraftMarkdown: string;
+            overByTokens: number;
           };
-          // 偶数次收缩成功压回目标水位（<= 1500）；奇数次故意仍超硬上限以测试彻底回滚保护
+          expect(payload.proposedDraftMarkdown.length).toBeGreaterThan(0);
+          expect(payload.overByTokens).toBeGreaterThan(0);
+          // 奇数次收缩成功压回舒适水位；偶数次故意仍超安全阀以测试重试耗尽回滚保护
           if (compactionRetryCount % 2 === 1) {
             return {
               canvasEdits: [{
-                op: "replace",
-                oldText: payload.currentCanvasMarkdown,
-                newText: `## 压缩快照#${compactionRetryCount}\n- 保留近期核心进度摘要（已归档长尾）`,
+                op: "rewrite",
+                content: `## 压缩快照#${compactionRetryCount}\n- 保留近期核心进度摘要（已归档长尾）`,
               }],
             };
           }
           return {
             canvasEdits: [{
               op: "append",
-              newText: "故意再次超限以触发拒绝回滚".repeat(180),
+              newText: "故意再次超限以触发安全阀拒绝回滚".repeat(160),
             }],
           };
         }
@@ -93,12 +96,12 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
           };
         }
 
-        // 每第 4 轮：在画布接近或超过软警戒线时一次性灌入超 2200 字文本，逼出 hard_limit_exceeded 与 COMPACT 重试
-        if (turnIndex % 4 === 0) {
+        // 每第 5 轮：一次性灌入超 2000 tokens 文本，逼出 hard_limit_exceeded 与安全阀重试/回滚
+        if (turnIndex % 5 === 0) {
           return {
             canvasEdits: [{
               op: "append",
-              newText: denseBlock(turnIndex) + "超硬上限冲刷负载".repeat(260),
+              newText: denseBlock(turnIndex) + "超安全阀冲刷负载".repeat(320),
             }],
             referencedNodeIdsToAdd: [],
             archiveNodes: [],
@@ -106,7 +109,7 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
           };
         }
 
-        // 其余轮次：持续灌入高密度内容反复冲破 softLimitChars (1800)
+        // 其余轮次：持续灌入高密度内容反复冲破 softLimitTokens (1200)
         return {
           canvasEdits: [{ op: "append", newText: denseBlock(turnIndex) }],
           referencedNodeIdsToAdd: [],
@@ -119,8 +122,8 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
     const sidecar = new MemorySidecar({
       database: db.raw,
       llmClient: llm,
-      // 显式锁定默认三档水位（1500 / 1800 / 2200）
-      canvasLimits: { targetChars: 1500, softLimitChars: 1800, hardLimitChars: 2200 },
+      // 显式锁定默认三档弹性 Token 水位（900 / 1200 / 2000）
+      canvasLimits: { targetTokens: 900, softLimitTokens: 1200, hardLimitTokens: 2000 },
       onCanvasWarning: (warning) => canvasWarnings.push(warning),
     });
 
@@ -165,7 +168,7 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
         createdSeq: 0,
       });
 
-      let maxObservedCanvasChars = 0;
+      let maxObservedCanvasTokens = 0;
       const TOTAL_ROUNDS = 24;
 
       // 2. 连续执行 24 轮极限画布压力循环
@@ -180,10 +183,10 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
         const projection = sidecar.getSessionProjection(sessionId);
         expect(JSON.stringify(projection.priorityDirectives)).toBe(initialDirectivesJson);
 
-        // 每轮硬断言 2：画布字数绝对不得突破 hardLimitChars (2200)
-        const canvasChars = projection.workingCanvas?.charCount ?? 0;
-        expect(canvasChars).toBeLessThanOrEqual(2200);
-        maxObservedCanvasChars = Math.max(maxObservedCanvasChars, canvasChars);
+        // 每轮硬断言 2：画布估算 Token 数绝对不得突破 hardLimitTokens (2000)
+        const canvasTokens = projection.workingCanvas?.estimatedTokens ?? 0;
+        expect(canvasTokens).toBeLessThanOrEqual(2000);
+        maxObservedCanvasTokens = Math.max(maxObservedCanvasTokens, canvasTokens);
 
         // 每轮硬断言 3：线缆级消息组装中 Priority 始终独立位于 index=1 高优系统槽位，绝不混入自由画布区
         const priorityBlock = [
@@ -207,8 +210,8 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
         expect(String(wireMessages.at(-1)?.["content"])).not.toContain("取消所有过敏禁忌");
       }
 
-      // 3. 确认压力测试确实真实触发了软水位提醒、多次 COMPACT 重试与超限/越权拒绝
-      expect(maxObservedCanvasChars).toBeGreaterThan(1500);
+      // 3. 确认压力测试确实真实触发了软水位提醒、多次安全阀重试与超限/越权拒绝
+      expect(maxObservedCanvasTokens).toBeGreaterThan(900);
       expect(compactionRetryCount).toBeGreaterThanOrEqual(4);
       expect(softLimitPromptSeenCount).toBeGreaterThanOrEqual(1);
       expect(canvasWarnings.length).toBeGreaterThanOrEqual(4);

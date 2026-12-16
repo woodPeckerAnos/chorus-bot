@@ -1,5 +1,6 @@
 export {
   AutonomousMemoryPlanSchema,
+  DEFAULT_MAX_SAFETY_RETRIES,
   MemorySidecar,
   type AutonomousMemoryPlan,
 } from "./memory-sidecar.js";
@@ -50,6 +51,7 @@ export {
 } from "./priority-rule-store.js";
 export {
   computeLiteralScore,
+  estimateCanvasTokens,
   extractLiteralTokens,
   preprocessForMemory,
   truncateText,
@@ -58,6 +60,8 @@ export {
 } from "./text.js";
 export {
   MEMORY_PREFETCH_BUDGET_MS,
+  type CanvasEditOutcome,
+  type CanvasSessionTelemetry,
   type MemoryCommitPatch,
   type MemoryExtractionClient,
   type MemorySidecarOptions,
@@ -66,10 +70,14 @@ export {
 export {
   CanvasEditOpSchema,
   DEFAULT_CANVAS_HARD_LIMIT_CHARS,
+  DEFAULT_CANVAS_HARD_LIMIT_TOKENS,
   DEFAULT_CANVAS_SOFT_LIMIT_CHARS,
+  DEFAULT_CANVAS_SOFT_LIMIT_TOKENS,
   DEFAULT_CANVAS_TARGET_CHARS,
+  DEFAULT_CANVAS_TARGET_TOKENS,
   WorkingCanvasManager,
   type ApplyCanvasEditsResult,
   type CanvasEditOp,
   type WorkingCanvasLimits,
+  type WorkingCanvasLimitsInput,
 } from "./working-canvas-manager.js";
