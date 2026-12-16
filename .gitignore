@@ -18,3 +18,4 @@ data/
 tests/benchmark/runs/
 tests/benchmark/raw/
 tests/benchmark/.cache/
+tests/benchmark/locomo/.cache/
