@@ -130,15 +130,32 @@ export function buildReportFromArtifacts(options: BuildReportOptions): LocomoBen
       const meanFinalCanvasChars = canvasStatsList.length > 0
         ? Math.round(mean(canvasStatsList.map((s) => s.finalCanvasChars)))
         : 0;
+      const meanFinalCanvasTokens = canvasStatsList.length > 0
+        ? Math.round(mean(canvasStatsList.map((s) => s.finalCanvasTokens ?? Math.ceil(s.finalCanvasChars / 4))))
+        : 0;
       const totalConsolidations = canvasStatsList.reduce((sum, s) => sum + s.totalConsolidations, 0);
       const totalStable = canvasStatsList.reduce((sum, s) => sum + s.sha256StableCount, 0);
+      const safetyValveRetryCount = canvasStatsList.reduce((sum, s) => sum + (s.safetyValveRetryCount ?? 0), 0);
+      const safetyValveRescuedCount = canvasStatsList.reduce((sum, s) => sum + (s.safetyValveRescuedCount ?? 0), 0);
+      const outcomeBreakdown = Object.freeze({
+        applied: canvasStatsList.reduce((sum, s) => sum + (s.appliedCount ?? s.sha256ChangedCount), 0),
+        intentionalNoOp: canvasStatsList.reduce((sum, s) => sum + (s.intentionalNoOpCount ?? s.sha256StableCount), 0),
+        hardLimitRollback: canvasStatsList.reduce((sum, s) => sum + (s.hardLimitRollbackCount ?? 0), 0),
+        replaceMiss: canvasStatsList.reduce((sum, s) => sum + (s.replaceMissCount ?? 0), 0),
+        schemaFallback: canvasStatsList.reduce((sum, s) => sum + (s.schemaFallbackCount ?? 0), 0),
+      });
 
       v2RuntimeMetrics = Object.freeze({
         recallTriggerRate: allRecords.length > 0 ? round4(triggeredCount / allRecords.length) : 0,
         multiHop2Rate: allRecords.length > 0 ? round4(hop2Count / allRecords.length) : 0,
+        totalConsolidations,
         totalCompactCount,
         totalHardLimitBreaches,
+        meanFinalCanvasTokens,
         meanFinalCanvasChars,
+        safetyValveRetryCount,
+        safetyValveRescuedCount,
+        outcomeBreakdown,
         sha256StableRatio: totalConsolidations > 0 ? round4(totalStable / totalConsolidations) : 0,
         literalFallbackCount,
       });
@@ -347,6 +364,8 @@ export function formatLocomoReportMarkdown(report: LocomoBenchmarkReport): strin
   const runB = report.runSummaries.find((s) => s.runId === "B");
   if (runB?.v2RuntimeMetrics !== undefined) {
     const m = runB.v2RuntimeMetrics;
+    const denom = Math.max(1, m.totalConsolidations);
+    const fmtOutcome = (count: number): string => `${count} (${pct(count / denom)})`;
     lines.push(
       "",
       "## 4. Run B 内部 V2 记忆运行态观测指标",
@@ -355,10 +374,16 @@ export function formatLocomoReportMarkdown(report: LocomoBenchmarkReport): strin
       "| :--- | :---: |",
       `| \`memory_recall\` 触发率 | ${pct(m.recallTriggerRate)} |`,
       `| 多跳（2 跳）触发占比 | ${pct(m.multiHop2Rate)} |`,
+      `| 离线画布整理总轮次（Sessions） | ${m.totalConsolidations} |`,
       `| 画布 \`COMPACT\` 总次数 | ${m.totalCompactCount} |`,
-      `| 硬上限越界次数（预期 0） | ${m.totalHardLimitBreaches} |`,
-      `| 最终画布平均字数 | ${m.meanFinalCanvasChars} chars |`,
-      `| \`sha256\` 稳定比例 | ${pct(m.sha256StableRatio)} |`,
+      `| 安全阀原地重试（触发 / 救回） | ${m.safetyValveRetryCount} / ${m.safetyValveRescuedCount} |`,
+      `| 硬安全阀越界次数（预期 0） | ${m.totalHardLimitBreaches} |`,
+      `| 最终画布平均规模 | ${m.meanFinalCanvasTokens} tokens / ${m.meanFinalCanvasChars} chars |`,
+      `| 整理结果：\`applied\`（已落盘更新） | ${fmtOutcome(m.outcomeBreakdown.applied)} |`,
+      `| 未变更拆解：\`intentionalNoOp\`（主动无变更） | ${fmtOutcome(m.outcomeBreakdown.intentionalNoOp)} |`,
+      `| 未变更拆解：\`hardLimitRollback\`（安全阀回滚） | ${fmtOutcome(m.outcomeBreakdown.hardLimitRollback)} |`,
+      `| 未变更拆解：\`replaceMiss\`（替换未命中） | ${fmtOutcome(m.outcomeBreakdown.replaceMiss)} |`,
+      `| 未变更拆解：\`schemaFallback\`（解析/异常降级） | ${fmtOutcome(m.outcomeBreakdown.schemaFallback)} |`,
       `| \`literal_fallback\` 降级次数 | ${m.literalFallbackCount} |`,
     );
   }

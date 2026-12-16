@@ -644,6 +644,17 @@ describe("LoCoMo benchmark adapter (deterministic offline suite)", () => {
     expect(runBSummary.all5.judgeAccuracy).toBe(0.8); // 4/5
     expect(runBSummary.v2RuntimeMetrics?.totalHardLimitBreaches).toBe(0);
     expect(runBSummary.v2RuntimeMetrics?.multiHop2Rate).toBeGreaterThan(0);
+    expect(runBSummary.v2RuntimeMetrics?.meanFinalCanvasTokens).toBeGreaterThan(0);
+    expect(runBSummary.v2RuntimeMetrics?.totalConsolidations).toBe(2);
+    expect(runBSummary.v2RuntimeMetrics?.outcomeBreakdown).toEqual({
+      applied: 2,
+      intentionalNoOp: 0,
+      hardLimitRollback: 0,
+      replaceMiss: 0,
+      schemaFallback: 0,
+    });
+    expect(runBSummary.v2RuntimeMetrics?.safetyValveRetryCount).toBe(0);
+    expect(runBSummary.v2RuntimeMetrics?.safetyValveRescuedCount).toBe(0);
 
     const bundle = writeLocomoReportBundle({ outDir, report, artifacts: rawArtifacts });
     const md = readFileSync(bundle.reportMdPath, "utf8");
@@ -653,6 +664,11 @@ describe("LoCoMo benchmark adapter (deterministic offline suite)", () => {
     expect(md).toContain("doubao-embedding-vision-251215");
     expect(md).toContain("5类全量 Judge 准确率");
     expect(md).toContain("Cohen's κ");
+    expect(md).toContain("安全阀原地重试（触发 / 救回）");
+    expect(md).toContain("`intentionalNoOp`");
+    expect(md).toContain("`hardLimitRollback`");
+    expect(md).toContain("`replaceMiss`");
+    expect(md).toContain("`schemaFallback`");
     expect(autopsy).toContain("Wrong hobby guess");
     expect(autopsy).toContain("Working Canvas Snapshot");
     expect(buildErrorAutopsyMarkdown(rawArtifacts)).toContain("open_domain");
@@ -848,12 +864,18 @@ describe("LoCoMo benchmark adapter (deterministic offline suite)", () => {
         }
         if (req.schemaName === "locomo_run_b_step0") {
           const payload = JSON.parse(req.messages[0]!.content) as {
-            workingCanvasMeta?: { currentChars: number; hardLimitChars: number };
+            workingCanvasMeta?: {
+              currentTokens: number;
+              hardLimitTokens: number;
+              currentChars: number;
+              hardLimitChars: number;
+            };
             coldStoreRecordCount?: number;
           };
           expect(payload.coldStoreRecordCount).toBe(10);
           expect(payload.workingCanvasMeta?.currentChars).toBeGreaterThan(0);
-          expect(payload.workingCanvasMeta?.hardLimitChars).toBe(2200);
+          expect(payload.workingCanvasMeta?.currentTokens).toBeGreaterThan(0);
+          expect(payload.workingCanvasMeta?.hardLimitTokens).toBe(2000);
           return { action: "RECALL", query: "Alice marathon race training", reason: "Verify cold store." };
         }
         if (req.schemaName === "locomo_run_b_hop2") {

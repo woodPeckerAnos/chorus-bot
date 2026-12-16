@@ -464,8 +464,10 @@ export async function runConversationExperiment(
   const currentCanvas = canvasManager.getCurrentSnapshot(sessionId);
   workingCanvasSnapshot = currentCanvas?.contentMarkdown ?? "";
   const workingCanvasMeta = Object.freeze({
+    currentTokens: currentCanvas?.estimatedTokens ?? 0,
+    hardLimitTokens: currentCanvas?.hardLimitTokens ?? canvasManager.limits.hardLimitTokens,
     currentChars: currentCanvas?.charCount ?? 0,
-    hardLimitChars: currentCanvas?.hardLimitChars ?? canvasManager.limits.hardLimitChars,
+    hardLimitChars: currentCanvas?.hardLimitChars ?? canvasManager.limits.hardLimitTokens * 4,
   });
   const coldCountRow = options.db.prepare(
     "SELECT COUNT(*) AS cnt FROM memory_nodes WHERE session_id = ?",

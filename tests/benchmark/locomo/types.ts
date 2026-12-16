@@ -120,7 +120,7 @@ export interface ModelPricingEntry {
 
 export type ModelPricingTable = Readonly<Record<string, ModelPricingEntry>>;
 
-/** Run B 建库期间的 V2 画布内部观测统计。 */
+/** Run B 建库期间的 V2 画布内部观测统计（含 4 类未变更拆解与安全阀原地重试统计）。 */
 export interface V2CanvasIngestionStats {
   readonly consolidateMode: ConsolidateMode;
   readonly totalConsolidations: number;
@@ -128,10 +128,21 @@ export interface V2CanvasIngestionStats {
   readonly hardLimitBreaches: number;
   readonly finalCanvasVersion: number;
   readonly finalCanvasChars: number;
+  /** 最终画布语言无关确定性估算 Token 数。 */
+  readonly finalCanvasTokens?: number;
   readonly finalCanvasSha256: string;
   readonly sha256StableCount: number;
   readonly sha256ChangedCount: number;
   readonly sha256StableRatio: number;
+  /** 5 类互斥编辑归因计数（applied + 4 类未变更 = totalConsolidations）。 */
+  readonly appliedCount?: number;
+  readonly intentionalNoOpCount?: number;
+  readonly hardLimitRollbackCount?: number;
+  readonly replaceMissCount?: number;
+  readonly schemaFallbackCount?: number;
+  /** 安全阀原地重试触发总次数与成功救回次数。 */
+  readonly safetyValveRetryCount?: number;
+  readonly safetyValveRescuedCount?: number;
   readonly archivedBySidecarCount: number;
   readonly annotatedBySidecarCount: number;
   readonly warnings: readonly string[];
@@ -326,9 +337,20 @@ export interface RunAggregateSummary {
   readonly v2RuntimeMetrics?: {
     readonly recallTriggerRate: number;
     readonly multiHop2Rate: number;
+    readonly totalConsolidations: number;
     readonly totalCompactCount: number;
     readonly totalHardLimitBreaches: number;
+    readonly meanFinalCanvasTokens: number;
     readonly meanFinalCanvasChars: number;
+    readonly safetyValveRetryCount: number;
+    readonly safetyValveRescuedCount: number;
+    readonly outcomeBreakdown: {
+      readonly applied: number;
+      readonly intentionalNoOp: number;
+      readonly hardLimitRollback: number;
+      readonly replaceMiss: number;
+      readonly schemaFallback: number;
+    };
     readonly sha256StableRatio: number;
     readonly literalFallbackCount: number;
   };

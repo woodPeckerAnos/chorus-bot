@@ -202,7 +202,7 @@ async function main() {
       if (!res.ok) {
         const detail = res.reason === "old_text_not_found"
           ? `missingOldText=${JSON.stringify(res.missingOldText)}`
-          : `chars=${res.currentChars}/${res.hardLimitChars}`;
+          : `tokens=${res.currentTokens}/${res.hardLimitTokens} (chars=${res.currentChars})`;
         console.warn(
           `Round ${index + 1}: MISS -> ${res.reason} (${detail})\n模型给出的 canvasEdits:`,
           JSON.stringify(plan.canvasEdits),

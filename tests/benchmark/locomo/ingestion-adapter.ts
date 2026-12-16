@@ -4,9 +4,11 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import type { LlmClient } from "@chorus-bot/llm";
 import {
+  estimateCanvasTokens,
   MemoryDatabase,
   MemorySidecar,
-  type WorkingCanvasLimits,
+  type CanvasEditOutcome,
+  type WorkingCanvasLimitsInput,
 } from "@chorus-bot/plugin-memory";
 import { CostLedger } from "./cost-ledger.js";
 import type {
@@ -195,7 +197,7 @@ export interface IngestConversationOptions {
   readonly turnConsolidateInterval?: number;
   readonly embedBatchSize?: number;
   readonly embedTimeoutMs?: number;
-  readonly canvasLimits?: Partial<WorkingCanvasLimits>;
+  readonly canvasLimits?: WorkingCanvasLimitsInput;
   /** 为 true 时检查 `locomo_ingestion_meta`，已完成的冷库/画布直接跳过。 */
   readonly resume?: boolean;
 }
@@ -475,6 +477,13 @@ export async function ingestLocomoConversation(
       let totalConsolidations = 0;
       let sha256StableCount = 0;
       let sha256ChangedCount = 0;
+      let appliedCount = 0;
+      let intentionalNoOpCount = 0;
+      let hardLimitRollbackCount = 0;
+      let replaceMissCount = 0;
+      let schemaFallbackCount = 0;
+      let safetyValveRetryCount = 0;
+      let safetyValveRescuedCount = 0;
       let archivedBySidecarCount = 0;
       let annotatedBySidecarCount = 0;
       const turnInterval = Math.max(1, Math.floor(options.turnConsolidateInterval ?? DEFAULT_COLD_WINDOW_SIZE));
@@ -518,9 +527,25 @@ export async function ingestLocomoConversation(
           const memPatch = commitResult["memory"] as {
             readonly archivedNodeIds?: readonly string[];
             readonly annotatedNodeIds?: readonly string[];
+            readonly canvasOutcome?: CanvasEditOutcome;
+            readonly safetyValveRetries?: number;
+            readonly safetyValveRescued?: boolean;
           } | undefined;
           archivedBySidecarCount += memPatch?.archivedNodeIds?.length ?? 0;
           annotatedBySidecarCount += memPatch?.annotatedNodeIds?.length ?? 0;
+
+          // 按互斥分类累加 5 类编辑归因与安全阀原地重试/救回计数。
+          const outcome = memPatch?.canvasOutcome ?? (nextHash === prevHash ? "intentionalNoOp" : "applied");
+          if (outcome === "applied") appliedCount += 1;
+          else if (outcome === "intentionalNoOp") intentionalNoOpCount += 1;
+          else if (outcome === "hardLimitRollback") hardLimitRollbackCount += 1;
+          else if (outcome === "replaceMiss") replaceMissCount += 1;
+          else if (outcome === "schemaFallback") schemaFallbackCount += 1;
+
+          safetyValveRetryCount += memPatch?.safetyValveRetries ?? 0;
+          if (memPatch?.safetyValveRescued) {
+            safetyValveRescuedCount += 1;
+          }
         }
       }
 
@@ -528,27 +553,32 @@ export async function ingestLocomoConversation(
       sidecarPromptTokens = sidecarAfter.promptTokens - sidecarBefore.promptTokens;
       sidecarCompletionTokens = sidecarAfter.completionTokens - sidecarBefore.completionTokens;
 
-      // 从不可变快照表直接审计画布 COMPACT 次数、硬上限越界次数与最终字数。
+      // 从不可变快照表直接审计画布 COMPACT 次数、安全阀硬越界次数与最终 Token/字符规模。
       const snapshotRows = db.prepare(`
-        SELECT canvas_version, sha256_hash, char_count, hard_limit_chars, trigger_reason
+        SELECT canvas_version, sha256_hash, content_markdown, char_count, hard_limit_chars, trigger_reason
         FROM working_canvas_snapshots
         WHERE session_id = ?
         ORDER BY canvas_version ASC
       `).all(sessionId) as unknown as readonly {
         readonly canvas_version: number;
         readonly sha256_hash: string;
+        readonly content_markdown: string;
         readonly char_count: number;
         readonly hard_limit_chars: number;
         readonly trigger_reason: string;
       }[];
 
+      const hardLimitTokens = sidecar.canvasManager.limits.hardLimitTokens;
       const compactCount = snapshotRows.filter(
         (row) => row.trigger_reason === "COMPACT" || row.trigger_reason.includes("compacted"),
       ).length;
       const hardLimitBreaches = snapshotRows.filter(
-        (row) => Number(row.char_count) > Number(row.hard_limit_chars),
+        (row) => estimateCanvasTokens(row.content_markdown) > hardLimitTokens,
       ).length;
       const finalSnapshot = sidecar.canvasManager.getCurrentSnapshot(sessionId);
+      const finalCanvasTokens = finalSnapshot === undefined
+        ? 0
+        : (finalSnapshot.estimatedTokens ?? estimateCanvasTokens(finalSnapshot.contentMarkdown));
 
       v2CanvasStats = Object.freeze({
         consolidateMode,
@@ -557,12 +587,20 @@ export async function ingestLocomoConversation(
         hardLimitBreaches,
         finalCanvasVersion: finalSnapshot?.canvasVersion ?? 0,
         finalCanvasChars: finalSnapshot?.charCount ?? 0,
+        finalCanvasTokens,
         finalCanvasSha256: finalSnapshot?.sha256Hash ?? sha256(""),
         sha256StableCount,
         sha256ChangedCount,
         sha256StableRatio: totalConsolidations > 0
           ? Math.round((sha256StableCount / totalConsolidations) * 10_000) / 10_000
           : 0,
+        appliedCount,
+        intentionalNoOpCount,
+        hardLimitRollbackCount,
+        replaceMissCount,
+        schemaFallbackCount,
+        safetyValveRetryCount,
+        safetyValveRescuedCount,
         archivedBySidecarCount,
         annotatedBySidecarCount,
         warnings: Object.freeze(warnings),
