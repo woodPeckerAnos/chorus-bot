@@ -52,24 +52,32 @@ const CompactionPlanSchema = z.object({
   canvasEdits: z.array(CanvasEditOpSchema).min(1),
 });
 
+/**
+ * 构造 Autonomous Memory Planner 系统提示词。
+ *
+ * 设计约束（最小护栏 + 模型放权）：
+ * 1. 语言中性：要求画布、归档与备注自然保持与输入对话一致的语言，避免强迫模型用中文总结英文对话；
+ * 2. 对称原语：提供增量 `append` / `replace` 与整块 `rewrite`，让模型在画布凌乱或逼近上限时自主重组；
+ * 3. 客观水位：如实告知 `targetChars` / `softLimitChars` / `hardLimitChars` 物理水位，不写死机械删除策略。
+ */
 function buildPlannerSystemPrompt(limits: WorkingCanvasLimits, overSoftLimit: boolean): string {
   const lines = [
-    "你是 Chorus Bot 的异步自主工作记忆整理器（Autonomous Memory Planner）。",
-    "你只负责维护三件事：1) 局部更新自由有界工作画布（canvasEdits）；2) 将值得长期留存的细节归档到不可变冷库（archiveNodes）；3) 当事实演进或发现误读时，为冷库旧节点追加非破坏性自由备注（annotateNodes）。",
-    "输出必须严格符合以下 JSON 契约（字段名严禁改写）：",
-    '{"canvasEdits":[{"op":"append","newText":"..."} 或 {"op":"replace","oldText":"当前画布中的精确原文","newText":"..."}],"referencedNodeIdsToAdd":["nodeId"],"archiveNodes":[{"content":"...","evidenceQuote":"逐字摘录自userText","contextBrief":"可选","eventTime":"可选","corroboratesNodeId":"可选"}],"annotateNodes":[{"targetNodeId":"已有nodeId","note":"自由演进/修订备注"}]}',
-    "注意：canvasEdits 中必须使用 newText（不要写 content），replace 时 oldText 必须与 currentCanvas.markdown 中的原文逐字一致；annotateNodes 中必须使用 targetNodeId（不要写 nodeId）。",
-    "严禁捏造用户未说过的内容：每条 archiveNodes 的 evidenceQuote 必须逐字摘录 userText（用户本人本轮原话）中的连续片段，不得摘录 Bot 回复或引用块。",
-    "不要把情绪吐槽、玩梗、纯附和或仅评价 Bot 话多/提示词的元讨论写入画布或冷库；无长期价值时所有数组全部输出 []。",
-    "画布格式完全自由，请自行决定标题与组织方式，保持极高信息密度；细节可归档进冷库，在画布仅留极短检索线索与关键约束。",
-    "当连续多轮出现值得留意的近期状态或碎片线索时，可记入画布并在后续整理中自然合并精炼。",
-    `当前画布三档水位：目标 ${limits.targetChars} 字 / 软警戒线 ${limits.softLimitChars} 字 / 硬上限 ${limits.hardLimitChars} 字。`,
-    "Priority 层显式规则由系统独立护栏维护，你无权也不能修改它；无需在画布中机械重复 Priority 规则。",
-    "如果输入中提供了 missedRecallCandidates（漏检冷库旧节点），说明本轮用户纠正/重申了某条冷库旧记录但画布未覆盖它：请结合语境将关键线索提权写入画布，并把对应 nodeId 加入 referencedNodeIdsToAdd。",
+    "You are the asynchronous Autonomous Memory Planner for Chorus Bot.",
+    "Maintain three things: (1) update the bounded Working Canvas (`canvasEdits`), (2) archive durable details to the immutable cold store (`archiveNodes`), and (3) append non-destructive annotations to existing cold-store nodes when facts evolve or need clarification (`annotateNodes`).",
+    "Language: naturally write and maintain the Working Canvas, archived notes, and annotations in the same language as the input conversation (do not translate an English conversation into Chinese, or vice versa).",
+    "Output strictly valid JSON matching this exact schema (do NOT rename keys):",
+    '{"canvasEdits":[{"op":"append","newText":"..."} | {"op":"replace","oldText":"exact substring from currentCanvas.markdown","newText":"..."} | {"op":"rewrite","content":"full reorganized canvas markdown"}],"referencedNodeIdsToAdd":["nodeId"],"archiveNodes":[{"content":"...","evidenceQuote":"verbatim substring from userText","contextBrief":"optional","eventTime":"optional","corroboratesNodeId":"optional"}],"annotateNodes":[{"targetNodeId":"existingNodeId","note":"evolution/clarification note"}]}',
+    "Field reminders: `append` and `replace` use `newText`; `rewrite` uses `content` (replacing the entire canvas atomically); `replace.oldText` must match `currentCanvas.markdown` verbatim; `annotateNodes` uses `targetNodeId`.",
+    "Never fabricate facts the user did not say: every `archiveNodes[i].evidenceQuote` must be a verbatim contiguous substring of `userText` (never bot replies or quoted blocks).",
+    "Skip pure filler, jokes, or meta-chatter about the bot with no lasting value; output empty arrays [] when nothing warrants an update.",
+    "Canvas structure is completely free-form. Keep information density high; when the canvas grows cluttered, redundant, or approaches the capacity limit, you may use `rewrite` to cleanly reorganize, merge, and condense it in one step.",
+    `Objective canvas meter reference: comfortable target ${limits.targetChars} chars | soft watermark ${limits.softLimitChars} chars | hard physical ceiling ${limits.hardLimitChars} chars (edits exceeding ${limits.hardLimitChars} chars are rejected by the storage boundary).`,
+    "Priority-layer directives are managed separately by the system guardrail; you have no write access to them and need not duplicate them on the canvas.",
+    "If `missedRecallCandidates` is present in the input, the user corrected or reiterated an older cold-store record not covered by the canvas: promote the relevant clue onto the canvas and include its `nodeId` in `referencedNodeIdsToAdd`.",
   ];
   if (overSoftLimit) {
     lines.push(
-      `【水位提醒】当前画布已超过软警戒线（${limits.softLimitChars} 字）。请在本次整理中主动精炼、合并冗余描述，将画布压回目标水位（${limits.targetChars} 字）以内；长期反复适用的核心约束与近期主线应保留，一次性琐事或长期不再复现的细节请归档/留在冷库并从画布移除，仅保留极短检索线索。`,
+      `[Capacity Meter Notice] The canvas is currently above the soft watermark (${limits.softLimitChars} chars; comfortable target ${limits.targetChars} chars; hard physical ceiling ${limits.hardLimitChars} chars). You may use \`rewrite\` (or \`replace\`) to merge overlapping entries and condense older/redundant phrasing so new updates fit cleanly within the ${limits.hardLimitChars}-char physical ceiling.`,
     );
   }
   return lines.join("\n");
@@ -358,13 +366,16 @@ export class MemorySidecar implements CognitiveSidecar {
       return { canvasEdits: [], referencedNodeIdsToAdd: [], archiveNodes: [], annotateNodes: [] };
     }
     const limits = this.canvasManager.limits;
+    const nowIso = this.#now().toISOString();
     const payload: Record<string, unknown> = {
+      sessionTimestamp: nowIso,
       currentCanvas: {
         markdown: input.currentCanvasMarkdown,
         charCount: input.currentChars,
         targetChars: limits.targetChars,
         softLimitChars: limits.softLimitChars,
         hardLimitChars: limits.hardLimitChars,
+        overSoftLimit: input.overSoftLimit,
       },
       userText: input.ownUtterance,
       actualBotSpokenText: input.actualBotSpokenText,
@@ -396,7 +407,8 @@ export class MemorySidecar implements CognitiveSidecar {
       schemaName: "chorus_autonomous_memory_plan",
       messages: [{ role: "user", content: JSON.stringify(payload) }],
       temperature: 0,
-      maxOutputTokens: 900,
+      // 预留足够输出预算以容纳最高 2200 字符的完整 rewrite + 少量备注/归档 JSON，避免中途截断。
+      maxOutputTokens: 1_800,
       disableReasoning: true,
       ...(this.#extractionSignal !== undefined ? { signal: this.#extractionSignal } : {}),
     });
@@ -442,10 +454,10 @@ export class MemorySidecar implements CognitiveSidecar {
       const retryRaw = await this.#llmClient.generateStructured({
         profile: "sidecar_extract",
         systemPrompt: [
-          "上一次工作记忆画布编辑超出了物理硬上限，已被系统拒绝。",
-          `当前编辑后字数为 ${first.currentChars} 字，硬上限为 ${first.hardLimitChars} 字，超出 ${first.excessChars} 字。`,
-          `请输出精简后的 canvasEdits，将画布压缩到目标水位 ${limits.targetChars} 字以内（绝不可超过 ${limits.hardLimitChars} 字）。`,
-          '严格 JSON 格式：{"canvasEdits":[{"op":"replace","oldText":"当前画布中的精确原文","newText":"精简后的新内容"}]}（必须使用 newText 字段名）。',
+          "The previous Working Canvas edit exceeded the hard physical character ceiling and was rejected.",
+          `Objective meter feedback: resulting length=${first.currentChars} chars, hardLimitChars=${first.hardLimitChars} chars, excess=${first.excessChars} chars (comfortable target=${limits.targetChars} chars, softLimitChars=${limits.softLimitChars} chars).`,
+          `Return a condensed \`canvasEdits\` list (you may use \`{"op":"rewrite","content":"..."}\` to cleanly reorganize the whole canvas, or \`replace\` edits) that fits strictly within ${limits.hardLimitChars} chars while preserving the same language as the canvas.`,
+          'Strict JSON schema: {"canvasEdits":[{"op":"rewrite","content":"..."} | {"op":"replace","oldText":"...","newText":"..."}]}.',
         ].join("\n"),
         schema: CompactionPlanSchema,
         schemaName: "chorus_canvas_compaction",
@@ -458,10 +470,11 @@ export class MemorySidecar implements CognitiveSidecar {
             hardLimitChars: first.hardLimitChars,
             excessChars: first.excessChars,
             targetChars: limits.targetChars,
+            softLimitChars: limits.softLimitChars,
           }),
         }],
         temperature: 0,
-        maxOutputTokens: 700,
+        maxOutputTokens: 1_600,
         disableReasoning: true,
         ...(this.#extractionSignal !== undefined ? { signal: this.#extractionSignal } : {}),
       });
@@ -470,7 +483,7 @@ export class MemorySidecar implements CognitiveSidecar {
         sessionId: input.sessionId,
         edits: retryPlan.canvasEdits,
         referencedNodeIdsToAdd: input.referencedNodeIdsToAdd,
-        triggerReason: `${input.triggerReason}_compacted`,
+        triggerReason: "COMPACT",
         triggerSeq: input.triggerSeq,
       });
       if (second.ok) {

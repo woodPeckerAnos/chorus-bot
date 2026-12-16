@@ -13,7 +13,12 @@ export interface WorkingCanvasLimits {
   readonly hardLimitChars: number;
 }
 
-/** 自由画布的极简局部编辑原语：replace 要求 oldText 精确命中，append 在末尾追加。 */
+/**
+ * 自由画布的对称编辑原语：
+ * - `replace`：局部精确替换，要求 `oldText` 在当前画布中逐字命中；
+ * - `append`：在当前画布末尾增量追加；
+ * - `rewrite`：整块原子重写/重组，允许模型在画布凌乱、冗余或逼近容量上限时一次性自主重排与提炼。
+ */
 export const CanvasEditOpSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("replace"),
@@ -23,6 +28,10 @@ export const CanvasEditOpSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("append"),
     newText: z.string(),
+  }),
+  z.object({
+    op: z.literal("rewrite"),
+    content: z.string(),
   }),
 ]);
 export type CanvasEditOp = z.infer<typeof CanvasEditOpSchema>;
@@ -146,10 +155,13 @@ export class WorkingCanvasManager {
   }
 
   /**
-   * 原子应用局部编辑操作。
-   * - 任意 replace 的 oldText 未精确命中时直接拒绝，不落半成品；
-   * - 新字数超过 hardLimitChars 时拒绝提交并返回精确差值，供调用方触发最多 1 次收缩重试；
-   * - 仅当 sha256_hash 发生变化时才递增 canvas_version 并写入新快照。
+   * 原子应用画布编辑操作（`replace` / `append` / `rewrite`）。
+   * - 底座只守唯一硬物理边界 `hardLimitChars`，不做 `<= targetChars` 的机械拦截；
+   * - 任意 `replace` 的 `oldText` 未精确命中时直接拒绝，不落半成品；
+   * - 新字数超过 `hardLimitChars` 时拒绝提交并返回精确字数与超限差值，供调用方触发最多 1 次自主收缩重试；
+   * - 仅当 `sha256_hash` 发生变化时才递增 `canvas_version` 并写入新快照；
+   * - 遥测口径：当本次成功提交源自超软水位整理、导致总字数净减少或执行了 `rewrite` 精炼时，
+   *   `trigger_reason` 客观记为 `'COMPACT'`，确保运行态可观测。
    */
   public applyEdits(input: {
     readonly sessionId: string;
@@ -160,7 +172,10 @@ export class WorkingCanvasManager {
   }): ApplyCanvasEditsResult {
     return this.#db.transaction(() => {
       const current = this.getCurrentSnapshot(input.sessionId);
+      const prevCharCount = current?.charCount ?? 0;
+      const wasOverSoftLimit = this.isOverSoftLimit(current);
       let nextContent = current?.contentMarkdown ?? "";
+      let usedRewrite = false;
 
       for (const edit of input.edits) {
         if (edit.op === "replace") {
@@ -176,6 +191,10 @@ export class WorkingCanvasManager {
             }
             nextContent = `${nextContent.slice(0, index)}${edit.newText}${nextContent.slice(index + edit.oldText.length)}`;
           }
+        } else if (edit.op === "rewrite") {
+          // 原子整块替换画布内容，允许模型在冗余累积或逼近硬上限时自主重排合并。
+          nextContent = edit.content;
+          usedRewrite = true;
         } else {
           const addition = edit.newText;
           if (addition.length === 0) continue;
@@ -191,6 +210,7 @@ export class WorkingCanvasManager {
 
       const normalizedContent = nextContent.trimEnd();
       const charCount = unicodeCharCount(normalizedContent);
+      // 唯一硬物理边界：绝不写入超过 hardLimitChars 的快照，但绝不机械拦截 <= targetChars。
       if (charCount > this.#limits.hardLimitChars) {
         return {
           ok: false,
@@ -240,6 +260,19 @@ export class WorkingCanvasManager {
         return { ok: true, changed: false, snapshot: emptySnapshot };
       }
 
+      // 客观 COMPACT 遥测判定：
+      // 1) 编辑前已超过软警戒线；或
+      // 2) 本次提交导致总字符数净减少；或
+      // 3) 模型显式执行了 rewrite 重组精炼；或
+      // 4) 调用方已显式标记为 COMPACT / compacted。
+      const isCompactionCommit =
+        wasOverSoftLimit
+        || (current !== undefined && charCount < prevCharCount)
+        || usedRewrite
+        || input.triggerReason === "COMPACT"
+        || input.triggerReason.includes("compacted");
+      const effectiveTriggerReason = isCompactionCommit ? "COMPACT" : input.triggerReason;
+
       const nextVersion = (current?.canvasVersion ?? 0) + 1;
       const createdAt = this.#now().toISOString();
       this.#db.prepare(`
@@ -256,7 +289,7 @@ export class WorkingCanvasManager {
         JSON.stringify(mergedNodeIds),
         charCount,
         this.#limits.hardLimitChars,
-        input.triggerReason,
+        effectiveTriggerReason,
         input.triggerSeq,
         createdAt,
       );

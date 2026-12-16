@@ -315,6 +315,157 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
     expect(rolled?.canvasVersion).toBe(3);
     expect(rolled?.contentMarkdown).toContain("- 花生过敏");
   });
+
+  it("supports atomic rewrite with hardLimitChars guard, sha256 dedup, and 20 high-density turns with COMPACT telemetry", async () => {
+    const dbPath = temporaryDatabasePath();
+    const hardLimitChars = 180;
+    const softLimitChars = 130;
+    const targetChars = 90;
+    let turnCounter = 0;
+
+    // 模拟连续 20 轮高密度英文对话更新：
+    // - 未超软水位时增量 append；
+    // - 超软水位或逼近硬上限时自主使用 rewrite 重组提炼（不强迫 <= targetChars，只要 <= hardLimitChars）；
+    // - 第 10 轮故意首次超硬上限，验证 1 次自主 rewrite 收缩重试成功。
+    const llm = new FakeLlmClient({
+      onStructured: (req) => {
+        if (req.schemaName === "chorus_canvas_compaction") {
+          const payload = JSON.parse(req.messages[0]!.content) as {
+            currentChars: number;
+            hardLimitChars: number;
+            excessChars: number;
+          };
+          expect(payload.currentChars).toBeGreaterThan(payload.hardLimitChars);
+          expect(payload.excessChars).toBe(payload.currentChars - payload.hardLimitChars);
+          return {
+            canvasEdits: [
+              {
+                op: "rewrite",
+                content: `# Summary (Turn ${turnCounter})\n- Compacted facts up to turn ${turnCounter} within hard ceiling.`,
+              },
+            ],
+          };
+        }
+
+        turnCounter += 1;
+        const payload = JSON.parse(req.messages[0]!.content) as {
+          sessionTimestamp?: string;
+          currentCanvas: {
+            markdown: string;
+            charCount: number;
+            targetChars: number;
+            softLimitChars: number;
+            hardLimitChars: number;
+            overSoftLimit: boolean;
+          };
+        };
+        expect(payload.sessionTimestamp).toMatch(/^2026-12-/);
+        expect(payload.currentCanvas.hardLimitChars).toBe(hardLimitChars);
+
+        // 第 10 轮故意超出 hardLimitChars 以验证 1 次自主收缩重试路径。
+        if (turnCounter === 10) {
+          return emptyPlan({
+            canvasEdits: [
+              { op: "append", newText: `- Turn 10 overflow payload ${"x".repeat(hardLimitChars)}` },
+            ],
+          });
+        }
+
+        // 超软水位时自主用 rewrite 重组并保留最新轮次（刻意保持在 targetChars..softLimitChars 之间，验证不做 <= targetChars 机械拦截）。
+        if (payload.currentCanvas.overSoftLimit) {
+          return emptyPlan({
+            canvasEdits: [
+              {
+                op: "rewrite",
+                content: `# Ongoing Notes (v${turnCounter})\n- Condensed history through turn ${turnCounter - 1}.\n- Latest update from turn ${turnCounter}: milestone reached.`,
+              },
+            ],
+          });
+        }
+
+        return emptyPlan({
+          canvasEdits: [
+            {
+              op: "append",
+              newText: `- Turn ${turnCounter}: Caroline shared detailed update #${turnCounter}.`,
+            },
+          ],
+        });
+      },
+    });
+
+    let clockMs = Date.parse("2026-12-01T10:00:00.000Z");
+    const sidecar = track(new MemorySidecar({
+      databasePath: dbPath,
+      llmClient: llm,
+      canvasLimits: { targetChars, softLimitChars, hardLimitChars },
+      now: () => new Date(clockMs),
+    }));
+
+    // 先直接验证 rewrite 遵守 hardLimitChars 与 sha256 去重。
+    const directTooBig = sidecar.canvasManager.applyEdits({
+      sessionId: "s-rewrite-direct",
+      edits: [{ op: "rewrite", content: "a".repeat(hardLimitChars + 1) }],
+      triggerReason: "test",
+      triggerSeq: 1,
+    });
+    expect(directTooBig.ok).toBe(false);
+    if (!directTooBig.ok && directTooBig.reason === "hard_limit_exceeded") {
+      expect(directTooBig.excessChars).toBe(1);
+    }
+
+    const directOk = sidecar.canvasManager.applyEdits({
+      sessionId: "s-rewrite-direct",
+      edits: [{ op: "rewrite", content: "Clean reorganized notes." }],
+      triggerReason: "test",
+      triggerSeq: 2,
+    });
+    expect(directOk.ok && directOk.changed && directOk.snapshot.canvasVersion === 1).toBe(true);
+
+    const directDup = sidecar.canvasManager.applyEdits({
+      sessionId: "s-rewrite-direct",
+      edits: [{ op: "rewrite", content: "Clean reorganized notes." }],
+      triggerReason: "test",
+      triggerSeq: 3,
+    });
+    expect(directDup.ok && !directDup.changed && directDup.snapshot.canvasVersion === 1).toBe(true);
+
+    // 连续推进 20 轮高密度更新。
+    for (let i = 1; i <= 20; i += 1) {
+      clockMs += 24 * 60 * 60 * 1_000;
+      await sidecar.onTurnCommitted({
+        sessionId: "s-20turns",
+        userText: `Turn ${i}: Caroline and Melanie discussed project milestone ${i} in detail.`,
+        actualBotSpokenText: "",
+      });
+    }
+
+    const finalSnap = sidecar.canvasManager.getCurrentSnapshot("s-20turns");
+    expect(finalSnap).toBeDefined();
+    expect(finalSnap!.contentMarkdown.toLowerCase()).toContain("turn 20");
+    expect(finalSnap!.charCount).toBeLessThanOrEqual(hardLimitChars);
+
+    sidecar.dispose();
+    const rawDb = new DatabaseSync(dbPath, { readOnly: true });
+    const rows = rawDb.prepare(`
+      SELECT canvas_version, char_count, hard_limit_chars, trigger_reason
+      FROM working_canvas_snapshots
+      WHERE session_id = ?
+      ORDER BY canvas_version ASC
+    `).all("s-20turns") as unknown as readonly {
+      readonly canvas_version: number;
+      readonly char_count: number;
+      readonly hard_limit_chars: number;
+      readonly trigger_reason: string;
+    }[];
+    rawDb.close();
+
+    expect(rows.length).toBeGreaterThanOrEqual(15);
+    const compactRows = rows.filter((r) => r.trigger_reason === "COMPACT");
+    const breaches = rows.filter((r) => Number(r.char_count) > Number(r.hard_limit_chars));
+    expect(compactRows.length).toBeGreaterThan(0);
+    expect(breaches).toHaveLength(0);
+  });
 });
 
 describe("PragmaticTelemetryTracker & MissRecallAuditor", () => {
