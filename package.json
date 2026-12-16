@@ -22,6 +22,7 @@
     "benchmark:review": "tsx tests/benchmark/cli/review.ts",
     "bench:voice": "tsx tests/benchmark/cli/voice-baseline.ts",
     "bench:memory-v2-1": "tsx tests/benchmark/cli/memory-v2-1.ts",
+    "bench:locomo": "tsx tests/benchmark/locomo/cli.ts",
     "check:deps": "tsx scripts/check-dependencies.ts",
     "clean": "turbo run clean"
   },
