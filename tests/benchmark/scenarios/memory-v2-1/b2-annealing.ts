@@ -219,15 +219,11 @@ function buildMockLlmForB2(
     onStructured: (req) => {
       if (req.schemaName === "chorus_canvas_compaction") {
         compactSerial += 1;
-        const payload = JSON.parse(req.messages[0]?.content ?? "{}") as {
-          currentCanvasMarkdown: string;
-        };
         // 模拟模型真实退火：压缩时保留长期重要约束与最新核心项目，自然淘汰陈年偶发小吐槽
         return {
           canvasEdits: [{
-            op: "replace",
-            oldText: payload.currentCanvasMarkdown,
-            newText: [
+            op: "rewrite",
+            content: [
               "## 长期重要约束",
               testCase.criticalConstraint.shortCanvasLine,
               `## 近期项目聚焦（压缩#${compactSerial}）`,

@@ -598,7 +598,8 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
     expect(retryPayload!["proposedTokens"]).toBe(overLimitTokens);
     expect(retryPayload!["safetyValveTokens"]).toBe(120);
     expect(retryPayload!["overByTokens"]).toBe(overLimitTokens - 120);
-    expect(retrySystemPrompt).toContain(`proposed: ${overLimitTokens} tokens, safety_valve: 120 tokens, over_by: ${overLimitTokens - 120} tokens`);
+    expect(retrySystemPrompt).toContain(`proposed: ${overLimitTokens} tokens`);
+    expect(retrySystemPrompt).toContain(`safety_valve: 120 tokens, over_by: ${overLimitTokens - 120} tokens`);
 
     const telemetry = sidecar.getCanvasTelemetry("s-safety-rescue");
     expect(telemetry.applied).toBe(1);

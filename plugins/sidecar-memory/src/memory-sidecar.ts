@@ -563,8 +563,8 @@ export class MemorySidecar implements CognitiveSidecar {
       schemaName: "chorus_autonomous_memory_plan",
       messages: [{ role: "user", content: JSON.stringify(payload) }],
       temperature: 0,
-      // 预留足够输出预算以容纳逼近安全阀（2000 tokens）的完整 rewrite + JSON 包装，避免截断触发 schemaFallback。
-      maxOutputTokens: Math.max(2_800, limits.hardLimitTokens + 800),
+      // 预留足够输出预算（>= 4096）以容纳逼近安全阀（2000 tokens）的完整 rewrite + JSON 转义与归档，避免中途截断触发 schemaFallback。
+      maxOutputTokens: Math.max(4_096, limits.hardLimitTokens * 2),
       disableReasoning: true,
       ...(this.#extractionSignal !== undefined ? { signal: this.#extractionSignal } : {}),
     });
@@ -668,6 +668,7 @@ export class MemorySidecar implements CognitiveSidecar {
 
     let proposedContent = first.attemptedContent;
     let proposedTokens = first.currentTokens;
+    let proposedChars = first.currentChars;
     let excessTokens = first.excessTokens;
     let attemptsMade = 0;
 
@@ -676,7 +677,12 @@ export class MemorySidecar implements CognitiveSidecar {
       attemptsMade = attempt;
 
       const safetyMeterLine =
-        `[safety_valve] proposed: ${proposedTokens} tokens, safety_valve: ${limits.hardLimitTokens} tokens, over_by: ${excessTokens} tokens (attempt ${attempt}/${this.#maxSafetyRetries})`;
+        `[safety_valve] proposed: ${proposedTokens} tokens (${proposedChars} chars), safety_valve: ${limits.hardLimitTokens} tokens, over_by: ${excessTokens} tokens (attempt ${attempt}/${this.#maxSafetyRetries})`;
+
+      // 第 2 次及以后重试时客观告知上一次裁剪仍未低于安全阀，避免模型仅微调数词再次贴墙。
+      const retryContextLine = attempt === 1
+        ? `Trim and reorganize \`proposedDraftMarkdown\` in place using a single \`rewrite\` so it fits comfortably under the ${limits.hardLimitTokens}-token physical safety valve (comfortable target reference: ~${limits.targetTokens} tokens / ~${limits.targetTokens * 4} ASCII chars, leaving headroom for upcoming sessions).`
+        : `Your previous trim attempt was STILL over the physical safety valve (proposed ${proposedTokens} > ${limits.hardLimitTokens} tokens, over_by ${excessTokens} tokens). Condense \`proposedDraftMarkdown\` more substantially using a single \`rewrite\` so it is well below ${limits.hardLimitTokens} tokens (around ~${limits.targetTokens} tokens leaves ample headroom).`;
 
       try {
         const retryRaw = await this.#llmClient.generateStructured({
@@ -684,8 +690,9 @@ export class MemorySidecar implements CognitiveSidecar {
           systemPrompt: [
             "Your proposed Working Canvas draft exceeded the physical safety valve and could not be committed yet.",
             safetyMeterLine,
-            `Trim or reorganize \`proposedDraftMarkdown\` in place so that it fits within the physical safety valve (<= ${limits.hardLimitTokens} tokens; comfortable target reference: ${limits.targetTokens} tokens), while keeping the same language and preserving the updates you consider most important. All full timestamped records remain losslessly stored in the cold store.`,
-            'Return strictly valid JSON with a `rewrite` (or trimming edit) matching: {"canvasEdits":[{"op":"rewrite","content":"..."}]}.',
+            retryContextLine,
+            "Preserve the same language as the draft. All full timestamped records remain losslessly stored in the cold store, so you are free to synthesize older details concisely.",
+            'Return strictly valid JSON with a single `rewrite` edit matching: {"canvasEdits":[{"op":"rewrite","content":"..."}]}.',
           ].join("\n"),
           schema: CompactionPlanSchema,
           schemaName: "chorus_canvas_compaction",
@@ -696,16 +703,16 @@ export class MemorySidecar implements CognitiveSidecar {
               attempt,
               maxSafetyRetries: this.#maxSafetyRetries,
               proposedTokens,
+              proposedChars,
               safetyValveTokens: limits.hardLimitTokens,
               overByTokens: excessTokens,
               targetTokens: limits.targetTokens,
               softLimitTokens: limits.softLimitTokens,
               proposedDraftMarkdown: proposedContent,
-              currentCanvasMarkdown: input.currentCanvasMarkdown,
             }),
           }],
           temperature: 0,
-          maxOutputTokens: Math.max(2_800, limits.hardLimitTokens + 800),
+          maxOutputTokens: Math.max(4_096, limits.hardLimitTokens * 2),
           disableReasoning: true,
           ...(this.#extractionSignal !== undefined ? { signal: this.#extractionSignal } : {}),
         });
@@ -750,6 +757,7 @@ export class MemorySidecar implements CognitiveSidecar {
           // 下一次原地重试基于最新一次仍超限的草稿继续裁剪，持续缩小差距。
           proposedContent = retried.attemptedContent;
           proposedTokens = retried.currentTokens;
+          proposedChars = retried.currentChars;
           excessTokens = retried.excessTokens;
         }
       } catch (error) {
