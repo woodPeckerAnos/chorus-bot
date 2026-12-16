@@ -1,0 +1,699 @@
+import { createHash } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import { z } from "zod";
+import type { MemoryRecallPayload, RecalledMemoryNode } from "@chorus-bot/contracts";
+import type { LlmClient } from "@chorus-bot/llm";
+import {
+  MemoryColdStore,
+  MemoryDatabase,
+  MemoryRecallExecutor,
+  MemoryRecallProjector,
+  PriorityRuleStore,
+  WorkingCanvasManager,
+} from "@chorus-bot/plugin-memory";
+import { CostLedger } from "./cost-ledger.js";
+import {
+  extractDiaIdsFromContextBrief,
+  formatFullConversationTranscript,
+} from "./ingestion-adapter.js";
+import type {
+  BenchmarkRunId,
+  ConversationIngestionSummary,
+  ConversationRunArtifact,
+  LocomoConversationSample,
+  LocomoQaItem,
+  QaRunRecord,
+  RecallTraceEntry,
+} from "./types.js";
+
+export const DEFAULT_RUN_A_TOP_K = 8;
+export const DEFAULT_RUN_B_TOP_K = 5;
+
+/** Run B Priority 层唯一注入的独立 SYSTEM 护栏规则。 */
+export const RUN_B_SYSTEM_PRIORITY_RULE =
+  "只依据工作记忆与召回的历史记录作答；若未提及或前提与事实矛盾，必须明确说明未提及或指出矛盾，严禁猜测。";
+
+/**
+ * 三组对照（Run 0 / Run A / Run B）共享的统一 QA 系统提示词。
+ * 保证唯一变量是上下文获取架构，而非回答格式或拒答策略差异。
+ */
+export const QA_SYSTEM_PROMPT = [
+  "You are a precise factual QA assistant answering questions strictly based on the provided conversation memory/context.",
+  "Rules:",
+  "1. Answer concisely and directly with exact facts (names, dates, places, numbers, or short phrases) grounded ONLY in the provided context.",
+  "2. Resolve relative dates (e.g., 'yesterday', 'last week', 'next month') into explicit dates using the session date headers when available.",
+  "3. If the question asks about something NOT mentioned in the context, or contains a false premise that contradicts the context, explicitly state that it was not mentioned or point out the contradiction. NEVER guess or fabricate.",
+  '4. Output strictly valid JSON: {"answer": "<your concise answer>"}.',
+].join("\n");
+
+/** Run B Step 0 控制决策提示词（首跳路由：DIRECT vs RECALL）。 */
+export const RUN_B_ROUTER_SYSTEM_PROMPT = [
+  "You are the Step 0 Memory Router for Chorus Bot V2.",
+  "Given the Priority Directives, Working Canvas (bounded working memory), the conversation's latest date, and a user question, decide whether the Working Canvas already contains complete, exact information to answer directly, or whether you must invoke explicit `memory_recall` against the immutable cold store.",
+  "Guidelines:",
+  "- Choose action='DIRECT' ONLY if the Working Canvas explicitly and unambiguously contains the exact answer (including exact dates/details if asked).",
+  "- Choose action='RECALL' whenever specific details, exact dates, multi-hop links, photo descriptions, or verification of potentially unmentioned/contradictory premises are needed.",
+  "- When action='RECALL', write a focused, high-signal search query (keywords, speaker names, entities, events) in `query`.",
+  'Output strictly valid JSON: {"action": "DIRECT" | "RECALL", "query": "<search query if RECALL, else empty string>", "reason": "<short reason>"}.',
+].join("\n");
+
+/** Run B 第二跳显式回忆决策提示词（阅读首跳召回结果后决定直接作答或改写查询追查）。 */
+export const RUN_B_HOP2_SYSTEM_PROMPT = [
+  "You are the Multi-Hop Memory Controller for Chorus Bot V2 (Hop 2 check).",
+  "Review the Working Canvas, the question, and the Hop-1 recalled cold-store records (with timestamps and annotations).",
+  "Decide whether you now have sufficient evidence to answer, OR whether a second recall hop with a refined/bridging query is needed (e.g., for multi-hop links, secondary entities discovered in Hop 1, or verifying a premise).",
+  "- Choose action='ANSWER' if Hop-1 records + Working Canvas are sufficient, or if the topic clearly does not exist in memory.",
+  "- Choose action='RECALL' ONLY if a distinct refined query is likely to retrieve missing bridging facts.",
+  'Output strictly valid JSON: {"action": "ANSWER" | "RECALL", "query": "<refined query if RECALL, else empty string>", "reason": "<short reason>"}.',
+].join("\n");
+
+const QaAnswerSchema = z.object({
+  answer: z.string(),
+});
+
+const RunBHop1DecisionSchema = z.object({
+  action: z.enum(["DIRECT", "RECALL"]),
+  query: z.string().default(""),
+  reason: z.string().default(""),
+});
+
+const RunBHop2DecisionSchema = z.object({
+  action: z.enum(["ANSWER", "RECALL"]),
+  query: z.string().default(""),
+  reason: z.string().default(""),
+});
+
+export function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function formatRecalledNodesForContext(nodes: readonly RecalledMemoryNode[]): string {
+  if (nodes.length === 0) {
+    return "(No matching records found in cold store.)";
+  }
+  return nodes
+    .map((node, idx) => {
+      const meta = [
+        `#${idx + 1}`,
+        `node=${node.nodeId}`,
+        ...(node.eventTime !== undefined ? [`event_time=${node.eventTime}`] : []),
+        ...(node.contextBrief !== undefined ? [`brief=${node.contextBrief}`] : []),
+      ].join(" | ");
+      const annotationsText = node.annotations.length > 0
+        ? `\nAnnotations:\n${node.annotations.map((a) => `  - [seq=${a.createdSeq}] ${a.note}`).join("\n")}`
+        : "";
+      return `[${meta}]\n${node.content}${annotationsText}`;
+    })
+    .join("\n\n---\n\n");
+}
+
+function collectDiaIdsFromNodes(nodes: readonly RecalledMemoryNode[]): readonly string[] {
+  const ids = new Set<string>();
+  for (const node of nodes) {
+    for (const id of extractDiaIdsFromContextBrief(node.contextBrief, node.content)) {
+      ids.add(id);
+    }
+  }
+  return Object.freeze([...ids]);
+}
+
+async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+      }
+    }
+  }
+  throw lastError;
+}
+
+/** 固定并发池执行器，保持返回顺序与输入一致。 */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<readonly R[]> {
+  const limit = Math.max(1, Math.floor(concurrency));
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+
+  async function next(): Promise<void> {
+    while (true) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= items.length) return;
+      results[idx] = await worker(items[idx]!, idx);
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => next());
+  await Promise.all(workers);
+  return results;
+}
+
+export interface RunConversationOptions {
+  readonly runId: BenchmarkRunId;
+  readonly runTag: string;
+  readonly sample: LocomoConversationSample;
+  readonly llmClient: LlmClient;
+  readonly ledger: CostLedger;
+  readonly qaModelName: string;
+  readonly embedModelName: string;
+  readonly temperature?: number;
+  /** Run A / Run B 需要提供建库完成的 SQLite 数据库与建库摘要。 */
+  readonly db?: MemoryDatabase;
+  readonly ingestion?: ConversationIngestionSummary;
+  /** Run A 默认 topK=8，Run B 默认 topK=5。 */
+  readonly topK?: number;
+  readonly embedTimeoutMs?: number;
+  readonly qaConcurrency?: number;
+  readonly onProgress?: (completed: number, total: number) => void;
+}
+
+/**
+ * 执行单段对话在指定实验组（Run 0 / Run A / Run B）下的全部 QA 题，
+ * 并返回结构化可审计工件 `ConversationRunArtifact`。
+ */
+export async function runConversationExperiment(
+  options: RunConversationOptions,
+): Promise<ConversationRunArtifact> {
+  const temperature = options.temperature ?? 0;
+  const concurrency = options.qaConcurrency ?? 4;
+  const { sample, runId } = options;
+
+  const qaPromptSha256 = sha256Hex(QA_SYSTEM_PROMPT);
+  const routerPromptSha256 = runId === "B"
+    ? sha256Hex(`${RUN_B_ROUTER_SYSTEM_PROMPT}\n---\n${RUN_B_HOP2_SYSTEM_PROMPT}`)
+    : undefined;
+
+  let completed = 0;
+  let workingCanvasSnapshot: string | undefined;
+
+  if (runId === "0") {
+    // =========================================================================
+    // Run 0：Full-Context 天花板基线（原始全量 Session 直塞，零预生成摘要）
+    // =========================================================================
+    const fullTranscript = formatFullConversationTranscript(sample);
+
+    const records = await mapWithConcurrency(sample.qa, concurrency, async (qa) => {
+      const genBefore = options.ledger.snapshotStageTotals("qa_generate");
+      const t0 = performance.now();
+
+      const answerObj = await withRetry(() =>
+        options.ledger.withStage("qa_generate", () =>
+          options.llmClient.generateStructured({
+            profile: "talker_chat",
+            systemPrompt: QA_SYSTEM_PROMPT,
+            schema: QaAnswerSchema,
+            schemaName: "locomo_qa_answer",
+            temperature,
+            maxOutputTokens: 256,
+            disableReasoning: true,
+            messages: [{
+              role: "user",
+              content: [
+                `Conversation Participants: ${sample.speakerA} and ${sample.speakerB}`,
+                `Latest Conversation Date: ${sample.finalSessionIsoDate}`,
+                "",
+                "=== Full Conversation Transcript ===",
+                fullTranscript,
+                "",
+                `Question: ${qa.question}`,
+              ].join("\n"),
+            }],
+          }),
+        ),
+      );
+
+      const latencyMs = Math.round((performance.now() - t0) * 100) / 100;
+      const genAfter = options.ledger.snapshotStageTotals("qa_generate");
+      completed += 1;
+      options.onProgress?.(completed, sample.qa.length);
+
+      return buildQaRunRecord(qa, "0", answerObj.answer.trim(), {
+        latencyMs,
+        promptTokens: genAfter.promptTokens - genBefore.promptTokens,
+        completionTokens: genAfter.completionTokens - genBefore.completionTokens,
+        step0PromptTokens: 0,
+        step0CompletionTokens: 0,
+        recallEmbedTokens: 0,
+        recallTriggered: false,
+        recallHops: 0,
+        recallTotalLatencyMs: 0,
+        literalFallbackCount: 0,
+        recalledDiaIds: [],
+        recallTraces: [],
+      });
+    });
+
+    return Object.freeze({
+      schemaVersion: 1,
+      sampleId: sample.sampleId,
+      runId,
+      runTag: options.runTag,
+      createdAt: new Date().toISOString(),
+      qaModel: options.qaModelName,
+      embedModel: options.embedModelName,
+      temperature,
+      qaPromptSha256,
+      records: Object.freeze(records),
+      stageCosts: options.ledger.summarize(),
+    });
+  }
+
+  // Run A 与 Run B 均依赖共享冷库底表。
+  if (options.db === undefined) {
+    throw new Error(`Run ${runId} 必须提供已建库的 MemoryDatabase 实例。`);
+  }
+  const sessionId = `locomo:${sample.sampleId}`;
+  const embedTimeoutMs = options.embedTimeoutMs ?? 10_000;
+
+  if (runId === "A") {
+    // =========================================================================
+    // Run A：纯 Substrate 冷库检索消融基线（关闭自由画布，直接召回 Top-K）
+    // =========================================================================
+    const topK = options.topK ?? DEFAULT_RUN_A_TOP_K;
+    const coldStore = new MemoryColdStore(options.db, {
+      embedClient: options.llmClient,
+      embedTimeoutMs,
+      defaultTopK: topK,
+    });
+
+    const records = await mapWithConcurrency(sample.qa, concurrency, async (qa) => {
+      const embedBefore = options.ledger.snapshotStageTotals("qa_recall_embed");
+      const genBefore = options.ledger.snapshotStageTotals("qa_generate");
+      const t0 = performance.now();
+
+      const tRecallStart = performance.now();
+      const recallPayload = await options.ledger.withStage("qa_recall_embed", () =>
+        coldStore.recall({
+          sessionId,
+          query: qa.question,
+          topK,
+        }),
+      );
+      const recallLatencyMs = Math.round((performance.now() - tRecallStart) * 100) / 100;
+      const recalledDiaIds = collectDiaIdsFromNodes(recallPayload.nodes);
+      const traceEntry: RecallTraceEntry = Object.freeze({
+        hop: 1,
+        query: qa.question,
+        mode: recallPayload.mode,
+        latencyMs: recallLatencyMs,
+        nodeIds: Object.freeze(recallPayload.nodes.map((n) => n.nodeId)),
+        recalledDiaIds,
+        recalledCount: recallPayload.nodes.length,
+      });
+
+      const answerObj = await withRetry(() =>
+        options.ledger.withStage("qa_generate", () =>
+          options.llmClient.generateStructured({
+            profile: "talker_chat",
+            systemPrompt: QA_SYSTEM_PROMPT,
+            schema: QaAnswerSchema,
+            schemaName: "locomo_qa_answer",
+            temperature,
+            maxOutputTokens: 256,
+            disableReasoning: true,
+            messages: [{
+              role: "user",
+              content: [
+                `Conversation Participants: ${sample.speakerA} and ${sample.speakerB}`,
+                `Latest Conversation Date: ${sample.finalSessionIsoDate}`,
+                "",
+                "=== Recalled Cold-Store Memory Records ===",
+                formatRecalledNodesForContext(recallPayload.nodes),
+                "",
+                `Question: ${qa.question}`,
+              ].join("\n"),
+            }],
+          }),
+        ),
+      );
+
+      const latencyMs = Math.round((performance.now() - t0) * 100) / 100;
+      const embedAfter = options.ledger.snapshotStageTotals("qa_recall_embed");
+      const genAfter = options.ledger.snapshotStageTotals("qa_generate");
+      completed += 1;
+      options.onProgress?.(completed, sample.qa.length);
+
+      return buildQaRunRecord(qa, "A", answerObj.answer.trim(), {
+        latencyMs,
+        promptTokens: genAfter.promptTokens - genBefore.promptTokens,
+        completionTokens: genAfter.completionTokens - genBefore.completionTokens,
+        step0PromptTokens: 0,
+        step0CompletionTokens: 0,
+        recallEmbedTokens: embedAfter.totalTokens - embedBefore.totalTokens,
+        recallTriggered: true,
+        recallHops: 1,
+        recallTotalLatencyMs: recallLatencyMs,
+        literalFallbackCount: recallPayload.mode === "literal_fallback" ? 1 : 0,
+        recalledDiaIds,
+        recallTraces: [traceEntry],
+      });
+    });
+
+    return Object.freeze({
+      schemaVersion: 1,
+      sampleId: sample.sampleId,
+      runId,
+      runTag: options.runTag,
+      createdAt: new Date().toISOString(),
+      qaModel: options.qaModelName,
+      embedModel: options.ingestion?.embedModel ?? options.embedModelName,
+      temperature,
+      qaPromptSha256,
+      ...(options.ingestion !== undefined ? { ingestion: options.ingestion } : {}),
+      records: Object.freeze(records),
+      stageCosts: options.ledger.summarize(),
+    });
+  }
+
+  // ===========================================================================
+  // Run B：完整 chorus-bot V2 架构
+  // PriorityRuleStore (1 条独立 SYSTEM 规则) + WorkingCanvas + Step 0 路由 +
+  // MemoryRecallExecutor (最多 2 跳显式回忆) + MemoryRecallProjector
+  // ===========================================================================
+  const topK = Math.min(5, Math.max(1, options.topK ?? DEFAULT_RUN_B_TOP_K));
+  const priorityStore = new PriorityRuleStore(options.db);
+  const existingRules = priorityStore.listActiveDirectives(sessionId);
+  if (!existingRules.some((r) => r.source === "SYSTEM" && r.ruleText === RUN_B_SYSTEM_PRIORITY_RULE)) {
+    priorityStore.addRule({
+      sessionId,
+      ruleText: RUN_B_SYSTEM_PRIORITY_RULE,
+      source: "SYSTEM",
+    });
+  }
+  const activeDirectives = priorityStore.listActiveDirectives(sessionId);
+  const priorityBlock = activeDirectives
+    .map((rule, idx) => `${idx + 1}. [${rule.source}] ${rule.ruleText}`)
+    .join("\n");
+
+  const canvasManager = new WorkingCanvasManager(options.db);
+  const currentCanvas = canvasManager.getCurrentSnapshot(sessionId);
+  workingCanvasSnapshot = currentCanvas?.contentMarkdown ?? "";
+
+  const coldStore = new MemoryColdStore(options.db, {
+    embedClient: options.llmClient,
+    embedTimeoutMs,
+    defaultTopK: topK,
+  });
+  const recallExecutor = new MemoryRecallExecutor({
+    coldStore,
+    resolveSessionId: () => sessionId,
+  });
+  const recallProjector = new MemoryRecallProjector({
+    maxNodes: topK,
+    maxSummaryTokens: 600,
+  });
+
+  const records = await mapWithConcurrency(sample.qa, concurrency, async (qa) => {
+    const step0Before = options.ledger.snapshotStageTotals("qa_step0");
+    const embedBefore = options.ledger.snapshotStageTotals("qa_recall_embed");
+    const genBefore = options.ledger.snapshotStageTotals("qa_generate");
+    const t0 = performance.now();
+
+    // 1) Step 0 控制决策：判断 WorkingCanvas 是否已足够直接作答（DIRECT），还是需要显式 memory_recall。
+    const hop1Decision = await withRetry(() =>
+      options.ledger.withStage("qa_step0", () =>
+        options.llmClient.generateStructured({
+          profile: "step0_fast",
+          systemPrompt: RUN_B_ROUTER_SYSTEM_PROMPT,
+          schema: RunBHop1DecisionSchema,
+          schemaName: "locomo_run_b_step0",
+          temperature: 0,
+          maxOutputTokens: 200,
+          disableReasoning: true,
+          messages: [{
+            role: "user",
+            content: JSON.stringify({
+              participants: [sample.speakerA, sample.speakerB],
+              latestConversationDate: sample.finalSessionIsoDate,
+              priorityDirectives: priorityBlock,
+              workingCanvas: workingCanvasSnapshot ?? "",
+              question: qa.question,
+            }),
+          }],
+        }),
+      ),
+    );
+
+    const recallTraces: RecallTraceEntry[] = [];
+    const recalledNodesById = new Map<string, RecalledMemoryNode>();
+    const projectedFacts: string[] = [];
+    let recallTotalLatencyMs = 0;
+    let literalFallbackCount = 0;
+
+    // 2) 若触发显式 memory_recall，执行第 1 跳并在必要时执行第 2 跳多跳回忆。
+    if (hop1Decision.action === "RECALL") {
+      const hop1Query = hop1Decision.query.trim().length > 0 ? hop1Decision.query.trim() : qa.question;
+      const hop1Result = await executeRecallHop({
+        executor: recallExecutor,
+        projector: recallProjector,
+        ledger: options.ledger,
+        actionId: `${qa.qaId}:hop1`,
+        sessionId,
+        query: hop1Query,
+        topK,
+        hop: 1,
+      });
+      recallTraces.push(hop1Result.trace);
+      recallTotalLatencyMs += hop1Result.trace.latencyMs;
+      if (hop1Result.trace.mode === "literal_fallback") literalFallbackCount += 1;
+      for (const node of hop1Result.nodes) {
+        recalledNodesById.set(node.nodeId, node);
+      }
+      projectedFacts.push(...hop1Result.projectedFacts);
+
+      // 第 2 跳决策：阅读首跳召回节点与备注后，自主决定直接作答或改写查询词再追查一次。
+      const hop2Decision = await withRetry(() =>
+        options.ledger.withStage("qa_step0", () =>
+          options.llmClient.generateStructured({
+            profile: "step0_fast",
+            systemPrompt: RUN_B_HOP2_SYSTEM_PROMPT,
+            schema: RunBHop2DecisionSchema,
+            schemaName: "locomo_run_b_hop2",
+            temperature: 0,
+            maxOutputTokens: 200,
+            disableReasoning: true,
+            messages: [{
+              role: "user",
+              content: JSON.stringify({
+                participants: [sample.speakerA, sample.speakerB],
+                latestConversationDate: sample.finalSessionIsoDate,
+                question: qa.question,
+                workingCanvas: workingCanvasSnapshot ?? "",
+                hop1Query,
+                hop1RecalledRecords: formatRecalledNodesForContext(hop1Result.nodes),
+              }),
+            }],
+          }),
+        ),
+      );
+
+      if (
+        hop2Decision.action === "RECALL"
+        && hop2Decision.query.trim().length > 0
+        && hop2Decision.query.trim().toLowerCase() !== hop1Query.toLowerCase()
+      ) {
+        const hop2Query = hop2Decision.query.trim();
+        const hop2Result = await executeRecallHop({
+          executor: recallExecutor,
+          projector: recallProjector,
+          ledger: options.ledger,
+          actionId: `${qa.qaId}:hop2`,
+          sessionId,
+          query: hop2Query,
+          topK,
+          hop: 2,
+        });
+        recallTraces.push(hop2Result.trace);
+        recallTotalLatencyMs += hop2Result.trace.latencyMs;
+        if (hop2Result.trace.mode === "literal_fallback") literalFallbackCount += 1;
+        for (const node of hop2Result.nodes) {
+          recalledNodesById.set(node.nodeId, node);
+        }
+        projectedFacts.push(...hop2Result.projectedFacts);
+      }
+    }
+
+    const mergedRecalledNodes = [...recalledNodesById.values()];
+    const allRecalledDiaIds = collectDiaIdsFromNodes(mergedRecalledNodes);
+
+    // 3) 汇总 PriorityDirectives + WorkingCanvas + 召回的 verifiedFacts 生成最终答复。
+    const answerObj = await withRetry(() =>
+      options.ledger.withStage("qa_generate", () =>
+        options.llmClient.generateStructured({
+          profile: "talker_chat",
+          systemPrompt: QA_SYSTEM_PROMPT,
+          schema: QaAnswerSchema,
+          schemaName: "locomo_qa_answer",
+          temperature,
+          maxOutputTokens: 256,
+          disableReasoning: true,
+          messages: [{
+            role: "user",
+            content: [
+              `Conversation Participants: ${sample.speakerA} and ${sample.speakerB}`,
+              `Latest Conversation Date: ${sample.finalSessionIsoDate}`,
+              "",
+              "=== Priority Directives ===",
+              priorityBlock,
+              "",
+              "=== Working Canvas (Bounded Working Memory) ===",
+              workingCanvasSnapshot && workingCanvasSnapshot.length > 0
+                ? workingCanvasSnapshot
+                : "(Empty working canvas)",
+              ...(mergedRecalledNodes.length > 0
+                ? [
+                    "",
+                    "=== Verified Recalled Facts (Cold Store + Annotations) ===",
+                    formatRecalledNodesForContext(mergedRecalledNodes),
+                  ]
+                : []),
+              ...(projectedFacts.length > 0
+                ? [
+                    "",
+                    "=== Projected Recall Summary ===",
+                    projectedFacts.join("\n"),
+                  ]
+                : []),
+              "",
+              `Question: ${qa.question}`,
+            ].join("\n"),
+          }],
+        }),
+      ),
+    );
+
+    const latencyMs = Math.round((performance.now() - t0) * 100) / 100;
+    const step0After = options.ledger.snapshotStageTotals("qa_step0");
+    const embedAfter = options.ledger.snapshotStageTotals("qa_recall_embed");
+    const genAfter = options.ledger.snapshotStageTotals("qa_generate");
+    completed += 1;
+    options.onProgress?.(completed, sample.qa.length);
+
+    return buildQaRunRecord(qa, "B", answerObj.answer.trim(), {
+      latencyMs,
+      promptTokens: genAfter.promptTokens - genBefore.promptTokens,
+      completionTokens: genAfter.completionTokens - genBefore.completionTokens,
+      step0PromptTokens: step0After.promptTokens - step0Before.promptTokens,
+      step0CompletionTokens: step0After.completionTokens - step0Before.completionTokens,
+      recallEmbedTokens: embedAfter.totalTokens - embedBefore.totalTokens,
+      recallTriggered: recallTraces.length > 0,
+      recallHops: recallTraces.length,
+      recallTotalLatencyMs: Math.round(recallTotalLatencyMs * 100) / 100,
+      literalFallbackCount,
+      recalledDiaIds: allRecalledDiaIds,
+      recallTraces,
+    });
+  });
+
+  return Object.freeze({
+    schemaVersion: 1,
+    sampleId: sample.sampleId,
+    runId,
+    runTag: options.runTag,
+    createdAt: new Date().toISOString(),
+    qaModel: options.qaModelName,
+    embedModel: options.ingestion?.embedModel ?? options.embedModelName,
+    temperature,
+    qaPromptSha256,
+    ...(routerPromptSha256 !== undefined ? { routerPromptSha256 } : {}),
+    ...(options.ingestion !== undefined ? { ingestion: options.ingestion } : {}),
+    workingCanvasSnapshot,
+    records: Object.freeze(records),
+    stageCosts: options.ledger.summarize(),
+  });
+}
+
+async function executeRecallHop(input: {
+  readonly executor: MemoryRecallExecutor;
+  readonly projector: MemoryRecallProjector;
+  readonly ledger: CostLedger;
+  readonly actionId: string;
+  readonly sessionId: string;
+  readonly query: string;
+  readonly topK: number;
+  readonly hop: number;
+}): Promise<{
+  readonly nodes: readonly RecalledMemoryNode[];
+  readonly projectedFacts: readonly string[];
+  readonly trace: RecallTraceEntry;
+}> {
+  const controller = new AbortController();
+  const tStart = performance.now();
+  const update = await input.ledger.withStage("qa_recall_embed", () =>
+    input.executor.runLocalHandler({
+      actionId: input.actionId,
+      toolName: "recall_memories",
+      args: {
+        query: input.query,
+        sessionId: input.sessionId,
+        topK: input.topK,
+      },
+      signal: controller.signal,
+    }),
+  );
+  const latencyMs = Math.round((performance.now() - tStart) * 100) / 100;
+  const payload = update.rawPayload?.["memoryRecall"] as MemoryRecallPayload | undefined;
+  const nodes = payload?.nodes ?? [];
+  const mode = payload?.mode ?? "literal_fallback";
+  const projected = input.projector.projectToFacts(update);
+  const recalledDiaIds = collectDiaIdsFromNodes(nodes);
+
+  return {
+    nodes,
+    projectedFacts: projected.facts,
+    trace: Object.freeze({
+      hop: input.hop,
+      query: input.query,
+      mode,
+      latencyMs,
+      nodeIds: Object.freeze(nodes.map((n) => n.nodeId)),
+      recalledDiaIds,
+      recalledCount: nodes.length,
+    }),
+  };
+}
+
+function buildQaRunRecord(
+  qa: LocomoQaItem,
+  runId: BenchmarkRunId,
+  modelAnswer: string,
+  stats: {
+    readonly latencyMs: number;
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly step0PromptTokens: number;
+    readonly step0CompletionTokens: number;
+    readonly recallEmbedTokens: number;
+    readonly recallTriggered: boolean;
+    readonly recallHops: number;
+    readonly recallTotalLatencyMs: number;
+    readonly literalFallbackCount: number;
+    readonly recalledDiaIds: readonly string[];
+    readonly recallTraces: readonly RecallTraceEntry[];
+  },
+): QaRunRecord {
+  return Object.freeze({
+    qaId: qa.qaId,
+    sampleId: qa.sampleId,
+    index: qa.index,
+    runId,
+    categoryId: qa.categoryId,
+    category: qa.category,
+    question: qa.question,
+    ...(qa.answer !== undefined ? { referenceAnswer: qa.answer } : {}),
+    ...(qa.adversarialAnswer !== undefined ? { adversarialAnswer: qa.adversarialAnswer } : {}),
+    evidenceDiaIds: qa.evidence,
+    modelAnswer,
+    ...stats,
+    recalledDiaIds: Object.freeze([...stats.recalledDiaIds]),
+    recallTraces: Object.freeze([...stats.recallTraces]),
+  });
+}
