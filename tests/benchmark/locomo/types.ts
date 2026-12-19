@@ -38,7 +38,7 @@ export const LOCOMO_STANDARD_CATEGORIES: readonly LocomoCategoryName[] = Object.
 ]);
 
 export type BenchmarkRunId = "0" | "A" | "B";
-export type ConsolidateMode = "session" | "every_n_turns";
+export type ConsolidateMode = "session" | "every_n_turns" | "epoch_fork";
 
 /** 单条规范化后的 LoCoMo 对话轮次（严格不含任何预生成摘要字段）。 */
 export interface LocomoTurn {
@@ -102,6 +102,7 @@ export interface StageCostSummary {
   readonly stage: CostStage;
   readonly calls: number;
   readonly promptTokens: number;
+  readonly cachedPromptTokens?: number;
   readonly completionTokens: number;
   readonly totalTokens: number;
   readonly exactUsageCalls: number;
@@ -176,6 +177,7 @@ export interface ConversationIngestionSummary {
   readonly coldEmbedTokens: number;
   readonly sidecarTokens: {
     readonly promptTokens: number;
+    readonly cachedPromptTokens?: number;
     readonly completionTokens: number;
     readonly totalTokens: number;
   };
@@ -208,8 +210,10 @@ export interface QaRunRecord {
   readonly modelAnswer: string;
   readonly latencyMs: number;
   readonly promptTokens: number;
+  readonly cachedPromptTokens?: number;
   readonly completionTokens: number;
   readonly step0PromptTokens: number;
+  readonly step0CachedPromptTokens?: number;
   readonly step0CompletionTokens: number;
   readonly recallEmbedTokens: number;
   readonly recallTriggered: boolean;
@@ -380,13 +384,17 @@ export interface RunAggregateSummary {
   readonly costs: {
     readonly ingestEmbedTokens: number;
     readonly ingestSidecarPromptTokens: number;
+    readonly ingestSidecarCachedPromptTokens?: number;
     readonly ingestSidecarCompletionTokens: number;
     readonly qaStep0PromptTokens: number;
+    readonly qaStep0CachedPromptTokens?: number;
     readonly qaStep0CompletionTokens: number;
     readonly qaRecallEmbedTokens: number;
     readonly qaGeneratePromptTokens: number;
+    readonly qaGenerateCachedPromptTokens?: number;
     readonly qaGenerateCompletionTokens: number;
     readonly totalPromptTokens: number;
+    readonly totalCachedPromptTokens?: number;
     readonly totalCompletionTokens: number;
     readonly totalEmbedTokens: number;
     readonly estimatedUsd: number;

@@ -94,7 +94,7 @@ export function parseLocomoCliArgs(argv: readonly string[]): LocomoCliArgs {
         "  --runs 0,A,B                  要运行的对照组（默认 0,A,B）",
         "  --conversations <N|ids>       前 N 段对话（如 2 跑 Pilot）或逗号分隔 sample_id 列表",
         "  --sample-ids <ids>            逗号分隔的精确 sample_id 白名单（例如 conv-42,conv-47）",
-        "  --consolidate session|turn    画布整理粒度：session（默认）或 turn（every_n_turns）",
+        "  --consolidate session|turn|epoch_fork  画布整理粒度：session（默认）、turn（every_n_turns）或 epoch_fork（V2.2 整段 Epoch 同模型整理）",
         "  --resume                      启用 SQLite 建库与每对话 QA 产物断点续跑",
         "  --dual-judge                  启用异构第二裁判对分层抽样 200 题交叉盲评（需配置 LOCOMO_SECONDARY_JUDGE_*）",
         "  --out <dir>                   报告与原始工件输出目录",
@@ -124,7 +124,13 @@ export function parseLocomoCliArgs(argv: readonly string[]): LocomoCliArgs {
       i += 1;
     } else if (arg === "--consolidate" && next !== undefined) {
       const v = next.trim().toLowerCase();
-      consolidateMode = v === "turn" || v === "every_n_turns" ? "every_n_turns" : "session";
+      if (v === "epoch_fork" || v === "epoch-fork" || v === "epoch") {
+        consolidateMode = "epoch_fork";
+      } else if (v === "turn" || v === "every_n_turns") {
+        consolidateMode = "every_n_turns";
+      } else {
+        consolidateMode = "session";
+      }
       i += 1;
     } else if (arg === "--resume") {
       resume = true;

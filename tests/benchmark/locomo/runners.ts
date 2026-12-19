@@ -671,8 +671,10 @@ export async function runConversationExperiment(
       return buildQaRunRecord(qa, "B", perQa.answerObj.answer.trim(), {
         latencyMs,
         promptTokens: genUsage.promptTokens,
+        ...(genUsage.cachedPromptTokens > 0 ? { cachedPromptTokens: genUsage.cachedPromptTokens } : {}),
         completionTokens: genUsage.completionTokens,
         step0PromptTokens: step0Usage.promptTokens,
+        ...(step0Usage.cachedPromptTokens > 0 ? { step0CachedPromptTokens: step0Usage.cachedPromptTokens } : {}),
         step0CompletionTokens: step0Usage.completionTokens,
         recallEmbedTokens: embedUsage.totalTokens,
         recallTriggered: perQa.recallTraces.length > 0,
@@ -760,8 +762,10 @@ function buildQaRunRecord(
   stats: {
     readonly latencyMs: number;
     readonly promptTokens: number;
+    readonly cachedPromptTokens?: number;
     readonly completionTokens: number;
     readonly step0PromptTokens: number;
+    readonly step0CachedPromptTokens?: number;
     readonly step0CompletionTokens: number;
     readonly recallEmbedTokens: number;
     readonly recallTriggered: boolean;

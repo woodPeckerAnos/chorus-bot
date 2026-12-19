@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import type { LlmClient } from "@chorus-bot/llm";
+import type { LlmClient, LlmMessage } from "@chorus-bot/llm";
 import {
+  CacheSafeForkConsolidator,
   estimateCanvasTokens,
   MemoryDatabase,
   MemorySidecar,
@@ -24,6 +25,52 @@ import type {
 export const DEFAULT_COLD_WINDOW_SIZE = 6;
 export const MIN_TAIL_WINDOW_TURNS = 2;
 export const DEFAULT_EMBED_BATCH_SIZE = 16;
+
+/** V2.2 `--consolidate epoch_fork` 默认物理分块阈值：每 Epoch 至多 6000 估算 Token 或 5 个 Session。 */
+export const DEFAULT_EPOCH_FORK_MAX_TOKENS = 6_000;
+export const DEFAULT_EPOCH_FORK_MAX_SESSIONS = 5;
+
+const LOCOMO_EPOCH_FORK_STATIC_PERSONA = [
+  "You are the shared talker and working-memory consolidator for Chorus Bot.",
+  "Always preserve exact names, dates, places, numbers, and chronological updates grounded strictly in the verbatim conversation history.",
+  "Never fabricate details not present in the conversation.",
+].join("\n\n");
+
+/**
+ * 将按时间升序排列的 LoCoMo Session 连续归并成若干 Epoch（纯物理阈值：Token 上限或 Session 数上限，加末次边界）。
+ * 每个 Epoch 至少包含 1 个 Session，保证完整原文零截断。
+ */
+export function groupSessionsIntoEpochs(
+  sessions: readonly LocomoSession[],
+  options?: {
+    readonly maxTokens?: number;
+    readonly maxSessions?: number;
+  },
+): readonly (readonly LocomoSession[])[] {
+  const maxTokens = Math.max(500, Math.floor(options?.maxTokens ?? DEFAULT_EPOCH_FORK_MAX_TOKENS));
+  const maxSessions = Math.max(1, Math.floor(options?.maxSessions ?? DEFAULT_EPOCH_FORK_MAX_SESSIONS));
+  const epochs: LocomoSession[][] = [];
+  let current: LocomoSession[] = [];
+  let currentTokens = 0;
+
+  for (const session of sessions) {
+    const sessionTokens = estimateCanvasTokens(formatLocomoSessionBlock(session));
+    const wouldExceed =
+      current.length > 0
+      && (current.length >= maxSessions || currentTokens + sessionTokens > maxTokens);
+    if (wouldExceed) {
+      epochs.push(current);
+      current = [];
+      currentTokens = 0;
+    }
+    current.push(session);
+    currentTokens += sessionTokens;
+  }
+  if (current.length > 0) {
+    epochs.push(current);
+  }
+  return epochs;
+}
 
 /**
  * 仅在 LoCoMo benchmark 缓存 SQLite 中创建的断点元数据表（零生产 schema 污染）。
@@ -347,6 +394,7 @@ export async function ingestLocomoConversation(
   let coldEmbedCalls = existingMeta?.cold_embed_calls ?? 0;
   let coldEmbedTokens = existingMeta?.cold_embed_tokens ?? 0;
   let sidecarPromptTokens = existingMeta?.sidecar_prompt_tokens ?? 0;
+  let sidecarCachedPromptTokens = 0;
   let sidecarCompletionTokens = existingMeta?.sidecar_completion_tokens ?? 0;
   let v2CanvasStats: V2CanvasIngestionStats | undefined =
     existingMeta?.v2_canvas_stats_json != null
@@ -486,32 +534,52 @@ export async function ingestLocomoConversation(
       let archivedBySidecarCount = 0;
       let annotatedBySidecarCount = 0;
       const turnInterval = Math.max(1, Math.floor(options.turnConsolidateInterval ?? DEFAULT_COLD_WINDOW_SIZE));
+      let canvasTelemetryOverride: ReturnType<MemorySidecar["getCanvasTelemetry"]> | undefined;
 
-      for (const session of sample.sessions) {
-        // 历史时间注入：每次整理前将可控时钟拨至当前 Session 的 ISO eventTime。
-        currentClock = new Date(session.isoDateTime);
+      if (consolidateMode === "epoch_fork") {
+        // =====================================================================
+        // V2.2 同模型 Cache-Safe Fork 整段 Epoch 全局整理：
+        // 将每段对话按连续 Epoch（默认每 6000 估算 Token 或每 5 个 Session，加末次边界）
+        // 直接以完整 Epoch 原文送入同模型（talker_chat），复用 V2.1.3a 的
+        // WorkingCanvasManager（seal_and_fork / forkCarryOverMaxTokens / 三口径 [meter]），
+        // 严禁写入 archiveNodes（共享同一份阶段 1 无损冷库）。
+        // =====================================================================
+        const forkConsolidator = new CacheSafeForkConsolidator({
+          llmClient: options.llmClient,
+          canvasManager: sidecar.canvasManager,
+          coldStore: sidecar.coldStore,
+          database: db,
+          now: () => currentClock,
+          onCanvasWarning: (warning) => {
+            warnings.push(warning);
+          },
+          onExtractionError: (error) => {
+            warnings.push(`extraction_error: ${error instanceof Error ? error.message : String(error)}`);
+          },
+        });
 
-        const chunksToConsolidate: readonly (readonly LocomoTurn[])[] =
-          consolidateMode === "session"
-            ? [session.turns]
-            : chunkTurns(session.turns, turnInterval);
+        const epochs = groupSessionsIntoEpochs(sample.sessions);
+        for (let epochIdx = 0; epochIdx < epochs.length; epochIdx += 1) {
+          const epochSessions = epochs[epochIdx]!;
+          const lastSession = epochSessions[epochSessions.length - 1]!;
+          currentClock = new Date(lastSession.isoDateTime);
 
-        for (const chunk of chunksToConsolidate) {
-          if (chunk.length === 0) continue;
           const prevHash = sidecar.canvasManager.getCurrentSnapshot(sessionId)?.sha256Hash ?? sha256("");
+          const epochMessages: LlmMessage[] = epochSessions.map((session) => ({
+            role: "user",
+            content: formatLocomoSessionBlock(session),
+          }));
 
-          // 仅如实附带当前会话的客观日期时间戳与双人完整原话（保持英文中性，不强加模板或中文偏置）。
-          const userPayload = [
-            `Session Timestamp: ${session.isoDate} (${session.isoDateTime})`,
-            `Session: ${session.sessionId} (${sample.speakerA} & ${sample.speakerB})`,
-            ...chunk.map(formatLocomoTurn),
-          ].join("\n");
-
-          const commitResult = await options.ledger.withStage("ingest_sidecar", async () => {
-            return await sidecar.onTurnCommitted({
+          const forkRes = await options.ledger.withStage("ingest_sidecar", async () => {
+            return await forkConsolidator.consolidate({
               sessionId,
-              userText: userPayload,
-              actualBotSpokenText: "",
+              stablePrefix: {
+                cacheableSystemPrefix: LOCOMO_EPOCH_FORK_STATIC_PERSONA,
+                messages: epochMessages,
+              },
+              triggerSeq: epochIdx + 1,
+              triggerReason: "locomo_epoch_fork",
+              disableArchiveNodes: true,
             });
           });
 
@@ -523,26 +591,76 @@ export async function ingestLocomoConversation(
             sha256ChangedCount += 1;
           }
 
-          const memPatch = commitResult["memory"] as {
-            readonly archivedNodeIds?: readonly string[];
-            readonly annotatedNodeIds?: readonly string[];
-            readonly canvasOutcome?: CanvasEditOutcome;
-          } | undefined;
-          archivedBySidecarCount += memPatch?.archivedNodeIds?.length ?? 0;
-          annotatedBySidecarCount += memPatch?.annotatedNodeIds?.length ?? 0;
+          archivedBySidecarCount += forkRes.archivedNodeIds.length;
+          annotatedBySidecarCount += forkRes.annotatedNodeIds.length;
 
-          // 按互斥分类累加 5 类编辑归因计数；双组安全阀重试/翻页计数直接读取 sidecar.getCanvasTelemetry 权威口径。
-          const outcome = memPatch?.canvasOutcome ?? (nextHash === prevHash ? "intentionalNoOp" : "applied");
+          const outcome = forkRes.canvasOutcome;
           if (outcome === "applied") appliedCount += 1;
           else if (outcome === "intentionalNoOp") intentionalNoOpCount += 1;
           else if (outcome === "hardLimitRollback") hardLimitRollbackCount += 1;
           else if (outcome === "replaceMiss") replaceMissCount += 1;
           else if (outcome === "schemaFallback") schemaFallbackCount += 1;
         }
+        canvasTelemetryOverride = forkConsolidator.getCanvasTelemetry(sessionId);
+      } else {
+        for (const session of sample.sessions) {
+          // 历史时间注入：每次整理前将可控时钟拨至当前 Session 的 ISO eventTime。
+          currentClock = new Date(session.isoDateTime);
+
+          const chunksToConsolidate: readonly (readonly LocomoTurn[])[] =
+            consolidateMode === "session"
+              ? [session.turns]
+              : chunkTurns(session.turns, turnInterval);
+
+          for (const chunk of chunksToConsolidate) {
+            if (chunk.length === 0) continue;
+            const prevHash = sidecar.canvasManager.getCurrentSnapshot(sessionId)?.sha256Hash ?? sha256("");
+
+            // 仅如实附带当前会话的客观日期时间戳与双人完整原话（保持英文中性，不强加模板或中文偏置）。
+            const userPayload = [
+              `Session Timestamp: ${session.isoDate} (${session.isoDateTime})`,
+              `Session: ${session.sessionId} (${sample.speakerA} & ${sample.speakerB})`,
+              ...chunk.map(formatLocomoTurn),
+            ].join("\n");
+
+            const commitResult = await options.ledger.withStage("ingest_sidecar", async () => {
+              return await sidecar.onTurnCommitted({
+                sessionId,
+                userText: userPayload,
+                actualBotSpokenText: "",
+              });
+            });
+
+            totalConsolidations += 1;
+            const nextHash = sidecar.canvasManager.getCurrentSnapshot(sessionId)?.sha256Hash ?? sha256("");
+            if (nextHash === prevHash) {
+              sha256StableCount += 1;
+            } else {
+              sha256ChangedCount += 1;
+            }
+
+            const memPatch = commitResult["memory"] as {
+              readonly archivedNodeIds?: readonly string[];
+              readonly annotatedNodeIds?: readonly string[];
+              readonly canvasOutcome?: CanvasEditOutcome;
+            } | undefined;
+            archivedBySidecarCount += memPatch?.archivedNodeIds?.length ?? 0;
+            annotatedBySidecarCount += memPatch?.annotatedNodeIds?.length ?? 0;
+
+            // 按互斥分类累加 5 类编辑归因计数；双组安全阀重试/翻页计数直接读取 sidecar.getCanvasTelemetry 权威口径。
+            const outcome = memPatch?.canvasOutcome ?? (nextHash === prevHash ? "intentionalNoOp" : "applied");
+            if (outcome === "applied") appliedCount += 1;
+            else if (outcome === "intentionalNoOp") intentionalNoOpCount += 1;
+            else if (outcome === "hardLimitRollback") hardLimitRollbackCount += 1;
+            else if (outcome === "replaceMiss") replaceMissCount += 1;
+            else if (outcome === "schemaFallback") schemaFallbackCount += 1;
+          }
+        }
       }
 
       const sidecarAfter = options.ledger.snapshotStageTotals("ingest_sidecar");
       sidecarPromptTokens = sidecarAfter.promptTokens - sidecarBefore.promptTokens;
+      sidecarCachedPromptTokens = sidecarAfter.cachedPromptTokens - sidecarBefore.cachedPromptTokens;
       sidecarCompletionTokens = sidecarAfter.completionTokens - sidecarBefore.completionTokens;
 
       // 从不可变快照表直接审计画布 COMPACT 次数、安全阀硬越界次数与最终 Token/字符规模。
@@ -571,7 +689,7 @@ export async function ingestLocomoConversation(
       const finalCanvasTokens = finalSnapshot === undefined
         ? 0
         : (finalSnapshot.estimatedTokens ?? estimateCanvasTokens(finalSnapshot.contentMarkdown));
-      const canvasTelemetry = sidecar.getCanvasTelemetry(sessionId);
+      const canvasTelemetry = canvasTelemetryOverride ?? sidecar.getCanvasTelemetry(sessionId);
 
       v2CanvasStats = Object.freeze({
         consolidateMode,
@@ -682,6 +800,7 @@ export async function ingestLocomoConversation(
       coldEmbedTokens,
       sidecarTokens: Object.freeze({
         promptTokens: sidecarPromptTokens,
+        ...(sidecarCachedPromptTokens > 0 ? { cachedPromptTokens: sidecarCachedPromptTokens } : {}),
         completionTokens: sidecarCompletionTokens,
         totalTokens: sidecarPromptTokens + sidecarCompletionTokens,
       }),

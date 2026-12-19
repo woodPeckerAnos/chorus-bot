@@ -72,10 +72,10 @@ async function main() {
   });
 
   // 每次调用独立收集 usage（兼顾 router 级回调与请求级回调）。
-  let lastObservedUsage: LlmUsage | undefined;
+  const observedUsages: LlmUsage[] = [];
   router.setUsageObserver((event) => {
     if (event.profile === "talker_chat") {
-      lastObservedUsage = event.usage;
+      observedUsages.push(event.usage);
     }
   });
 
@@ -139,7 +139,7 @@ async function main() {
         forbidGuessingFacts: false,
       };
 
-      lastObservedUsage = undefined;
+      const usageCountBefore = observedUsages.length;
       const t0 = performance.now();
       let replyText = "";
       for await (const chunk of talker.streamReply({
@@ -152,7 +152,9 @@ async function main() {
         replyText += chunk;
       }
       const elapsedMs = Math.round(performance.now() - t0);
-      const usage = lastObservedUsage;
+      const usage = observedUsages.length > usageCountBefore
+        ? observedUsages[observedUsages.length - 1]
+        : undefined;
       const promptTokens = usage?.inputTokens ?? 0;
       const cachedPromptTokens = usage?.cachedPromptTokens ?? 0;
       const hitRate = computeCacheHitRate(usage);

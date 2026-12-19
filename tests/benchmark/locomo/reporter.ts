@@ -198,17 +198,24 @@ export function buildReportFromArtifacts(options: BuildReportOptions): LocomoBen
     const ingestSidecarPromptTokens = runId === "B"
       ? runArtifacts.reduce((sum, a) => sum + (a.ingestion?.sidecarTokens.promptTokens ?? 0), 0)
       : 0;
+    const ingestSidecarCachedPromptTokens = runId === "B"
+      ? runArtifacts.reduce((sum, a) => sum + (a.ingestion?.sidecarTokens.cachedPromptTokens ?? 0), 0)
+      : 0;
     const ingestSidecarCompletionTokens = runId === "B"
       ? runArtifacts.reduce((sum, a) => sum + (a.ingestion?.sidecarTokens.completionTokens ?? 0), 0)
       : 0;
 
     const qaStep0PromptTokens = allRecords.reduce((sum, r) => sum + r.step0PromptTokens, 0);
+    const qaStep0CachedPromptTokens = allRecords.reduce((sum, r) => sum + (r.step0CachedPromptTokens ?? 0), 0);
     const qaStep0CompletionTokens = allRecords.reduce((sum, r) => sum + r.step0CompletionTokens, 0);
     const qaRecallEmbedTokens = allRecords.reduce((sum, r) => sum + r.recallEmbedTokens, 0);
     const qaGeneratePromptTokens = allRecords.reduce((sum, r) => sum + r.promptTokens, 0);
+    const qaGenerateCachedPromptTokens = allRecords.reduce((sum, r) => sum + (r.cachedPromptTokens ?? 0), 0);
     const qaGenerateCompletionTokens = allRecords.reduce((sum, r) => sum + r.completionTokens, 0);
 
     const totalPromptTokens = ingestSidecarPromptTokens + qaStep0PromptTokens + qaGeneratePromptTokens;
+    const totalCachedPromptTokens =
+      ingestSidecarCachedPromptTokens + qaStep0CachedPromptTokens + qaGenerateCachedPromptTokens;
     const totalCompletionTokens =
       ingestSidecarCompletionTokens + qaStep0CompletionTokens + qaGenerateCompletionTokens;
     const totalEmbedTokens = ingestEmbedTokens + qaRecallEmbedTokens;
@@ -246,13 +253,17 @@ export function buildReportFromArtifacts(options: BuildReportOptions): LocomoBen
       costs: Object.freeze({
         ingestEmbedTokens,
         ingestSidecarPromptTokens,
+        ...(ingestSidecarCachedPromptTokens > 0 ? { ingestSidecarCachedPromptTokens } : {}),
         ingestSidecarCompletionTokens,
         qaStep0PromptTokens,
+        ...(qaStep0CachedPromptTokens > 0 ? { qaStep0CachedPromptTokens } : {}),
         qaStep0CompletionTokens,
         qaRecallEmbedTokens,
         qaGeneratePromptTokens,
+        ...(qaGenerateCachedPromptTokens > 0 ? { qaGenerateCachedPromptTokens } : {}),
         qaGenerateCompletionTokens,
         totalPromptTokens,
+        ...(totalCachedPromptTokens > 0 ? { totalCachedPromptTokens } : {}),
         totalCompletionTokens,
         totalEmbedTokens,
         estimatedUsd,

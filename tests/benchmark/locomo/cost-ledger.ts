@@ -105,6 +105,7 @@ export function calculateUsdCost(
 
 interface HttpCapturedUsage {
   readonly promptTokens: number;
+  readonly cachedPromptTokens: number;
   readonly completionTokens: number;
   readonly totalTokens: number;
   readonly model?: string;
@@ -113,6 +114,7 @@ interface HttpCapturedUsage {
 interface StageAccumulator {
   calls: number;
   promptTokens: number;
+  cachedPromptTokens: number;
   completionTokens: number;
   totalTokens: number;
   exactUsageCalls: number;
@@ -128,6 +130,7 @@ interface ActiveStageContext {
 export interface ScopedStageTotals {
   readonly calls: number;
   readonly promptTokens: number;
+  readonly cachedPromptTokens: number;
   readonly completionTokens: number;
   readonly totalTokens: number;
 }
@@ -135,6 +138,7 @@ export interface ScopedStageTotals {
 interface MutableScopedTotals {
   calls: number;
   promptTokens: number;
+  cachedPromptTokens: number;
   completionTokens: number;
   totalTokens: number;
   exactUsageCalls: number;
@@ -198,6 +202,7 @@ export class CostLedger {
         return {
           calls: acc?.calls ?? 0,
           promptTokens: acc?.promptTokens ?? 0,
+          cachedPromptTokens: acc?.cachedPromptTokens ?? 0,
           completionTokens: acc?.completionTokens ?? 0,
           totalTokens: acc?.totalTokens ?? 0,
         };
@@ -210,6 +215,7 @@ export class CostLedger {
             stage,
             calls: acc.calls,
             promptTokens: acc.promptTokens,
+            ...(acc.cachedPromptTokens > 0 ? { cachedPromptTokens: acc.cachedPromptTokens } : {}),
             completionTokens: acc.completionTokens,
             totalTokens: acc.totalTokens,
             exactUsageCalls: acc.exactUsageCalls,
@@ -247,6 +253,7 @@ export class CostLedger {
   public recordCall(input: {
     readonly stage: CostStage;
     readonly promptTokens: number;
+    readonly cachedPromptTokens?: number;
     readonly completionTokens: number;
     readonly latencyMs: number;
     readonly exact: boolean;
@@ -257,6 +264,7 @@ export class CostLedger {
       acc = {
         calls: 0,
         promptTokens: 0,
+        cachedPromptTokens: 0,
         completionTokens: 0,
         totalTokens: 0,
         exactUsageCalls: 0,
@@ -266,9 +274,11 @@ export class CostLedger {
       this.#stages.set(input.stage, acc);
     }
     const prompt = Math.max(0, Math.round(input.promptTokens));
+    const cachedPrompt = Math.max(0, Math.round(input.cachedPromptTokens ?? 0));
     const completion = Math.max(0, Math.round(input.completionTokens));
     acc.calls += 1;
     acc.promptTokens += prompt;
+    acc.cachedPromptTokens += cachedPrompt;
     acc.completionTokens += completion;
     acc.totalTokens += prompt + completion;
     if (input.exact) {
@@ -290,6 +300,7 @@ export class CostLedger {
           scoped = {
             calls: 0,
             promptTokens: 0,
+            cachedPromptTokens: 0,
             completionTokens: 0,
             totalTokens: 0,
             exactUsageCalls: 0,
@@ -300,6 +311,7 @@ export class CostLedger {
         }
         scoped.calls += 1;
         scoped.promptTokens += prompt;
+        scoped.cachedPromptTokens += cachedPrompt;
         scoped.completionTokens += completion;
         scoped.totalTokens += prompt + completion;
         if (input.exact) {
@@ -342,9 +354,13 @@ export class CostLedger {
             const promptTokens = Number(usage["prompt_tokens"] ?? 0);
             const completionTokens = Number(usage["completion_tokens"] ?? 0);
             const totalTokens = Number(usage["total_tokens"] ?? (promptTokens + completionTokens));
+            const details = usage["prompt_tokens_details"] as Record<string, unknown> | undefined;
+            const rawCached = usage["prompt_cache_hit_tokens"] ?? details?.["cached_tokens"] ?? 0;
+            const cachedPromptTokens = Number.isFinite(Number(rawCached)) ? Math.max(0, Number(rawCached)) : 0;
             if (Number.isFinite(promptTokens) && Number.isFinite(completionTokens)) {
               store.httpUsage = {
                 promptTokens,
+                cachedPromptTokens,
                 completionTokens,
                 totalTokens: Number.isFinite(totalTokens) ? totalTokens : promptTokens + completionTokens,
                 ...(model !== undefined ? { model } : {}),
@@ -367,6 +383,7 @@ export class CostLedger {
         stage,
         calls: acc.calls,
         promptTokens: acc.promptTokens,
+        ...(acc.cachedPromptTokens > 0 ? { cachedPromptTokens: acc.cachedPromptTokens } : {}),
         completionTokens: acc.completionTokens,
         totalTokens: acc.totalTokens,
         exactUsageCalls: acc.exactUsageCalls,
@@ -399,6 +416,7 @@ export class CostLedger {
   public snapshotStageTotals(stage: CostStage): {
     readonly calls: number;
     readonly promptTokens: number;
+    readonly cachedPromptTokens: number;
     readonly completionTokens: number;
     readonly totalTokens: number;
   } {
@@ -406,6 +424,7 @@ export class CostLedger {
     return {
       calls: acc?.calls ?? 0,
       promptTokens: acc?.promptTokens ?? 0,
+      cachedPromptTokens: acc?.cachedPromptTokens ?? 0,
       completionTokens: acc?.completionTokens ?? 0,
       totalTokens: acc?.totalTokens ?? 0,
     };
@@ -461,6 +480,7 @@ export class CostTrackingLlmClient implements LlmClient {
         this.#ledger.recordCall({
           stage,
           promptTokens: store.httpUsage.promptTokens,
+          cachedPromptTokens: store.httpUsage.cachedPromptTokens,
           completionTokens: store.httpUsage.completionTokens,
           latencyMs,
           exact: true,
@@ -495,6 +515,7 @@ export class CostTrackingLlmClient implements LlmClient {
         this.#ledger.recordCall({
           stage,
           promptTokens: store.httpUsage.promptTokens,
+          cachedPromptTokens: store.httpUsage.cachedPromptTokens,
           completionTokens: store.httpUsage.completionTokens,
           latencyMs,
           exact: true,
@@ -518,11 +539,38 @@ export class CostTrackingLlmClient implements LlmClient {
     const stage = this.#ledger.currentStage ?? inferDefaultStage(request.profile);
     const t0 = performance.now();
     let collected = "";
-    for await (const chunk of this.#inner.streamChat(request)) {
+    let observedUsage: {
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly cachedPromptTokens?: number;
+    } | undefined;
+    const forwardedRequest: StreamChatRequest = {
+      ...request,
+      onUsage: (usage) => {
+        observedUsage = usage;
+        request.onUsage?.(usage);
+      },
+    };
+    for await (const chunk of this.#inner.streamChat(forwardedRequest)) {
       collected += chunk;
       yield chunk;
     }
     const latencyMs = performance.now() - t0;
+    if (
+      observedUsage !== undefined
+      && observedUsage.inputTokens !== undefined
+      && observedUsage.outputTokens !== undefined
+    ) {
+      this.#ledger.recordCall({
+        stage,
+        promptTokens: observedUsage.inputTokens,
+        cachedPromptTokens: observedUsage.cachedPromptTokens ?? 0,
+        completionTokens: observedUsage.outputTokens,
+        latencyMs,
+        exact: true,
+      });
+      return;
+    }
     const promptText = [
       request.cacheableSystemPrefix,
       request.prioritySystemContext ?? "",
