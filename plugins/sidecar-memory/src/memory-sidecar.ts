@@ -10,7 +10,7 @@ import { MemoryDatabase } from "./memory-db.js";
 import { MissRecallAuditor } from "./miss-recall-auditor.js";
 import { PragmaticTelemetryTracker } from "./pragmatic-telemetry.js";
 import { PriorityRuleStore } from "./priority-rule-store.js";
-import { preprocessForMemory } from "./text.js";
+import { estimateCanvasTokens, preprocessForMemory } from "./text.js";
 import type {
   CanvasEditOutcome,
   CanvasSessionTelemetry,
@@ -20,15 +20,19 @@ import type {
 } from "./types.js";
 import {
   CanvasEditOpSchema,
+  renderArchivedChaptersIndex,
   WorkingCanvasManager,
   type WorkingCanvasLimits,
 } from "./working-canvas-manager.js";
 
-/** 安全阀超限原地收缩的默认最大重试次数（V2.1.3 收敛为 1 次，失败后立即转入翻页交接，消灭无效拉锯）。 */
+/** 安全阀超限原地收缩的默认最大重试次数（收敛为 1 次，失败后转入翻页交接，消灭无效拉锯）。 */
 export const DEFAULT_MAX_IN_PLACE_SHRINK_RETRIES = 1;
 
 /** @deprecated 兼容旧导出，等价于 `DEFAULT_MAX_IN_PLACE_SHRINK_RETRIES`。 */
 export const DEFAULT_MAX_SAFETY_RETRIES = DEFAULT_MAX_IN_PLACE_SHRINK_RETRIES;
+
+/** 注入给模型参考的近期已封存章节目录条数上限（避免长会话目录在 prompt 中无界重复）。 */
+export const RECENT_ARCHIVED_CHAPTERS_CONTEXT_LIMIT = 6;
 
 /**
  * Autonomous 记忆整理计划 Schema（严格零语义分类枚举、零修订原因枚举）。
@@ -108,7 +112,7 @@ const SealAndForkOpSchema = z.object({
 });
 
 /**
- * 安全阀翻页交接（`safetyValveFork`）专用输出校验器：
+ * 翻页交接与轻装精简重试（`chorus_canvas_fork`）专用输出校验器：
  * - 首选格式：`{"canvasEdits":[{"op":"seal_and_fork","chapterSummary":"...","carryOverMarkdown":"..."}]}`；
  * - 容错格式：若模型在 `json_object` 模式下直接顶层输出 `{"op":"seal_and_fork","chapterSummary":"...","carryOverMarkdown":"..."}`
  *   （或用 `type` 代替 `op`），自动归一化为单元素 `canvasEdits` 数组，彻底消灭非必要的解析失败。
@@ -151,10 +155,11 @@ interface MutableCanvasSessionTelemetry {
   hardLimitRollback: number;
   replaceMiss: number;
   schemaFallback: number;
-  safetyValveRetryCount: number;
-  safetyValveRescuedCount: number;
+  inPlaceShrinkRetryTriggered: number;
+  inPlaceShrinkRetryRescued: number;
+  safetyValveForkTriggered: number;
+  safetyValveForkRescued: number;
   voluntaryForkCount: number;
-  safetyValveForkCount: number;
 }
 
 interface SafetyValveApplyOutcome {
@@ -168,42 +173,68 @@ interface SafetyValveApplyOutcome {
   readonly canvasVersion: number;
   readonly prevTokens: number;
   readonly nextTokens: number;
-  readonly safetyValveRetries: number;
-  readonly safetyValveRescued: boolean;
+  /** 本轮原地收缩重试触发次数（0..maxInPlaceShrinkRetries）。 */
+  readonly inPlaceShrinkRetryTriggered: number;
+  /** 本轮原地收缩重试成功救回次数（0 或 1，恒 <= inPlaceShrinkRetryTriggered）。 */
+  readonly inPlaceShrinkRetryRescued: number;
+  /** 本轮安全阀翻页接管/轻装重试触发次数（0 或 1）。 */
+  readonly safetyValveForkTriggered: number;
+  /** 本轮安全阀翻页接管/轻装重试成功救回次数（0 或 1，恒 <= safetyValveForkTriggered）。 */
+  readonly safetyValveForkRescued: number;
   readonly receipt: string;
 }
 
+/** 构造翻页成功后的客观释放量回执，例如：`forked Ch.3 (1910 -> 640 tokens, freed 1270 tokens)`。 */
+function formatForkReceipt(chapterIndex: number, prevTokens: number, nextTokens: number, suffix = ""): string {
+  const freed = prevTokens - nextTokens;
+  const freedLabel = freed >= 0 ? `freed ${freed} tokens` : `delta +${Math.abs(freed)} tokens`;
+  return `forked Ch.${chapterIndex} (${prevTokens} -> ${nextTokens} tokens, ${freedLabel})${suffix}`;
+}
+
+/** 提取最近 N 条已封存章节（若总数不足 N 条则返回全量），供模型看清 `Ch.K` 覆盖边界、避免套娃重复摘要。 */
+function selectRecentArchivedChapters(
+  chapters: readonly WorkingCanvasChapter[],
+  limit: number = RECENT_ARCHIVED_CHAPTERS_CONTEXT_LIMIT,
+): readonly { readonly chapterIndex: number; readonly summary: string }[] {
+  const slice = chapters.length > limit ? chapters.slice(-limit) : chapters;
+  return slice.map((ch) => ({
+    chapterIndex: ch.chapterIndex,
+    summary: ch.summary,
+  }));
+}
+
 /**
- * 生成 Freehand 风格的单行客观系统 Meter，如实汇报：
- * - 当前活跃页 Token 与舒适水位占比（`active_page_tokens`）及安全阀上限；
- * - 已封存历史章节数（`archived_chapters`）；
- * - 冷库无损原始节点数（`cold_store`）；
- * - 上一轮编辑结果回执（`last_edit`）。
+ * 生成 Freehand 风格的三口径单行客观系统 Meter，同时如实汇报：
+ * - `active_page`：当前活跃页本体 Token、舒适目标、安全阀上限与翻页新页起步物理上限；
+ * - `archived_index`：上方只读章节目录区的 Token 占用与已封存章节数；
+ * - `total_projection`：复合投影总 Token 占用（让模型直观感知目录 + 活跃页的总体量）；
+ * - `cold_store`：冷库无损原始节点数；
+ * - `last_edit`：上一轮客观编辑/翻页释放量回执。
  * 纯客观数值与事实反馈，不包含任何机械指令或增删规则清单。
  */
 function formatCanvasMeterLine(input: {
   readonly activePageTokens: number;
   readonly targetTokens: number;
   readonly hardLimitTokens: number;
+  readonly forkCarryOverMaxTokens: number;
+  readonly archivedIndexTokens: number;
   readonly archivedChapterCount: number;
+  readonly totalProjectionTokens: number;
   readonly coldStoreNodeCount: number;
   readonly lastEditReceipt: string;
 }): string {
-  const pct = input.targetTokens > 0
-    ? Math.round((input.activePageTokens / input.targetTokens) * 100)
-    : 0;
-  return `[meter] active_page_tokens: ${input.activePageTokens} / ${input.targetTokens} target (${pct}%, safety_valve: ${input.hardLimitTokens}) | archived_chapters: ${input.archivedChapterCount} | cold_store: ${input.coldStoreNodeCount} nodes | last_edit: ${input.lastEditReceipt}`;
+  return `[meter] active_page: ${input.activePageTokens} / ${input.targetTokens} target (valve: ${input.hardLimitTokens}, fork_start_limit: ${input.forkCarryOverMaxTokens}) | archived_index: ${input.archivedIndexTokens} tokens (${input.archivedChapterCount} chapters) | total_projection: ${input.totalProjectionTokens} tokens | cold_store: ${input.coldStoreNodeCount} nodes | last_edit: ${input.lastEditReceipt}`;
 }
 
 /**
- * 构造 Autonomous Memory Planner 系统提示词（Freehand 范式 + V2.1.3 `seal_and_fork` 写满翻页通道）。
+ * 构造 Autonomous Memory Planner 系统提示词（Freehand 范式 + V2.1.3a 轻装 `seal_and_fork` 通道）。
  *
  * 设计约束：
  * 1. 语言中性：自然保持与输入对话一致的语言；
  * 2. 对称原语：提供 `append` / `replace` / `rewrite` / `seal_and_fork`，显式给出精确字段名以防止 `json_object` 键名漂移；
- * 3. 主动放权：如实说明 `cold_store` 与 `working_canvas_chapters` 均为无损归档，当模型判断当前活跃页拥挤、
- *    难以原地精炼或对话进入新阶段时，可随时主动调用 `seal_and_fork` 封存旧页并开启干净新一页；
- * 4. 严格零机械规则：不写死“必须保留/删除哪些类别内容”或“必须压缩至 <= targetTokens”。
+ * 3. 消除“全文搬家”偏置：不给任何语义删除规则清单，仅客观澄清物理架构事实——旧页会无损归档至 `working_canvas_chapters`、
+ *    其摘要会固定在顶部只读目录、底层冷库保留全部原始记录；`carryOverMarkdown` 是新页的轻装起步（物理起步上限 `forkCarryOverMaxTokens`），
+ *    无需把旧页全文搬家复制过来；`chapterSummary` 只概括自上一封存章之后本页新增的时间跨度与核心进展，不重复复述之前已封存章节。
  */
 function buildPlannerSystemPrompt(limits: WorkingCanvasLimits, overSoftLimit: boolean): string {
   const lines = [
@@ -211,19 +242,19 @@ function buildPlannerSystemPrompt(limits: WorkingCanvasLimits, overSoftLimit: bo
     "Maintain three things: (1) update the bounded Active Working Canvas (`canvasEdits`), (2) archive durable details to the immutable cold store (`archiveNodes`), and (3) append non-destructive annotations to existing cold-store nodes when facts evolve or need clarification (`annotateNodes`).",
     "Language: naturally write and maintain the Working Canvas, chapter summaries, archived notes, and annotations in the same language as the input conversation (do not translate an English conversation into Chinese, or vice versa).",
     "Output strictly valid JSON matching this exact schema (do NOT rename keys):",
-    '{"canvasEdits":[{"op":"append","newText":"..."} | {"op":"replace","oldText":"exact substring from currentCanvas.markdown","newText":"..."} | {"op":"rewrite","content":"full reorganized active-page markdown"} | {"op":"seal_and_fork","chapterSummary":"1-2 objective sentences with time span & key themes for the chapter index","carryOverMarkdown":"fresh active-page markdown carrying core context, open threads, and this turn\'s updates"}],"referencedNodeIdsToAdd":["nodeId"],"archiveNodes":[{"content":"...","evidenceQuote":"verbatim substring from userText","contextBrief":"optional","eventTime":"optional","corroboratesNodeId":"optional"}],"annotateNodes":[{"targetNodeId":"existingNodeId","note":"evolution/clarification note"}]}',
+    '{"canvasEdits":[{"op":"append","newText":"..."} | {"op":"replace","oldText":"exact substring from currentCanvas.markdown","newText":"..."} | {"op":"rewrite","content":"full reorganized active-page markdown"} | {"op":"seal_and_fork","chapterSummary":"1-2 objective sentences covering ONLY the incremental time span & developments since the last archived chapter","carryOverMarkdown":"fresh light active-page start (<= fork_start_limit tokens) without copying the full old page"}],"referencedNodeIdsToAdd":["nodeId"],"archiveNodes":[{"content":"...","evidenceQuote":"verbatim substring from userText","contextBrief":"optional","eventTime":"optional","corroboratesNodeId":"optional"}],"annotateNodes":[{"targetNodeId":"existingNodeId","note":"evolution/clarification note"}]}',
     "Field reminders: `append` and `replace` use `newText`; `rewrite` uses `content` (replacing ONLY the current active page atomically); `seal_and_fork` uses exact fields `op` (\"seal_and_fork\"), `chapterSummary`, and `carryOverMarkdown`; `replace.oldText` must match `currentCanvas.markdown` verbatim (any `archivedChapters` are read-only and cannot be targeted by `replace`); `annotateNodes` uses `targetNodeId`.",
     "Never fabricate facts the user did not say: every `archiveNodes[i].evidenceQuote` must be a verbatim contiguous substring of `userText` (never bot replies or quoted blocks).",
     "Skip pure filler, jokes, or meta-chatter about the bot with no lasting value; output empty arrays [] when nothing warrants an update.",
-    "Workspace, chapter archive & cold-store boundary: the immutable cold store losslessly preserves all timestamped verbatim records (`cold_store` count in `meter`), and any sealed canvas pages are preserved losslessly in the immutable chapter archive (`archived_chapters` count in `meter`, summarized read-only in `archivedChapters`). The Active Working Canvas (`currentCanvas.markdown`) is a finite active page whose structure is completely free-form. Whenever you judge that the active page is getting crowded, difficult to refine in place, or the conversation is entering a new phase, you may freely use `seal_and_fork` to seal the current active page losslessly into the chapter archive and start a clean new active page.",
-    `Objective meter reference: active page comfortable target ${limits.targetTokens} tokens | soft pressure watermark ${limits.softLimitTokens} tokens | physical safety valve ${limits.hardLimitTokens} tokens (applies only to the active page). All valid edits within ${limits.hardLimitTokens} tokens are accepted as-is; only edits exceeding the ${limits.hardLimitTokens}-token safety valve trigger an in-place trim retry followed by a page-fork handoff if still over limit.`,
-    "Check `meter` in the user payload for live `active_page_tokens`, `archived_chapters`, `cold_store` readings, and `last_edit` feedback from the previous turn.",
+    `Workspace, chapter archive & cold-store architecture: the immutable cold store losslessly preserves all timestamped verbatim records (\`cold_store\` count in \`meter\`) retrievable via \`memory_recall\`. When you invoke \`seal_and_fork\`, the current active page is losslessly archived into \`working_canvas_chapters\` and its \`chapterSummary\` is pinned automatically in the read-only \`Archived Chapters\` index at the top of the canvas. Therefore, \`carryOverMarkdown\` is a light fresh start for the new active page (physical start ceiling: ${limits.forkCarryOverMaxTokens} tokens) — there is no need to copy the full previous page over. Write \`chapterSummary\` strictly for the incremental time span and developments added on this page after the latest entry in \`archivedChapters\`, without repeating earlier chapters.`,
+    `Objective meter reference: active page comfortable target ${limits.targetTokens} tokens | soft pressure watermark ${limits.softLimitTokens} tokens | physical safety valve ${limits.hardLimitTokens} tokens | new-page fork start limit ${limits.forkCarryOverMaxTokens} tokens. All valid edits within ${limits.hardLimitTokens} tokens are accepted as-is; valid \`seal_and_fork\` transitions require \`carryOverMarkdown <= ${limits.forkCarryOverMaxTokens}\` tokens so each new page frees at least half of its growth headroom.`,
+    "Check `meter` in the user payload for live `active_page`, `archived_index`, `total_projection`, `cold_store`, and `last_edit` readings, and check `archivedChapters` (recent archived chapters) to see what time span is already indexed.",
     "Priority-layer directives are managed separately by the system guardrail; you have no write access to them and need not duplicate them on the canvas.",
     "If `missedRecallCandidates` is present in the input, the user corrected or reiterated an older cold-store record not covered by the canvas: promote the relevant clue onto the active canvas and include its `nodeId` in `referencedNodeIdsToAdd`.",
   ];
   if (overSoftLimit) {
     lines.push(
-      `[Capacity Meter Notice] The active working canvas page is currently above the soft pressure watermark (${limits.softLimitTokens} tokens; comfortable target ${limits.targetTokens} tokens; physical safety valve ${limits.hardLimitTokens} tokens). All full timestamped records remain safely preserved in the cold store; you may either reorganize the active page in place with \`rewrite\` or losslessly seal this page and start a clean new page with \`seal_and_fork\` whenever you judge it helpful.`,
+      `[Capacity Meter Notice] The active working canvas page is currently above the soft pressure watermark (${limits.softLimitTokens} tokens; comfortable target ${limits.targetTokens} tokens; physical safety valve ${limits.hardLimitTokens} tokens; fork start limit ${limits.forkCarryOverMaxTokens} tokens). All full timestamped records remain safely preserved in the cold store; you may either reorganize the active page in place with \`rewrite\` or losslessly seal this page and start a light new page (<= ${limits.forkCarryOverMaxTokens} tokens) with \`seal_and_fork\`.`,
     );
   }
   return lines.join("\n");
@@ -234,7 +265,7 @@ function buildPlannerSystemPrompt(limits: WorkingCanvasLimits, overSoftLimit: bo
  *
  * 三层物理隔离：
  * - Priority 层（`priorityRules`）：仅允许显式确定性 CRUD，异步整理器无写权限；
- * - Autonomous 层（`canvasManager` + `pragmatics` + `missAuditor`）：无枚举自由有界画布（含 `seal_and_fork` 独立章节归档）
+ * - Autonomous 层（`canvasManager` + `pragmatics` + `missAuditor`）：无枚举自由有界画布（含轻装 `seal_and_fork` 独立章节归档）
  *   + 零 LLM 客观语用遥测 + 漏检冷库反查；
  * - Substrate 层（`coldStore`）：不可变冷库 + 非破坏性备注 + 在线 Embedding RRF 混合检索与平滑字面降级。
  */
@@ -259,7 +290,7 @@ export class MemorySidecar implements CognitiveSidecar {
   readonly #recentRecalls = new Map<string, readonly RecalledMemoryNode[]>();
   /** 记录每个会话上一轮画布编辑的客观回执，供下一轮 `[meter]` 透出给模型。 */
   readonly #lastEditReceipt = new Map<string, string>();
-  /** 会话级自由画布累计结果归因、安全阀重试与翻页遥测。 */
+  /** 会话级自由画布累计结果归因、原地收缩重试与安全阀翻页遥测。 */
   readonly #sessionTelemetry = new Map<string, MutableCanvasSessionTelemetry>();
   #disposed = false;
 
@@ -295,8 +326,11 @@ export class MemorySidecar implements CognitiveSidecar {
   }
 
   /**
-   * 读取指定会话的自由画布累计遥测快照（5 类互斥结果计数 + 安全阀原地重试/救回 + 主动/兜底翻页与已封存章节数）。
-   * `chapterCount` 直接从 `working_canvas_chapters` 实时读取，保证与持久化存储 100% 一致。
+   * 读取指定会话的自由画布累计遥测快照：
+   * - 5 类互斥结果归因；
+   * - 原地收缩重试（`inPlaceShrinkRetryTriggered` / `inPlaceShrinkRetryRescued`）；
+   * - 安全阀翻页接管（`safetyValveForkTriggered` / `safetyValveForkRescued`）；
+   * - `chapterCount` 直接从 `working_canvas_chapters` 实时读取，保证与持久化存储 100% 一致。
    */
   public getCanvasTelemetry(sessionId: string): CanvasSessionTelemetry {
     const chapterCount = this.#disposed ? 0 : this.canvasManager.getChapterCount(sessionId);
@@ -310,6 +344,10 @@ export class MemorySidecar implements CognitiveSidecar {
         hardLimitRollback: 0,
         replaceMiss: 0,
         schemaFallback: 0,
+        inPlaceShrinkRetryTriggered: 0,
+        inPlaceShrinkRetryRescued: 0,
+        safetyValveForkTriggered: 0,
+        safetyValveForkRescued: 0,
         safetyValveRetryCount: 0,
         safetyValveRescuedCount: 0,
         chapterCount,
@@ -318,8 +356,22 @@ export class MemorySidecar implements CognitiveSidecar {
       });
     }
     return Object.freeze({
-      ...stats,
+      totalTurns: stats.totalTurns,
+      applied: stats.applied,
+      compactApplied: stats.compactApplied,
+      intentionalNoOp: stats.intentionalNoOp,
+      hardLimitRollback: stats.hardLimitRollback,
+      replaceMiss: stats.replaceMiss,
+      schemaFallback: stats.schemaFallback,
+      inPlaceShrinkRetryTriggered: stats.inPlaceShrinkRetryTriggered,
+      inPlaceShrinkRetryRescued: stats.inPlaceShrinkRetryRescued,
+      safetyValveForkTriggered: stats.safetyValveForkTriggered,
+      safetyValveForkRescued: stats.safetyValveForkRescued,
+      safetyValveRetryCount: stats.inPlaceShrinkRetryTriggered,
+      safetyValveRescuedCount: stats.inPlaceShrinkRetryRescued,
       chapterCount,
+      voluntaryForkCount: stats.voluntaryForkCount,
+      safetyValveForkCount: stats.safetyValveForkRescued,
     });
   }
 
@@ -374,8 +426,8 @@ export class MemorySidecar implements CognitiveSidecar {
    * 1) 原始轮次落盘；
    * 2) 前置清洗 + 零 LLM 语用遥测更新；
    * 3) 漏检冷库反查；
-   * 4) 异步自主整理（冷库归档 / 非破坏性备注 / 自由画布编辑 + 主动 `seal_and_fork` + 安全阀原地重试与翻页交接兜底）；
-   * 5) 产出带互斥归因（`canvasOutcome`）与翻页遥测的最新 V2 投影补丁供内核与评测消费。
+   * 4) 异步自主整理（冷库归档 / 非破坏性备注 / 自由画布编辑 + 轻装 `seal_and_fork` + 安全阀原地重试与翻页交接兜底）；
+   * 5) 产出带互斥归因（`canvasOutcome`）与独立双组安全阀遥测的最新 V2 投影补丁供内核与评测消费。
    */
   public async onTurnCommitted(input: {
     sessionId: string;
@@ -406,6 +458,10 @@ export class MemorySidecar implements CognitiveSidecar {
     const activeTokensBefore = activePageBefore?.activeTokens ?? 0;
     const activeCharsBefore = activePageBefore?.activeChars ?? 0;
     const chaptersBefore = activePageBefore?.chapters ?? this.canvasManager.listChapters(input.sessionId);
+    const archivedIndexTokensBefore = activePageBefore?.archivedIndexTokens
+      ?? (chaptersBefore.length > 0 ? estimateCanvasTokens(renderArchivedChaptersIndex(chaptersBefore)) : 0);
+    const totalProjectionTokensBefore = activePageBefore?.totalProjectionTokens
+      ?? (activeTokensBefore + archivedIndexTokensBefore);
     const overSoftLimitBefore = activeTokensBefore > this.canvasManager.limits.softLimitTokens;
 
     if (activeMarkdownBefore.length > 0) {
@@ -423,10 +479,11 @@ export class MemorySidecar implements CognitiveSidecar {
       this.#recordSessionTelemetry(input.sessionId, {
         outcome: "intentionalNoOp",
         isCompact: false,
-        safetyValveRetries: 0,
-        safetyValveRescued: false,
+        inPlaceShrinkRetryTriggered: 0,
+        inPlaceShrinkRetryRescued: 0,
+        safetyValveForkTriggered: 0,
+        safetyValveForkRescued: 0,
         voluntaryForked: false,
-        safetyValveForked: false,
       });
       return this.#buildCommitResult(input.sessionId, {
         turnId: currentSeq,
@@ -441,6 +498,10 @@ export class MemorySidecar implements CognitiveSidecar {
         safetyValveForked: false,
         chapterCount: chaptersBefore.length,
         canvasOutcome: "intentionalNoOp",
+        inPlaceShrinkRetryTriggered: 0,
+        inPlaceShrinkRetryRescued: 0,
+        safetyValveForkTriggered: 0,
+        safetyValveForkRescued: 0,
         safetyValveRetries: 0,
         safetyValveRescued: false,
         missedAuditCount: 0,
@@ -468,8 +529,10 @@ export class MemorySidecar implements CognitiveSidecar {
     let chapterCount = chaptersBefore.length;
     let canvasVersion = activePageBefore?.canvasVersion ?? 0;
     let canvasOutcome: CanvasEditOutcome = "intentionalNoOp";
-    let safetyValveRetries = 0;
-    let safetyValveRescued = false;
+    let inPlaceShrinkRetryTriggered = 0;
+    let inPlaceShrinkRetryRescued = 0;
+    let safetyValveForkTriggered = 0;
+    let safetyValveForkRescued = 0;
 
     if (this.#llmClient !== undefined && !(this.#extractionSignal?.aborted ?? false)) {
       const coldStoreNodeCount = this.#countColdStoreNodes(input.sessionId);
@@ -479,6 +542,8 @@ export class MemorySidecar implements CognitiveSidecar {
           activePageMarkdown: activeMarkdownBefore,
           activePageTokens: activeTokensBefore,
           activePageChars: activeCharsBefore,
+          archivedIndexTokens: archivedIndexTokensBefore,
+          totalProjectionTokens: totalProjectionTokensBefore,
           archivedChapters: chaptersBefore,
           overSoftLimit: overSoftLimitBefore,
           coldStoreNodeCount,
@@ -523,8 +588,8 @@ export class MemorySidecar implements CognitiveSidecar {
           }
         }
 
-        // 3. 自由画布编辑（弹性区内一律落盘；支持主动 `seal_and_fork`；
-        //    撞破安全阀 hardLimitTokens 时执行 1 次原地收缩重试，仍超限则由 `safetyValveFork` 接管翻页交接）。
+        // 3. 自由画布编辑（弹性区内一律落盘；轻装 `seal_and_fork` 受 `forkCarryOverMaxTokens` 护栏保护；
+        //    超限时走独立计数的原地收缩重试或翻页轻装重试/接管）。
         const nodeRefsToAdd = [
           ...plan.referencedNodeIdsToAdd,
           ...archivedNodeIds,
@@ -551,8 +616,10 @@ export class MemorySidecar implements CognitiveSidecar {
           safetyValveForked = applied.safetyValveForked;
           chapterCount = applied.chapterCount;
           canvasOutcome = applied.outcome;
-          safetyValveRetries = applied.safetyValveRetries;
-          safetyValveRescued = applied.safetyValveRescued;
+          inPlaceShrinkRetryTriggered = applied.inPlaceShrinkRetryTriggered;
+          inPlaceShrinkRetryRescued = applied.inPlaceShrinkRetryRescued;
+          safetyValveForkTriggered = applied.safetyValveForkTriggered;
+          safetyValveForkRescued = applied.safetyValveForkRescued;
           this.#lastEditReceipt.set(input.sessionId, applied.receipt);
         } else {
           // 模型主动返回空编辑：若存在新引用冷库节点 ID，静默挂接而不递增版本号。
@@ -584,10 +651,11 @@ export class MemorySidecar implements CognitiveSidecar {
     this.#recordSessionTelemetry(input.sessionId, {
       outcome: canvasOutcome,
       isCompact: canvasCompacted,
-      safetyValveRetries,
-      safetyValveRescued,
+      inPlaceShrinkRetryTriggered,
+      inPlaceShrinkRetryRescued,
+      safetyValveForkTriggered,
+      safetyValveForkRescued,
       voluntaryForked,
-      safetyValveForked,
     });
 
     // 若画布本轮新增了线索，基于最新活跃页本体补录一次本轮语用遥测。
@@ -617,8 +685,12 @@ export class MemorySidecar implements CognitiveSidecar {
       safetyValveForked,
       chapterCount,
       canvasOutcome,
-      safetyValveRetries,
-      safetyValveRescued,
+      inPlaceShrinkRetryTriggered,
+      inPlaceShrinkRetryRescued,
+      safetyValveForkTriggered,
+      safetyValveForkRescued,
+      safetyValveRetries: inPlaceShrinkRetryTriggered,
+      safetyValveRescued: inPlaceShrinkRetryRescued > 0,
       missedAuditCount: missedCandidates.length,
     });
   }
@@ -637,6 +709,8 @@ export class MemorySidecar implements CognitiveSidecar {
     readonly activePageMarkdown: string;
     readonly activePageTokens: number;
     readonly activePageChars: number;
+    readonly archivedIndexTokens: number;
+    readonly totalProjectionTokens: number;
     readonly archivedChapters: readonly WorkingCanvasChapter[];
     readonly overSoftLimit: boolean;
     readonly coldStoreNodeCount: number;
@@ -655,27 +729,25 @@ export class MemorySidecar implements CognitiveSidecar {
       activePageTokens: input.activePageTokens,
       targetTokens: limits.targetTokens,
       hardLimitTokens: limits.hardLimitTokens,
+      forkCarryOverMaxTokens: limits.forkCarryOverMaxTokens,
+      archivedIndexTokens: input.archivedIndexTokens,
       archivedChapterCount: input.archivedChapters.length,
+      totalProjectionTokens: input.totalProjectionTokens,
       coldStoreNodeCount: input.coldStoreNodeCount,
       lastEditReceipt: input.lastEditReceipt,
     });
+    const recentChapters = selectRecentArchivedChapters(input.archivedChapters);
 
-    // `meter` 置于载荷首字段，确保模型第一眼看到客观活跃页水位、已封存章节数、冷库节点数与上轮编辑回执。
-    // `currentCanvas.markdown` 严格仅含当前活跃页本体；已封存章节单独放在只读字段 `archivedChapters` 中。
+    // `meter` 置于载荷首字段；附带最近至多 6 条只读 `archivedChapters` 供模型看清 `Ch.K` 已覆盖的时间边界。
     const payload: Record<string, unknown> = {
       meter: meterLine,
       sessionTimestamp: nowIso,
       coldStoreNodeCount: input.coldStoreNodeCount,
       archivedChapterCount: input.archivedChapters.length,
+      archivedIndexTokens: input.archivedIndexTokens,
+      totalProjectionTokens: input.totalProjectionTokens,
       lastEditReceipt: input.lastEditReceipt,
-      ...(input.archivedChapters.length > 0
-        ? {
-            archivedChapters: input.archivedChapters.map((ch) => ({
-              chapterIndex: ch.chapterIndex,
-              summary: ch.summary,
-            })),
-          }
-        : {}),
+      ...(recentChapters.length > 0 ? { archivedChapters: recentChapters } : {}),
       currentCanvas: {
         pageNumber: input.archivedChapters.length + 1,
         markdown: input.activePageMarkdown,
@@ -686,6 +758,7 @@ export class MemorySidecar implements CognitiveSidecar {
         targetTokens: limits.targetTokens,
         softLimitTokens: limits.softLimitTokens,
         hardLimitTokens: limits.hardLimitTokens,
+        forkCarryOverMaxTokens: limits.forkCarryOverMaxTokens,
         overSoftLimit: input.overSoftLimit,
       },
       userText: input.ownUtterance,
@@ -718,7 +791,6 @@ export class MemorySidecar implements CognitiveSidecar {
       schemaName: "chorus_autonomous_memory_plan",
       messages: [{ role: "user", content: JSON.stringify(payload) }],
       temperature: 0,
-      // 预留足够输出预算（>= 4096）以容纳逼近安全阀（2000 tokens）的完整 rewrite / seal_and_fork，避免中途截断触发 schemaFallback。
       maxOutputTokens: Math.max(4_096, limits.hardLimitTokens * 2),
       disableReasoning: true,
       ...(this.#extractionSignal !== undefined ? { signal: this.#extractionSignal } : {}),
@@ -727,22 +799,25 @@ export class MemorySidecar implements CognitiveSidecar {
   }
 
   /**
-   * 落盘画布编辑，并在撞破物理安全阀 `hardLimitTokens` 时执行两级自救：
+   * 落盘画布编辑，并在超限时执行口径清晰、两组独立计数的两级自救：
    *
-   * 1. **常规路径（`<= hardLimitTokens`）**：
-   *    - 普通编辑直接落盘；
-   *    - 若模型主动使用了 `seal_and_fork`，在单事务内封存旧活跃页并开启新页，计入 `voluntaryForkCount`。
-   * 2. **一级自救——原地收缩重试（默认 `maxInPlaceShrinkRetries = 1` 次，`chorus_canvas_compaction`）**：
-   *    - 仅当首轮是常规编辑超限时执行（若首轮已是 `seal_and_fork` 超限，则直接进入翻页交接重试）；
-   *    - 把超限候选草稿全文、当前估算 Token 与精确超额 Token 递回模型，允许模型返回精简 `rewrite` 或主动 `seal_and_fork`。
-   * 3. **二级自救——安全阀翻页接管（1 次 `safetyValveFork` / `chorus_canvas_fork`）**：
-   *    - 当原地收缩重试仍超限且当前存在非空旧活跃页时，不再直接回滚丢弃本轮会话；
-   *    - 明确告知模型底座将把当前活跃页无损封存为第 `K` 章，请直接输出 `seal_and_fork`，给出 1–2 句 `chapterSummary`
-   *      和包含核心背景、未完结线索与本轮最新进展的精简 `carryOverMarkdown`；
-   *    - 成功落盘后记为 `applied` 与 `safetyValveForkCount += 1`（`hardLimitRollback = 0`）。
-   * 4. **终极安全回滚**：
-   *    - 仅当翻页交接请求仍解析失败或 `carryOverMarkdown` 依然超过 `hardLimitTokens` 时，
-   *      SQLite 事务回滚零脏写（绝不残留空章节），并计入 `hardLimitRollback`。
+   * 1. **直接命中**：
+   *    - 常规编辑 `<= hardLimitTokens`：直接落盘；
+   *    - 模型主动 `seal_and_fork` 且 `carryOverMarkdown <= forkCarryOverMaxTokens`：单事务原子封页开新页，计入 `voluntaryForkCount`，
+   *      并在 `last_edit` 给出 `forked Ch.K (old -> new tokens, freed delta tokens)` 回执；
+   *    - `duplicate_chapter_rejected`：防重守卫拦截同源快照/同哈希重复封章，返回 `intentionalNoOp` 与清晰回执；
+   *    - `old_text_not_found`：返回 `replaceMiss`。
+   * 2. **路径 A——主动 `seal_and_fork` 触发 `fork_carry_over_limit_exceeded`**：
+   *    - 不计入原地收缩重试；直接进入 **1 次轻装精简重试（`chorus_canvas_fork`）**，
+   *      将模型刚写的 `carryOverMarkdown` 草稿与精确超额量（`carry_over: X tokens, new_page_start_limit: Y tokens, over_by: Z tokens`）反馈给模型；
+   *    - 计入 `safetyValveForkTriggered = 1`，重试成功则 `safetyValveForkRescued = 1`；仍超限则回滚零脏写并记为 `hardLimitRollback`。
+   * 3. **路径 B——常规编辑触发 `hard_limit_exceeded`**：
+   *    - 一级自救：最多 `maxInPlaceShrinkRetries`（默认 1）次原地收缩重试（`chorus_canvas_compaction`），
+   *      每次实际调用累加 `inPlaceShrinkRetryTriggered += 1`；仅当原地收缩直接救回（含 `rewrite` 救回或模型在收缩重试中主动 `seal_and_fork` 成功）时累加对应救回计数；
+   *    - 二级自救：若原地收缩重试仍超限且存在非空旧页，发起 **1 次安全阀翻页接管（`chorus_canvas_fork`）**，
+   *      计入 `safetyValveForkTriggered += 1`；若翻页交接返回的 `carryOverMarkdown` 首次超过 `forkCarryOverMaxTokens`，
+   *      给予最多 **1 次**带超限 `carryOverMarkdown` 草稿与精确超额量的轻装精简重试；
+   *    - 成功则 `safetyValveForkRescued = 1`（恒满足 `rescued <= triggered`）；仍超限或解析失败则整体回滚零脏写并计入 `hardLimitRollback`。
    */
   async #applyCanvasWithSafetyValveRetry(input: {
     readonly sessionId: string;
@@ -778,8 +853,10 @@ export class MemorySidecar implements CognitiveSidecar {
           canvasVersion: first.snapshot.canvasVersion,
           prevTokens: first.prevTokens,
           nextTokens: first.nextTokens,
-          safetyValveRetries: 0,
-          safetyValveRescued: false,
+          inPlaceShrinkRetryTriggered: 0,
+          inPlaceShrinkRetryRescued: 0,
+          safetyValveForkTriggered: 0,
+          safetyValveForkRescued: 0,
           receipt: `intentionalNoOp (unchanged at ${first.nextTokens} tokens)`,
         };
       }
@@ -796,9 +873,11 @@ export class MemorySidecar implements CognitiveSidecar {
           canvasVersion: first.snapshot.canvasVersion,
           prevTokens: first.prevTokens,
           nextTokens: first.nextTokens,
-          safetyValveRetries: 0,
-          safetyValveRescued: false,
-          receipt: `applied_fork (sealed Ch.${chIdx}, active_page: ${first.nextTokens} tokens)`,
+          inPlaceShrinkRetryTriggered: 0,
+          inPlaceShrinkRetryRescued: 0,
+          safetyValveForkTriggered: 0,
+          safetyValveForkRescued: 0,
+          receipt: formatForkReceipt(chIdx, first.prevTokens, first.nextTokens),
         };
       }
       return {
@@ -812,8 +891,10 @@ export class MemorySidecar implements CognitiveSidecar {
         canvasVersion: first.snapshot.canvasVersion,
         prevTokens: first.prevTokens,
         nextTokens: first.nextTokens,
-        safetyValveRetries: 0,
-        safetyValveRescued: false,
+        inPlaceShrinkRetryTriggered: 0,
+        inPlaceShrinkRetryRescued: 0,
+        safetyValveForkTriggered: 0,
+        safetyValveForkRescued: 0,
         receipt: `applied (${first.prevTokens} -> ${first.nextTokens} tokens)`,
       };
     }
@@ -833,18 +914,133 @@ export class MemorySidecar implements CognitiveSidecar {
         canvasVersion: input.currentCanvasVersion,
         prevTokens: input.currentTokens,
         nextTokens: input.currentTokens,
-        safetyValveRetries: 0,
-        safetyValveRescued: false,
+        inPlaceShrinkRetryTriggered: 0,
+        inPlaceShrinkRetryRescued: 0,
+        safetyValveForkTriggered: 0,
+        safetyValveForkRescued: 0,
         receipt: `replaceMiss (oldText not found in current active page; unchanged at ${input.currentTokens} tokens — use exact substring, rewrite, or seal_and_fork)`,
       };
     }
 
-    // 触发物理安全阀：无可用 LLM 或处于停机中止状态时直接回滚。
+    if (first.reason === "duplicate_chapter_rejected") {
+      this.#reportCanvasWarning(
+        `Canvas seal_and_fork rejected (duplicate_chapter_rejected by ${first.duplicateBy}, existing Ch.${first.existingChapterIndex}).`,
+      );
+      return {
+        outcome: "intentionalNoOp",
+        changed: false,
+        isCompact: false,
+        forked: false,
+        voluntaryForked: false,
+        safetyValveForked: false,
+        chapterCount: input.existingChapters.length,
+        canvasVersion: input.currentCanvasVersion,
+        prevTokens: input.currentTokens,
+        nextTokens: input.currentTokens,
+        inPlaceShrinkRetryTriggered: 0,
+        inPlaceShrinkRetryRescued: 0,
+        safetyValveForkTriggered: 0,
+        safetyValveForkRescued: 0,
+        receipt: `duplicate_chapter_skipped (already archived as Ch.${first.existingChapterIndex}; unchanged at ${input.currentTokens} tokens)`,
+      };
+    }
+
     const limits = this.canvasManager.limits;
-    if (
-      this.#llmClient === undefined
-      || (this.#extractionSignal?.aborted ?? false)
-    ) {
+    const canCallLlm = this.#llmClient !== undefined && !(this.#extractionSignal?.aborted ?? false);
+
+    // =========================================================================
+    // 路径 A：模型主动 `seal_and_fork` 但 `carryOverMarkdown` 超过新页起步物理上限
+    // 给予最多 1 次带超限草稿与精确超额量的轻装精简重试；不混计入原地收缩重试。
+    // =========================================================================
+    if (first.reason === "fork_carry_over_limit_exceeded") {
+      if (!canCallLlm) {
+        this.#reportCanvasWarning(
+          `Canvas seal_and_fork exceeded forkCarryOverMaxTokens (${first.proposedTokens}/${first.limitTokens}, over_by ${first.overByTokens}); rolled back.`,
+        );
+        return {
+          outcome: "hardLimitRollback",
+          changed: false,
+          isCompact: false,
+          forked: false,
+          voluntaryForked: false,
+          safetyValveForked: false,
+          chapterCount: input.existingChapters.length,
+          canvasVersion: input.currentCanvasVersion,
+          prevTokens: input.currentTokens,
+          nextTokens: input.currentTokens,
+          inPlaceShrinkRetryTriggered: 0,
+          inPlaceShrinkRetryRescued: 0,
+          safetyValveForkTriggered: 0,
+          safetyValveForkRescued: 0,
+          receipt: `hardLimitRollback (carry_over ${first.proposedTokens} > fork_start_limit ${first.limitTokens}, over_by ${first.overByTokens}; rolled back to ${input.currentTokens} tokens)`,
+        };
+      }
+
+      const slimRetry = await this.#runForkCarryOverSlimRetry({
+        sessionId: input.sessionId,
+        referencedNodeIdsToAdd: input.referencedNodeIdsToAdd,
+        triggerSeq: input.triggerSeq,
+        existingChapters: input.existingChapters,
+        pageToSealMarkdown: input.currentCanvasMarkdown,
+        latestTurnText: input.latestTurnText,
+        actualBotSpokenText: input.actualBotSpokenText,
+        overLimitCarryOverMarkdown: first.attemptedContent,
+        attemptedChapterSummary: first.attemptedChapterSummary,
+        proposedTokens: first.proposedTokens,
+        limitTokens: first.limitTokens,
+        overByTokens: first.overByTokens,
+      });
+
+      if (slimRetry.ok && slimRetry.changed) {
+        const chIdx = slimRetry.sealedChapter?.chapterIndex ?? slimRetry.chapterCount;
+        return {
+          outcome: "applied",
+          changed: true,
+          isCompact: false,
+          forked: slimRetry.forked,
+          voluntaryForked: false,
+          safetyValveForked: slimRetry.forked,
+          chapterCount: slimRetry.chapterCount,
+          canvasVersion: slimRetry.snapshot.canvasVersion,
+          prevTokens: slimRetry.prevTokens,
+          nextTokens: slimRetry.nextTokens,
+          inPlaceShrinkRetryTriggered: 0,
+          inPlaceShrinkRetryRescued: 0,
+          safetyValveForkTriggered: 1,
+          safetyValveForkRescued: 1,
+          receipt: formatForkReceipt(chIdx, slimRetry.prevTokens, slimRetry.nextTokens, " [after light-start trim]"),
+        };
+      }
+
+      const lastProposed = !slimRetry.ok && slimRetry.reason === "fork_carry_over_limit_exceeded"
+        ? slimRetry.proposedTokens
+        : first.proposedTokens;
+      this.#reportCanvasWarning(
+        `Canvas seal_and_fork light-start retry exhausted (last carry_over ${lastProposed}/${limits.forkCarryOverMaxTokens} tokens); rolled back with zero dirty chapters.`,
+      );
+      return {
+        outcome: "hardLimitRollback",
+        changed: false,
+        isCompact: false,
+        forked: false,
+        voluntaryForked: false,
+        safetyValveForked: false,
+        chapterCount: input.existingChapters.length,
+        canvasVersion: input.currentCanvasVersion,
+        prevTokens: input.currentTokens,
+        nextTokens: input.currentTokens,
+        inPlaceShrinkRetryTriggered: 0,
+        inPlaceShrinkRetryRescued: 0,
+        safetyValveForkTriggered: 1,
+        safetyValveForkRescued: 0,
+        receipt: `hardLimitRollback (carry_over ${lastProposed} > fork_start_limit ${limits.forkCarryOverMaxTokens} after 1 light-start retry; rolled back to ${input.currentTokens} tokens)`,
+      };
+    }
+
+    // =========================================================================
+    // 路径 B：常规编辑触发 `hard_limit_exceeded`
+    // =========================================================================
+    if (!canCallLlm) {
       this.#reportCanvasWarning(
         `Canvas edit exceeded hardLimitTokens (${first.currentTokens}/${first.hardLimitTokens}, over_by ${first.excessTokens}); rolled back.`,
       );
@@ -859,8 +1055,10 @@ export class MemorySidecar implements CognitiveSidecar {
         canvasVersion: input.currentCanvasVersion,
         prevTokens: input.currentTokens,
         nextTokens: input.currentTokens,
-        safetyValveRetries: 0,
-        safetyValveRescued: false,
+        inPlaceShrinkRetryTriggered: 0,
+        inPlaceShrinkRetryRescued: 0,
+        safetyValveForkTriggered: 0,
+        safetyValveForkRescued: 0,
         receipt: `hardLimitRollback (proposed ${first.currentTokens} > safety_valve ${first.hardLimitTokens} tokens, over_by ${first.excessTokens}; rolled back to ${input.currentTokens} tokens)`,
       };
     }
@@ -869,25 +1067,24 @@ export class MemorySidecar implements CognitiveSidecar {
     let proposedTokens = first.currentTokens;
     let proposedChars = first.currentChars;
     let excessTokens = first.excessTokens;
-    let attemptsMade = 0;
+    let inPlaceShrinkTriggered = 0;
 
-    // =========================================================================
-    // 一级自救：原地收缩重试（默认 1 次；若首次即为主动 seal_and_fork 超限则跳过原地收缩直入翻页交接）
-    // =========================================================================
-    if (!first.wasForkAttempt && this.#maxInPlaceShrinkRetries > 0) {
+    // 一级自救：原地收缩重试（默认最多 1 次）。
+    if (this.#maxInPlaceShrinkRetries > 0) {
+      const recentChapters = selectRecentArchivedChapters(input.existingChapters);
       for (let attempt = 1; attempt <= this.#maxInPlaceShrinkRetries; attempt += 1) {
         if (this.#extractionSignal?.aborted) break;
-        attemptsMade = attempt;
+        inPlaceShrinkTriggered += 1;
 
         const safetyMeterLine =
           `[safety_valve] proposed: ${proposedTokens} tokens (${proposedChars} chars), safety_valve: ${limits.hardLimitTokens} tokens, over_by: ${excessTokens} tokens (attempt ${attempt}/${this.#maxInPlaceShrinkRetries})`;
 
         const retryContextLine = attempt === 1
-          ? `Trim and reorganize \`proposedDraftMarkdown\` in place using a single \`rewrite\` so the active page fits comfortably under the ${limits.hardLimitTokens}-token physical safety valve (comfortable target reference: ~${limits.targetTokens} tokens / ~${limits.targetTokens * 4} ASCII chars, leaving headroom for upcoming sessions) — or use \`seal_and_fork\` if starting a fresh page is cleaner.`
-          : `Your previous trim attempt was STILL over the physical safety valve (proposed ${proposedTokens} > ${limits.hardLimitTokens} tokens, over_by ${excessTokens} tokens). Condense \`proposedDraftMarkdown\` substantially using \`rewrite\` (around ~${limits.targetTokens} tokens) or use \`seal_and_fork\` to seal the current page and start fresh.`;
+          ? `Trim and reorganize \`proposedDraftMarkdown\` in place using a single \`rewrite\` so the active page fits comfortably under the ${limits.hardLimitTokens}-token physical safety valve (comfortable target reference: ~${limits.targetTokens} tokens) — or use \`seal_and_fork\` with a light fresh \`carryOverMarkdown\` (<= ${limits.forkCarryOverMaxTokens} tokens).`
+          : `Your previous trim attempt was STILL over the physical safety valve (proposed ${proposedTokens} > ${limits.hardLimitTokens} tokens, over_by ${excessTokens} tokens). Condense \`proposedDraftMarkdown\` substantially using \`rewrite\` or use \`seal_and_fork\` (with \`carryOverMarkdown <= ${limits.forkCarryOverMaxTokens}\` tokens).`;
 
         try {
-          const retryRaw = await this.#llmClient.generateStructured({
+          const retryRaw = await this.#llmClient!.generateStructured({
             profile: "sidecar_extract",
             systemPrompt: [
               "Your proposed Active Working Canvas draft exceeded the physical safety valve and could not be committed yet.",
@@ -907,10 +1104,12 @@ export class MemorySidecar implements CognitiveSidecar {
                 proposedTokens,
                 proposedChars,
                 safetyValveTokens: limits.hardLimitTokens,
+                forkCarryOverMaxTokens: limits.forkCarryOverMaxTokens,
                 overByTokens: excessTokens,
                 targetTokens: limits.targetTokens,
                 softLimitTokens: limits.softLimitTokens,
                 archivedChapterCount: input.existingChapters.length,
+                ...(recentChapters.length > 0 ? { archivedChapters: recentChapters } : {}),
                 proposedDraftMarkdown: proposedContent,
               }),
             }],
@@ -942,12 +1141,16 @@ export class MemorySidecar implements CognitiveSidecar {
                 canvasVersion: retried.snapshot.canvasVersion,
                 prevTokens: retried.prevTokens,
                 nextTokens: retried.nextTokens,
-                safetyValveRetries: attemptsMade,
-                safetyValveRescued: true,
-                receipt: `intentionalNoOp (unchanged at ${retried.nextTokens} tokens after safety_valve retry #${attemptsMade})`,
+                inPlaceShrinkRetryTriggered: inPlaceShrinkTriggered,
+                inPlaceShrinkRetryRescued: 1,
+                safetyValveForkTriggered: 0,
+                safetyValveForkRescued: 0,
+                receipt: `intentionalNoOp (unchanged at ${retried.nextTokens} tokens after safety_valve retry #${attempt})`,
               };
             }
             if (retried.forked) {
+              // 在原地收缩重试阶段模型选择了 `seal_and_fork` 且成功落盘：
+              // 仅记入安全阀翻页（triggered=1, rescued=1），不把翻页救回混计入原地收缩救回。
               const chIdx = retried.sealedChapter?.chapterIndex ?? retried.chapterCount;
               return {
                 outcome: "applied",
@@ -960,9 +1163,11 @@ export class MemorySidecar implements CognitiveSidecar {
                 canvasVersion: retried.snapshot.canvasVersion,
                 prevTokens: retried.prevTokens,
                 nextTokens: retried.nextTokens,
-                safetyValveRetries: attemptsMade,
-                safetyValveRescued: true,
-                receipt: `applied_safety_valve_fork (sealed Ch.${chIdx}, active_page: ${retried.nextTokens} tokens on safety_valve retry #${attemptsMade})`,
+                inPlaceShrinkRetryTriggered: inPlaceShrinkTriggered,
+                inPlaceShrinkRetryRescued: 0,
+                safetyValveForkTriggered: 1,
+                safetyValveForkRescued: 1,
+                receipt: formatForkReceipt(chIdx, retried.prevTokens, retried.nextTokens, ` [safety_valve retry #${attempt}]`),
               };
             }
             return {
@@ -976,9 +1181,11 @@ export class MemorySidecar implements CognitiveSidecar {
               canvasVersion: retried.snapshot.canvasVersion,
               prevTokens: retried.prevTokens,
               nextTokens: retried.nextTokens,
-              safetyValveRetries: attemptsMade,
-              safetyValveRescued: true,
-              receipt: `applied (${retried.prevTokens} -> ${retried.nextTokens} tokens, rescued on safety_valve retry #${attemptsMade})`,
+              inPlaceShrinkRetryTriggered: inPlaceShrinkTriggered,
+              inPlaceShrinkRetryRescued: 1,
+              safetyValveForkTriggered: 0,
+              safetyValveForkRescued: 0,
+              receipt: `applied (${retried.prevTokens} -> ${retried.nextTokens} tokens, rescued on safety_valve retry #${attempt})`,
             };
           }
 
@@ -987,6 +1194,11 @@ export class MemorySidecar implements CognitiveSidecar {
             proposedTokens = retried.currentTokens;
             proposedChars = retried.currentChars;
             excessTokens = retried.excessTokens;
+          } else if (retried.reason === "fork_carry_over_limit_exceeded") {
+            proposedContent = retried.attemptedContent;
+            proposedTokens = retried.proposedTokens;
+            proposedChars = retried.currentChars;
+            excessTokens = retried.overByTokens;
           }
         } catch (error) {
           this.#reportExtractionError(error);
@@ -995,25 +1207,29 @@ export class MemorySidecar implements CognitiveSidecar {
     }
 
     // =========================================================================
-    // 二级自救：安全阀翻页接管（1 次 `safetyValveFork` / `chorus_canvas_fork`）
-    // 仅当当前存在非空旧活跃页可封存时发起，把“高难度原地删减”转化为“旧页无损归档 + 新页轻装交接”。
+    // 二级自救：安全阀翻页接管（`chorus_canvas_fork`）
+    // 独立计数 `safetyValveForkTriggered` / `safetyValveForkRescued`；
+    // 若翻页交接首次返回的 `carryOverMarkdown` 超过 `forkCarryOverMaxTokens`，再给 1 次轻装精简重试。
     // =========================================================================
     const canForkCurrentPage = input.currentCanvasMarkdown.trim().length > 0;
+    let safetyValveForkTriggered = 0;
+
     if (canForkCurrentPage && !(this.#extractionSignal?.aborted ?? false)) {
+      safetyValveForkTriggered = 1;
       const nextChapterIndex = input.existingChapters.length + 1;
+      const recentChapters = selectRecentArchivedChapters(input.existingChapters);
       const forkMeterLine =
-        `[safety_valve_fork] active_page_full (${input.currentTokens} tokens), over_limit_draft: ${proposedTokens} / ${limits.hardLimitTokens} tokens (over_by: ${excessTokens}) | sealing_as_chapter: Ch.${nextChapterIndex}`;
+        `[safety_valve_fork] active_page_full (${input.currentTokens} tokens), over_limit_draft: ${proposedTokens} / ${limits.hardLimitTokens} tokens (over_by: ${excessTokens}) | sealing_as_chapter: Ch.${nextChapterIndex} | new_page_start_limit: ${limits.forkCarryOverMaxTokens} tokens`;
 
       try {
-        const forkRaw = await this.#llmClient.generateStructured({
+        const forkRaw = await this.#llmClient!.generateStructured({
           profile: "sidecar_extract",
           systemPrompt: [
-            `The current Active Working Canvas page is full and will be losslessly sealed as Chapter ${nextChapterIndex} (\`Ch.${nextChapterIndex}\`) in the immutable chapter archive.`,
+            `The current Active Working Canvas page is full and will be losslessly sealed as Chapter ${nextChapterIndex} (\`Ch.${nextChapterIndex}\`) in \`working_canvas_chapters\`, with its summary pinned automatically in the read-only \`Archived Chapters\` index at the top of the canvas. All raw timestamped turns also remain losslessly preserved in the cold store (\`memory_recall\`).`,
             forkMeterLine,
             `Output a single \`seal_and_fork\` edit with:`,
-            `1. \`chapterSummary\`: 1–2 concise, objective sentences summarizing the time span and key topics of \`pageToSealMarkdown\` for the read-only chapter index.`,
-            `2. \`carryOverMarkdown\`: concise markdown for fresh Page ${nextChapterIndex + 1}, carrying over only core background, unresolved threads, and the latest updates from \`latestTurnText\` so it fits comfortably well below ${limits.hardLimitTokens} tokens (around ~${limits.targetTokens} tokens leaves generous headroom for future sessions).`,
-            "Do NOT repeat the full history from `pageToSealMarkdown` — it is already safely archived in full, and all timestamped raw records remain in the cold store.",
+            `1. \`chapterSummary\`: 1–2 concise, objective sentences covering ONLY the incremental time span and key developments added on \`pageToSealMarkdown\` after the latest entry in \`archivedChapters\` (do not repeat earlier chapters).`,
+            `2. \`carryOverMarkdown\`: a light fresh start for Page ${nextChapterIndex + 1} that MUST stay within the physical start ceiling of ${limits.forkCarryOverMaxTokens} tokens (at most half the page capacity so Page ${nextChapterIndex + 1} has room to grow). Do NOT copy the full previous page over — it is already archived in full.`,
             "Preserve the same language as the conversation.",
             'Return strictly valid JSON matching: {"canvasEdits":[{"op":"seal_and_fork","chapterSummary":"...","carryOverMarkdown":"..."}]}.',
           ].join("\n"),
@@ -1026,17 +1242,11 @@ export class MemorySidecar implements CognitiveSidecar {
               nextChapterIndex,
               nextPageNumber: nextChapterIndex + 1,
               safetyValveTokens: limits.hardLimitTokens,
+              forkCarryOverMaxTokens: limits.forkCarryOverMaxTokens,
               targetTokens: limits.targetTokens,
               overLimitDraftTokens: proposedTokens,
               overByTokens: excessTokens,
-              ...(input.existingChapters.length > 0
-                ? {
-                    existingArchivedChapters: input.existingChapters.map((ch) => ({
-                      chapterIndex: ch.chapterIndex,
-                      summary: ch.summary,
-                    })),
-                  }
-                : {}),
+              ...(recentChapters.length > 0 ? { archivedChapters: recentChapters } : {}),
               pageToSealMarkdown: input.currentCanvasMarkdown,
               latestTurnText: input.latestTurnText,
               ...(input.actualBotSpokenText.trim().length > 0
@@ -1072,13 +1282,62 @@ export class MemorySidecar implements CognitiveSidecar {
             canvasVersion: forkApplied.snapshot.canvasVersion,
             prevTokens: forkApplied.prevTokens,
             nextTokens: forkApplied.nextTokens,
-            safetyValveRetries: attemptsMade,
-            safetyValveRescued: true,
-            receipt: `applied_safety_valve_fork (sealed Ch.${chIdx}, active_page: ${forkApplied.nextTokens} tokens after safety_valve takeover)`,
+            inPlaceShrinkRetryTriggered: inPlaceShrinkTriggered,
+            inPlaceShrinkRetryRescued: 0,
+            safetyValveForkTriggered,
+            safetyValveForkRescued: 1,
+            receipt: formatForkReceipt(chIdx, forkApplied.prevTokens, forkApplied.nextTokens, " [safety_valve takeover]"),
           };
         }
 
-        if (!forkApplied.ok && forkApplied.reason === "hard_limit_exceeded") {
+        // 若安全阀翻页交接返回的 carryOverMarkdown 依然超过 forkCarryOverMaxTokens，
+        // 把刚写的草稿全文 + 精确超额量递回模型，再给 1 次轻装精简重试。
+        if (
+          !forkApplied.ok
+          && forkApplied.reason === "fork_carry_over_limit_exceeded"
+          && !(this.#extractionSignal?.aborted ?? false)
+        ) {
+          proposedTokens = forkApplied.proposedTokens;
+          excessTokens = forkApplied.overByTokens;
+          const slimmed = await this.#runForkCarryOverSlimRetry({
+            sessionId: input.sessionId,
+            referencedNodeIdsToAdd: input.referencedNodeIdsToAdd,
+            triggerSeq: input.triggerSeq,
+            existingChapters: input.existingChapters,
+            pageToSealMarkdown: input.currentCanvasMarkdown,
+            latestTurnText: input.latestTurnText,
+            actualBotSpokenText: input.actualBotSpokenText,
+            overLimitCarryOverMarkdown: forkApplied.attemptedContent,
+            attemptedChapterSummary: forkApplied.attemptedChapterSummary,
+            proposedTokens: forkApplied.proposedTokens,
+            limitTokens: forkApplied.limitTokens,
+            overByTokens: forkApplied.overByTokens,
+          });
+          if (slimmed.ok && slimmed.changed) {
+            const chIdx = slimmed.sealedChapter?.chapterIndex ?? slimmed.chapterCount;
+            return {
+              outcome: "applied",
+              changed: true,
+              isCompact: false,
+              forked: slimmed.forked,
+              voluntaryForked: false,
+              safetyValveForked: slimmed.forked,
+              chapterCount: slimmed.chapterCount,
+              canvasVersion: slimmed.snapshot.canvasVersion,
+              prevTokens: slimmed.prevTokens,
+              nextTokens: slimmed.nextTokens,
+              inPlaceShrinkRetryTriggered: inPlaceShrinkTriggered,
+              inPlaceShrinkRetryRescued: 0,
+              safetyValveForkTriggered,
+              safetyValveForkRescued: 1,
+              receipt: formatForkReceipt(chIdx, slimmed.prevTokens, slimmed.nextTokens, " [safety_valve takeover + light-start trim]"),
+            };
+          }
+          if (!slimmed.ok && slimmed.reason === "fork_carry_over_limit_exceeded") {
+            proposedTokens = slimmed.proposedTokens;
+            excessTokens = slimmed.overByTokens;
+          }
+        } else if (!forkApplied.ok && forkApplied.reason === "hard_limit_exceeded") {
           proposedTokens = forkApplied.currentTokens;
           excessTokens = forkApplied.excessTokens;
         }
@@ -1088,7 +1347,7 @@ export class MemorySidecar implements CognitiveSidecar {
     }
 
     this.#reportCanvasWarning(
-      `Canvas safety-valve retry + fork handoff exhausted (inPlaceRetries=${attemptsMade}/${this.#maxInPlaceShrinkRetries}, last proposed ${proposedTokens}/${limits.hardLimitTokens} tokens); rolled back to previous snapshot with zero dirty chapters.`,
+      `Canvas safety-valve retry + fork handoff exhausted (inPlaceRetries=${inPlaceShrinkTriggered}/${this.#maxInPlaceShrinkRetries}, forkTriggered=${safetyValveForkTriggered}, last proposed ${proposedTokens}/${limits.hardLimitTokens} tokens); rolled back to previous snapshot with zero dirty chapters.`,
     );
     return {
       outcome: "hardLimitRollback",
@@ -1101,10 +1360,97 @@ export class MemorySidecar implements CognitiveSidecar {
       canvasVersion: input.currentCanvasVersion,
       prevTokens: input.currentTokens,
       nextTokens: input.currentTokens,
-      safetyValveRetries: attemptsMade,
-      safetyValveRescued: false,
-      receipt: `hardLimitRollback (proposed ${proposedTokens} > safety_valve ${limits.hardLimitTokens} tokens after ${attemptsMade} in-place retries + fork handoff; rolled back to ${input.currentTokens} tokens)`,
+      inPlaceShrinkRetryTriggered: inPlaceShrinkTriggered,
+      inPlaceShrinkRetryRescued: 0,
+      safetyValveForkTriggered,
+      safetyValveForkRescued: 0,
+      receipt: `hardLimitRollback (proposed ${proposedTokens} > limits after ${inPlaceShrinkTriggered} in-place retries + ${safetyValveForkTriggered} fork takeover; rolled back to ${input.currentTokens} tokens)`,
     };
+  }
+
+  /**
+   * 轻装精简重试（最多 1 次）：
+   * 当 `seal_and_fork` 的 `carryOverMarkdown` 超过物理新页起步上限 `forkCarryOverMaxTokens` 时，
+   * 直接把模型刚写的 `carryOverMarkdown` 草稿全文连同精确超额量递回模型，让模型将其压缩至起步上限以内。
+   */
+  async #runForkCarryOverSlimRetry(input: {
+    readonly sessionId: string;
+    readonly referencedNodeIdsToAdd: readonly string[];
+    readonly triggerSeq: number;
+    readonly existingChapters: readonly WorkingCanvasChapter[];
+    readonly pageToSealMarkdown: string;
+    readonly latestTurnText: string;
+    readonly actualBotSpokenText: string;
+    readonly overLimitCarryOverMarkdown: string;
+    readonly attemptedChapterSummary: string;
+    readonly proposedTokens: number;
+    readonly limitTokens: number;
+    readonly overByTokens: number;
+  }) {
+    const limits = this.canvasManager.limits;
+    const nextChapterIndex = input.existingChapters.length + 1;
+    const recentChapters = selectRecentArchivedChapters(input.existingChapters);
+    const slimMeterLine =
+      `[fork_start_limit] carry_over: ${input.proposedTokens} tokens, new_page_start_limit: ${input.limitTokens} tokens, over_by: ${input.overByTokens} tokens | sealing_as_chapter: Ch.${nextChapterIndex}`;
+
+    try {
+      const raw = await this.#llmClient!.generateStructured({
+        profile: "sidecar_extract",
+        systemPrompt: [
+          "Your `seal_and_fork` `carryOverMarkdown` draft exceeded the physical new-page start ceiling and was rolled back.",
+          slimMeterLine,
+          `The old page is losslessly archived in \`working_canvas_chapters\` (its summary is pinned in the read-only \`Archived Chapters\` index) and all raw turns remain in the cold store. Condense \`overLimitCarryOverMarkdown\` into a light fresh start for Page ${nextChapterIndex + 1} that fits strictly within ${input.limitTokens} tokens (aiming below ~${Math.floor(input.limitTokens * 0.8)} tokens leaves generous room for upcoming sessions).`,
+          "Keep `chapterSummary` strictly to the incremental span added on this page after the latest entry in `archivedChapters`.",
+          "Preserve the same language as the draft.",
+          'Return strictly valid JSON matching: {"canvasEdits":[{"op":"seal_and_fork","chapterSummary":"...","carryOverMarkdown":"..."}]}.',
+        ].join("\n"),
+        schema: ForkHandoffPlanSchema,
+        schemaName: "chorus_canvas_fork",
+        messages: [{
+          role: "user",
+          content: JSON.stringify({
+            forkStartLimitMeter: slimMeterLine,
+            nextChapterIndex,
+            nextPageNumber: nextChapterIndex + 1,
+            proposedCarryOverTokens: input.proposedTokens,
+            newPageStartLimitTokens: input.limitTokens,
+            overByTokens: input.overByTokens,
+            ...(recentChapters.length > 0 ? { archivedChapters: recentChapters } : {}),
+            attemptedChapterSummary: input.attemptedChapterSummary,
+            overLimitCarryOverMarkdown: input.overLimitCarryOverMarkdown,
+            latestTurnText: input.latestTurnText,
+            ...(input.actualBotSpokenText.trim().length > 0
+              ? { actualBotSpokenText: input.actualBotSpokenText }
+              : {}),
+          }),
+        }],
+        temperature: 0,
+        maxOutputTokens: Math.max(4_096, limits.hardLimitTokens * 2),
+        disableReasoning: true,
+        ...(this.#extractionSignal !== undefined ? { signal: this.#extractionSignal } : {}),
+      });
+
+      const plan = ForkHandoffPlanSchema.parse(raw);
+      return this.canvasManager.applyEdits({
+        sessionId: input.sessionId,
+        edits: plan.canvasEdits,
+        referencedNodeIdsToAdd: input.referencedNodeIdsToAdd,
+        triggerReason: "FORK",
+        triggerSeq: input.triggerSeq,
+      });
+    } catch (error) {
+      this.#reportExtractionError(error);
+      return {
+        ok: false as const,
+        reason: "fork_carry_over_limit_exceeded" as const,
+        proposedTokens: input.proposedTokens,
+        limitTokens: input.limitTokens,
+        overByTokens: input.overByTokens,
+        currentChars: Array.from(input.overLimitCarryOverMarkdown).length,
+        attemptedContent: input.overLimitCarryOverMarkdown,
+        attemptedChapterSummary: input.attemptedChapterSummary,
+      };
+    }
   }
 
   #countColdStoreNodes(sessionId: string): number {
@@ -1119,10 +1465,11 @@ export class MemorySidecar implements CognitiveSidecar {
     update: {
       readonly outcome: CanvasEditOutcome;
       readonly isCompact: boolean;
-      readonly safetyValveRetries: number;
-      readonly safetyValveRescued: boolean;
+      readonly inPlaceShrinkRetryTriggered: number;
+      readonly inPlaceShrinkRetryRescued: number;
+      readonly safetyValveForkTriggered: number;
+      readonly safetyValveForkRescued: number;
       readonly voluntaryForked: boolean;
-      readonly safetyValveForked: boolean;
     },
   ): void {
     let stats = this.#sessionTelemetry.get(sessionId);
@@ -1135,10 +1482,11 @@ export class MemorySidecar implements CognitiveSidecar {
         hardLimitRollback: 0,
         replaceMiss: 0,
         schemaFallback: 0,
-        safetyValveRetryCount: 0,
-        safetyValveRescuedCount: 0,
+        inPlaceShrinkRetryTriggered: 0,
+        inPlaceShrinkRetryRescued: 0,
+        safetyValveForkTriggered: 0,
+        safetyValveForkRescued: 0,
         voluntaryForkCount: 0,
-        safetyValveForkCount: 0,
       };
       this.#sessionTelemetry.set(sessionId, stats);
     }
@@ -1147,15 +1495,12 @@ export class MemorySidecar implements CognitiveSidecar {
     if (update.outcome === "applied" && update.isCompact) {
       stats.compactApplied += 1;
     }
-    stats.safetyValveRetryCount += update.safetyValveRetries;
-    if (update.safetyValveRescued) {
-      stats.safetyValveRescuedCount += 1;
-    }
+    stats.inPlaceShrinkRetryTriggered += update.inPlaceShrinkRetryTriggered;
+    stats.inPlaceShrinkRetryRescued += update.inPlaceShrinkRetryRescued;
+    stats.safetyValveForkTriggered += update.safetyValveForkTriggered;
+    stats.safetyValveForkRescued += update.safetyValveForkRescued;
     if (update.voluntaryForked) {
       stats.voluntaryForkCount += 1;
-    }
-    if (update.safetyValveForked) {
-      stats.safetyValveForkCount += 1;
     }
   }
 

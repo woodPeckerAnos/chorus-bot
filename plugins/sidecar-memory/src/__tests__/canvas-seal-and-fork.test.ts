@@ -78,9 +78,11 @@ describe("Working Canvas seal_and_fork paging channel (V2.1.3)", () => {
             annotateNodes: [],
           };
         }
-        // 第 3 轮：验证下轮 [meter] 透出 archived_chapters: 1 与只读 archivedChapters，且无净变更时 sha256 严格稳定。
-        expect(payload.meter).toContain("archived_chapters: 1");
-        expect(payload.meter).toContain("last_edit: applied_fork (sealed Ch.1");
+        // 第 3 轮：验证下轮 [meter] 透出三口径读数与翻页释放量回执，且无净变更时 sha256 严格稳定。
+        expect(payload.meter).toContain("archived_index:");
+        expect(payload.meter).toContain("(1 chapters)");
+        expect(payload.meter).toContain("total_projection:");
+        expect(payload.meter).toContain("last_edit: forked Ch.1 (");
         expect(payload.archivedChapterCount).toBe(1);
         expect(payload.archivedChapters).toHaveLength(1);
         expect(payload.currentCanvas.pageNumber).toBe(2);
@@ -338,15 +340,19 @@ describe("Working Canvas seal_and_fork paging channel (V2.1.3)", () => {
     expect(mem.safetyValveForked).toBe(true);
     expect(mem.chapterCount).toBe(1);
     expect(mem.safetyValveRetries).toBe(1);
-    expect(mem.safetyValveRescued).toBe(true);
+    expect(mem.safetyValveRescued).toBe(false);
 
     const telemetry = sidecar.getCanvasTelemetry("s-sv-fork");
     expect(telemetry.chapterCount).toBe(1);
     expect(telemetry.voluntaryForkCount).toBe(0);
     expect(telemetry.safetyValveForkCount).toBe(1);
     expect(telemetry.hardLimitRollback).toBe(0);
+    expect(telemetry.inPlaceShrinkRetryTriggered).toBe(1);
+    expect(telemetry.inPlaceShrinkRetryRescued).toBe(0);
+    expect(telemetry.safetyValveForkTriggered).toBe(1);
+    expect(telemetry.safetyValveForkRescued).toBe(1);
     expect(telemetry.safetyValveRetryCount).toBe(1);
-    expect(telemetry.safetyValveRescuedCount).toBe(1);
+    expect(telemetry.safetyValveRescuedCount).toBe(0);
 
     const snap = sidecar.canvasManager.getCurrentSnapshot("s-sv-fork")!;
     expect(snap.contentMarkdown).toContain("## Archived Chapters (Cold Store Index)\n- [Ch.1] Page 1: Early project setup and milestone planning.");
@@ -407,7 +413,7 @@ describe("Working Canvas seal_and_fork paging channel (V2.1.3)", () => {
     });
     expect(directOverLimitFork.ok).toBe(false);
     if (!directOverLimitFork.ok) {
-      expect(directOverLimitFork.reason).toBe("hard_limit_exceeded");
+      expect(directOverLimitFork.reason).toBe("fork_carry_over_limit_exceeded");
     }
     expect(sidecar.canvasManager.listChapters("s-fork-rollback")).toHaveLength(0);
     expect(sidecar.canvasManager.getCurrentSnapshot("s-fork-rollback")?.canvasVersion).toBe(1);

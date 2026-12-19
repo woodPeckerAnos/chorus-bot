@@ -264,12 +264,20 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
         {
           canvasEdits: [{ op: "append", newText: "还是超长".repeat(25) }],
         },
-        // 转入 1 次安全阀翻页交接，carryOverMarkdown 依然超硬上限 -> 整体回滚零脏写
+        // 转入 1 次安全阀翻页交接，carryOverMarkdown 依然超限
         {
           canvasEdits: [{
             op: "seal_and_fork",
             chapterSummary: "饮食过敏记录",
             carryOverMarkdown: "翻页交接也超限".repeat(25),
+          }],
+        },
+        // 触发 1 次翻页轻装精简重试，依然超限 -> 整体回滚零脏写
+        {
+          canvasEdits: [{
+            op: "seal_and_fork",
+            chapterSummary: "饮食过敏记录",
+            carryOverMarkdown: "轻装重试依然超限".repeat(25),
           }],
         },
       ],
@@ -371,7 +379,7 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
             overSoftLimit: boolean;
           };
         };
-        expect(payload.meter).toMatch(/^\[meter\] active_page_tokens: \d+ \/ 90 target/);
+        expect(payload.meter).toMatch(/^\[meter\] active_page: \d+ \/ 90 target/);
         expect(payload.sessionTimestamp).toMatch(/^2026-12-/);
         expect(payload.currentCanvas.hardLimitTokens).toBe(hardLimitTokens);
 
@@ -542,10 +550,9 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
     });
 
     expect(seenMeters).toHaveLength(2);
-    expect(seenMeters[0]).toBe("[meter] active_page_tokens: 0 / 50 target (0%, safety_valve: 150) | archived_chapters: 0 | cold_store: 2 nodes | last_edit: none");
-    const expectedPct = Math.round((elasticTokens / 50) * 100);
+    expect(seenMeters[0]).toBe("[meter] active_page: 0 / 50 target (valve: 150, fork_start_limit: 75) | archived_index: 0 tokens (0 chapters) | total_projection: 0 tokens | cold_store: 2 nodes | last_edit: none");
     expect(seenMeters[1]).toBe(
-      `[meter] active_page_tokens: ${elasticTokens} / 50 target (${expectedPct}%, safety_valve: 150) | archived_chapters: 0 | cold_store: 2 nodes | last_edit: applied (0 -> ${elasticTokens} tokens)`,
+      `[meter] active_page: ${elasticTokens} / 50 target (valve: 150, fork_start_limit: 75) | archived_index: 0 tokens (0 chapters) | total_projection: ${elasticTokens} tokens | cold_store: 2 nodes | last_edit: applied (0 -> ${elasticTokens} tokens)`,
     );
   });
 
@@ -712,6 +719,10 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
       hardLimitRollback: 1,
       replaceMiss: 1,
       schemaFallback: 1,
+      inPlaceShrinkRetryTriggered: 2,
+      inPlaceShrinkRetryRescued: 0,
+      safetyValveForkTriggered: 1,
+      safetyValveForkRescued: 0,
       safetyValveRetryCount: 2,
       safetyValveRescuedCount: 0,
       chapterCount: 0,

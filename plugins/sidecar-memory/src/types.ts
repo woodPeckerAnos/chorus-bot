@@ -44,13 +44,21 @@ export interface CanvasSessionTelemetry {
   readonly hardLimitRollback: number;
   readonly replaceMiss: number;
   readonly schemaFallback: number;
+  /** 安全阀原地收缩重试：触发总次数与成功救回次数（恒满足 rescued <= triggered）。 */
+  readonly inPlaceShrinkRetryTriggered: number;
+  readonly inPlaceShrinkRetryRescued: number;
+  /** 安全阀翻页接管/轻装重试：触发总次数与成功救回次数（恒满足 rescued <= triggered）。 */
+  readonly safetyValveForkTriggered: number;
+  readonly safetyValveForkRescued: number;
+  /** @deprecated 等价于 `inPlaceShrinkRetryTriggered`，保留兼容旧消费方。 */
   readonly safetyValveRetryCount: number;
+  /** @deprecated 等价于 `inPlaceShrinkRetryRescued`，保留兼容旧消费方（不再混算翻页救回）。 */
   readonly safetyValveRescuedCount: number;
   /** 当前会话在 `working_canvas_chapters` 中已封存的历史章节总数。 */
   readonly chapterCount: number;
-  /** 模型在常规整理中主动发起 `seal_and_fork` 并成功落盘的次数。 */
+  /** 模型在常规整理中主动发起 `seal_and_fork` 并首次即成功落盘的次数。 */
   readonly voluntaryForkCount: number;
-  /** 常规编辑与原地收缩重试仍超限后，由安全阀翻页交接（`safetyValveFork`）接管并成功救回的次数。 */
+  /** 安全阀翻页接管/轻装重试成功救回的翻页次数（等价于 `safetyValveForkRescued`）。 */
   readonly safetyValveForkCount: number;
 }
 
@@ -60,9 +68,9 @@ export interface MemorySidecarOptions {
   /** 独立数据库路径，默认为 `:memory:`；若同时传入 `database` 则以 `database` 为准。 */
   readonly databasePath?: string;
   readonly llmClient?: MemoryExtractionClient;
-  /** 工作记忆自由画布三档弹性 Token 水位（默认 target=900, soft=1200, hard=2000，仅约束当前活跃页）。 */
+  /** 工作记忆自由画布三档弹性 Token 水位 + 翻页新页起步物理上限（默认 target=900, soft=1200, hard=2000, forkCarryOverMax=1000）。 */
   readonly canvasLimits?: WorkingCanvasLimitsInput;
-  /** 安全阀超限原地收缩最大重试次数（默认 1；超限耗尽后自动转入 1 次 `safetyValveFork` 翻页交接）。 */
+  /** 安全阀超限原地收缩最大重试次数（默认 1；超限耗尽后自动转入安全阀翻页交接）。 */
   readonly maxInPlaceShrinkRetries?: number;
   /** @deprecated 请改用 `maxInPlaceShrinkRetries`（等价别名，默认 1）。 */
   readonly maxSafetyRetries?: number;
@@ -94,7 +102,13 @@ export interface MemoryCommitPatch {
   readonly safetyValveForked: boolean;
   readonly chapterCount: number;
   readonly canvasOutcome: CanvasEditOutcome;
+  readonly inPlaceShrinkRetryTriggered: number;
+  readonly inPlaceShrinkRetryRescued: number;
+  readonly safetyValveForkTriggered: number;
+  readonly safetyValveForkRescued: number;
+  /** @deprecated 等价于 `inPlaceShrinkRetryTriggered`。 */
   readonly safetyValveRetries: number;
+  /** @deprecated 仅表示原地收缩是否救回（等价于 `inPlaceShrinkRetryRescued > 0`）。 */
   readonly safetyValveRescued: boolean;
   readonly missedAuditCount: number;
 }

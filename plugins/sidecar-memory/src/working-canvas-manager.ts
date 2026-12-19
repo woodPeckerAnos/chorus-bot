@@ -16,6 +16,12 @@ export const DEFAULT_CANVAS_SOFT_LIMIT_TOKENS = 1_200;
 export const DEFAULT_CANVAS_HARD_LIMIT_TOKENS = 2_000;
 
 /**
+ * 新页起步物理容量默认占比：一次有效 `seal_and_fork` 必须至少为新页腾出 50% 的成长空间
+ *（例如 `hardLimitTokens = 2000` 时默认 `forkCarryOverMaxTokens = 1000`），防止“原样搬家式假翻页”。
+ */
+export const DEFAULT_FORK_CARRY_OVER_RATIO = 0.5;
+
+/**
  * 单条章节摘要的宽松物理 Token 护栏：
  * 确保 `## Archived Chapters (Cold Store Index)` 只读目录永远保持轻量指针形态，不失控膨胀。
  */
@@ -33,17 +39,24 @@ export interface WorkingCanvasLimits {
   readonly targetTokens: number;
   /** 软压力线（仅作客观提示与 COMPACT 遥测判定，绝不拒写）。 */
   readonly softLimitTokens: number;
-  /** 物理安全阀（唯一触发拦截、原地裁切重试与翻页兜底的硬墙，仅约束当前活跃页本体）。 */
+  /** 物理安全阀（常规编辑的硬墙，仅约束当前活跃页本体）。 */
   readonly hardLimitTokens: number;
+  /**
+   * 翻页新页起步物理容量上限（默认 `Math.floor(hardLimitTokens * 0.5)`，即 1000 tokens）：
+   * 纯物理腾空护栏，要求 `seal_and_fork` 的 `carryOverMarkdown` 至少腾出 50% 净成长空间，
+   * 杜绝把旧页几乎原样复制到新页导致的高频假翻页。
+   */
+  readonly forkCarryOverMaxTokens: number;
 }
 
 /**
- * 画布水位配置输入：主口径为 Token 三档；同时兼容旧版 `*Chars` 键名（1:1 映射为 Token）。
+ * 画布水位配置输入：主口径为 Token 三档 + 新页起步上限；同时兼容旧版 `*Chars` 键名（1:1 映射为 Token）。
  */
 export interface WorkingCanvasLimitsInput {
   readonly targetTokens?: number;
   readonly softLimitTokens?: number;
   readonly hardLimitTokens?: number;
+  readonly forkCarryOverMaxTokens?: number;
   /** @deprecated 请改用 `targetTokens`。 */
   readonly targetChars?: number;
   /** @deprecated 请改用 `softLimitTokens`。 */
@@ -54,13 +67,18 @@ export interface WorkingCanvasLimitsInput {
 
 /**
  * 当前活跃页原始状态视图（不包含上方只读章节目录），
- * 专供异步整理器构造编辑上下文与安全阀判定，确保 `replace` / `append` / `rewrite` 严格靶向活跃页本体。
+ * 同时附带 `archivedIndexTokens` 与 `totalProjectionTokens` 三口径客观读数，
+ * 供异步整理器构造 `[meter]` 与编辑上下文，确保 `replace` / `append` / `rewrite` 严格靶向活跃页本体。
  */
 export interface ActiveCanvasPageState {
   readonly canvasVersion: number;
   readonly activeMarkdown: string;
   readonly activeTokens: number;
   readonly activeChars: number;
+  /** 上方只读 `## Archived Chapters` 目录区占用的估算 Token 数（无章节时为 0）。 */
+  readonly archivedIndexTokens: number;
+  /** 完整复合投影（只读目录 + 当前活跃页）的总估算 Token 数。 */
+  readonly totalProjectionTokens: number;
   readonly referencedNodeIds: readonly string[];
   readonly chapters: readonly WorkingCanvasChapter[];
   readonly chapterCount: number;
@@ -116,8 +134,28 @@ export type ApplyCanvasEditsResult =
       readonly currentChars: number;
       /** 本次被物理安全阀拦截的超限候选活跃页全文，供原地裁切重试或翻页交接使用。 */
       readonly attemptedContent: string;
-      /** 触发超限时是否来自 `seal_and_fork` 的 `carryOverMarkdown`。 */
-      readonly wasForkAttempt?: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "fork_carry_over_limit_exceeded";
+      /** 模型刚生成的超限 `carryOverMarkdown` 估算 Token 数。 */
+      readonly proposedTokens: number;
+      /** 当前配置的翻页新页起步物理上限（`forkCarryOverMaxTokens`）。 */
+      readonly limitTokens: number;
+      /** 精确超额 Token 数（`proposedTokens - limitTokens`）。 */
+      readonly overByTokens: number;
+      readonly currentChars: number;
+      /** 被物理起步护栏拦截的 `carryOverMarkdown` 草稿全文，供轻装精简重试直接反馈给模型。 */
+      readonly attemptedContent: string;
+      /** 伴随本次超限翻页提交的章节摘要草稿。 */
+      readonly attemptedChapterSummary: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "duplicate_chapter_rejected";
+      readonly duplicateBy: "source_snapshot_version" | "archived_markdown_hash";
+      readonly sourceSnapshotVersion: number;
+      readonly existingChapterIndex: number;
     }
   | {
       readonly ok: false;
@@ -192,6 +230,17 @@ export function sanitizeChapterSummary(
 }
 
 /**
+ * 单独渲染上方只读章节目录区（供精确度量 `archived_index` Token 占用与复合投影拼接复用）。
+ */
+export function renderArchivedChaptersIndex(chapters: readonly WorkingCanvasChapter[]): string {
+  if (chapters.length === 0) return "";
+  return [
+    "## Archived Chapters (Cold Store Index)",
+    ...chapters.map((chapter) => `- [Ch.${chapter.chapterIndex}] ${chapter.summary}`),
+  ].join("\n");
+}
+
+/**
  * 构造只读复合工作记忆画布投影文本：
  * - 无已封存章节（`chapters.length === 0`）时：直接原样输出 `activeMarkdown`，与历史单页行为 100% 字节一致；
  * - 存在已封存章节时：自动在活跃页上方拼接不可变的 `## Archived Chapters (Cold Store Index)` 目录区，
@@ -205,12 +254,9 @@ export function renderWorkingCanvasProjection(
     return activeMarkdown;
   }
   const pageNumber = chapters.length + 1;
-  const indexLines = chapters.map(
-    (chapter) => `- [Ch.${chapter.chapterIndex}] ${chapter.summary}`,
-  );
+  const indexSection = renderArchivedChaptersIndex(chapters);
   const parts = [
-    "## Archived Chapters (Cold Store Index)",
-    ...indexLines,
+    indexSection,
     "",
     `## Active Working Canvas (Page ${pageNumber})`,
     activeMarkdown,
@@ -258,29 +304,42 @@ function validateLimits(limits?: WorkingCanvasLimitsInput): WorkingCanvasLimits 
   const hardLimitTokens = Math.floor(
     limits?.hardLimitTokens ?? limits?.hardLimitChars ?? DEFAULT_CANVAS_HARD_LIMIT_TOKENS,
   );
+  const forkCarryOverMaxTokens = Math.floor(
+    limits?.forkCarryOverMaxTokens ?? Math.max(1, Math.floor(hardLimitTokens * DEFAULT_FORK_CARRY_OVER_RATIO)),
+  );
   if (
     !Number.isFinite(targetTokens) || targetTokens <= 0
     || !Number.isFinite(softLimitTokens) || softLimitTokens < targetTokens
     || !Number.isFinite(hardLimitTokens) || hardLimitTokens < softLimitTokens
+    || !Number.isFinite(forkCarryOverMaxTokens)
+    || forkCarryOverMaxTokens <= 0
+    || forkCarryOverMaxTokens > hardLimitTokens
   ) {
     throw new RangeError(
-      `Invalid canvas token limits: target=${targetTokens}, soft=${softLimitTokens}, hard=${hardLimitTokens}`,
+      `Invalid canvas token limits: target=${targetTokens}, soft=${softLimitTokens}, hard=${hardLimitTokens}, forkCarryOverMax=${forkCarryOverMaxTokens}`,
     );
   }
-  return Object.freeze({ targetTokens, softLimitTokens, hardLimitTokens });
+  return Object.freeze({
+    targetTokens,
+    softLimitTokens,
+    hardLimitTokens,
+    forkCarryOverMaxTokens,
+  });
 }
 
 /**
- * Autonomous 无枚举自由有界工作记忆画布管理器（支持 V2.1.3 `seal_and_fork` 写满翻页通道）。
+ * Autonomous 无枚举自由有界工作记忆画布管理器（支持 V2.1.3a 轻装 `seal_and_fork` 写满翻页通道）。
  *
  * 核心不变量：
  * 1. `working_canvas_snapshots.content_markdown` 始终只持久化「当前活跃页本体」，
  *    绝不混入上方只读目录，因此 `replace` / `append` / `rewrite` 与 `hardLimitTokens` 严格靶向活跃页；
  * 2. `working_canvas_chapters` 独立保存不可变旧页归档（严禁写入 `memory_nodes` 污染冷库）；
- * 3. `getCurrentSnapshot()` 输出「只读章节目录 + 当前活跃页」复合投影，并对完整投影计算 `sha256Hash`，
- *    无缝维持 KV-Cache 去重与字节稳定契约；
- * 4. `seal_and_fork` 在单个 SQLite 事务内原子执行封页与开新页；若 `carryOverMarkdown` 超过 `hardLimitTokens`，
- *    整个事务回滚，保证零脏写、不残留空章节。
+ * 3. 物理腾空护栏 `forkCarryOverMaxTokens`（默认 `hardLimitTokens * 0.5 = 1000`）：
+ *    `seal_and_fork` 的 `carryOverMarkdown` 必须 `<= forkCarryOverMaxTokens`，保证每次有效翻页至少腾出 50% 净成长空间，
+ *    否则整事务回滚、零脏写；
+ * 4. 确定性防重守卫：禁止对已归档的同一 `sourceSnapshotVersion` 或与最新章 `archived_markdown` 哈希完全一致的页面重复封章；
+ * 5. `getCurrentSnapshot()` 输出「只读章节目录 + 当前活跃页」复合投影，并对完整投影计算 `sha256Hash`，
+ *    无缝维持 KV-Cache 去重与字节稳定契约。
  */
 export class WorkingCanvasManager {
   readonly #db: MemoryDatabase;
@@ -333,18 +392,29 @@ export class WorkingCanvasManager {
 
   /**
    * 读取当前活跃页的原始可编辑状态（不含只读章节目录拼接头），
-   * 供 `MemorySidecar` 构造 `sidecar_extract` 载荷，避免模型误将只读目录复制进 `rewrite` 或 `replace`。
+   * 同时返回 `archivedIndexTokens` 与 `totalProjectionTokens` 三口径客观 Token 读数，
+   * 供 `MemorySidecar` 构造 `[meter]` 与编辑上下文。
    */
   public getActivePageState(sessionId: string): ActiveCanvasPageState | undefined {
     const row = this.#getLatestSnapshotRow(sessionId);
     if (row === undefined) return undefined;
     const chapters = this.listChapters(sessionId);
     const activeMarkdown = row.content_markdown;
+    const activeTokens = estimateCanvasTokens(activeMarkdown);
+    const archivedIndexTokens = chapters.length > 0
+      ? estimateCanvasTokens(renderArchivedChaptersIndex(chapters))
+      : 0;
+    const totalProjectionTokens = chapters.length > 0
+      ? estimateCanvasTokens(renderWorkingCanvasProjection(activeMarkdown, chapters))
+      : activeTokens;
+
     return Object.freeze({
       canvasVersion: Number(row.canvas_version),
       activeMarkdown,
-      activeTokens: estimateCanvasTokens(activeMarkdown),
+      activeTokens,
       activeChars: Number(row.char_count),
+      archivedIndexTokens,
+      totalProjectionTokens,
       referencedNodeIds: Object.freeze(parseNodeIds(row.referenced_node_ids_json)),
       chapters,
       chapterCount: chapters.length,
@@ -374,15 +444,44 @@ export class WorkingCanvasManager {
   }
 
   /**
+   * 显式原子翻页入口（`seal_and_fork`）：
+   * 复用与 `applyEdits` 完全一致的 SQLite 单事务逻辑，强制执行：
+   * 1. 确定性防重复封章守卫（同 `sourceSnapshotVersion` 或同 `archived_markdown` sha256 直接拒绝）；
+   * 2. 纯物理新页起步护栏（`estimateCanvasTokens(carryOverMarkdown) <= forkCarryOverMaxTokens`）；
+   * 3. 任一条件不满足时整事务回滚，确保 `working_canvas_chapters` 与 `working_canvas_snapshots` 零脏写。
+   */
+  public sealAndFork(input: {
+    readonly sessionId: string;
+    readonly chapterSummary: string;
+    readonly carryOverMarkdown: string;
+    readonly referencedNodeIdsToAdd?: readonly string[];
+    readonly triggerSeq: number;
+  }): ApplyCanvasEditsResult {
+    return this.applyEdits({
+      sessionId: input.sessionId,
+      edits: [{
+        op: "seal_and_fork",
+        chapterSummary: input.chapterSummary,
+        carryOverMarkdown: input.carryOverMarkdown,
+      }],
+      ...(input.referencedNodeIdsToAdd !== undefined
+        ? { referencedNodeIdsToAdd: input.referencedNodeIdsToAdd }
+        : {}),
+      triggerReason: "FORK",
+      triggerSeq: input.triggerSeq,
+    });
+  }
+
+  /**
    * 原子应用画布编辑操作（`replace` / `append` / `rewrite` / `seal_and_fork`）。
    *
    * 关键事务语义：
    * - `replace` / `append` / `rewrite` 始终仅作用于当前活跃页本体，绝不篡改已封存章节目录；
-   * - `seal_and_fork` 在同一个 SQLite 事务内：① 将当前非空活跃页不可变归档至 `working_canvas_chapters`，
-   *   ② 将 `carryOverMarkdown` 设为新活跃页并按 `trigger_reason = 'FORK'` 落盘至 `working_canvas_snapshots`；
-   * - 唯一物理安全阀 `hardLimitTokens` 仅校验当前活跃页本体：若常规编辑或 `carryOverMarkdown` 超限，
-   *   通过 `CanvasTransactionAbort` 触发 SQLite 整事务回滚，确保 `working_canvas_chapters` 与
-   *   `working_canvas_snapshots` 均零脏写；
+   * - `seal_and_fork` 在同一个 SQLite 事务内：① 校验防重守卫（同 `sourceSnapshotVersion` 或同 `archived_markdown` 哈希拒绝重复封章），
+   *   ② 将当前非空活跃页不可变归档至 `working_canvas_chapters`，③ 校验新页 `carryOverMarkdown <= forkCarryOverMaxTokens`
+   *   （并 `<= hardLimitTokens`）后按 `trigger_reason = 'FORK'` 落盘至 `working_canvas_snapshots`；
+   * - 若常规编辑超 `hardLimitTokens`、翻页起步超 `forkCarryOverMaxTokens` 或触发防重守卫，
+   *   通过 `CanvasTransactionAbort` 触发 SQLite 整事务回滚，确保两张表均零脏写；
    * - 仅当完整渲染投影的 `sha256Hash` 发生变化时才递增 `canvas_version` 并写入新快照，维持 KV-Cache 去重契约。
    */
   public applyEdits(input: {
@@ -407,6 +506,7 @@ export class WorkingCanvasManager {
         let usedRewrite = false;
         let usedFork = false;
         let forkAttempted = false;
+        let latestAttemptedSummary = "";
         const createdAt = this.#now().toISOString();
         const nextChapters: WorkingCanvasChapter[] = [...existingChapters];
         let latestSealedChapter: WorkingCanvasChapter | undefined;
@@ -439,17 +539,48 @@ export class WorkingCanvasManager {
             usedRewrite = true;
           } else if (edit.op === "seal_and_fork") {
             forkAttempted = true;
+            latestAttemptedSummary = edit.chapterSummary;
             const pageToArchive = nextActiveContent.trimEnd();
             if (pageToArchive.length > 0) {
+              const sourceVersion = currentRow !== undefined ? Number(currentRow.canvas_version) : 0;
+
+              // 确定性防重复封章守卫 1：同一 sourceSnapshotVersion 绝不允许被二次封存为新章。
+              const duplicateVersionChapter = nextChapters.find(
+                (ch) => ch.sourceSnapshotVersion === sourceVersion,
+              );
+              if (duplicateVersionChapter !== undefined) {
+                throw new CanvasTransactionAbort({
+                  ok: false,
+                  reason: "duplicate_chapter_rejected",
+                  duplicateBy: "source_snapshot_version",
+                  sourceSnapshotVersion: sourceVersion,
+                  existingChapterIndex: duplicateVersionChapter.chapterIndex,
+                });
+              }
+
+              // 确定性防重复封章守卫 2：待封存正文与最新一章 archived_markdown 哈希完全一致时拒绝空转重复封章。
+              const latestChapter = nextChapters[nextChapters.length - 1];
+              if (
+                latestChapter !== undefined
+                && sha256(pageToArchive) === sha256(latestChapter.archivedMarkdown.trimEnd())
+              ) {
+                throw new CanvasTransactionAbort({
+                  ok: false,
+                  reason: "duplicate_chapter_rejected",
+                  duplicateBy: "archived_markdown_hash",
+                  sourceSnapshotVersion: sourceVersion,
+                  existingChapterIndex: latestChapter.chapterIndex,
+                });
+              }
+
               // ① 在当前 SQLite 事务内先将旧活跃页不可变写入 working_canvas_chapters；
-              // 若后续 carryOverMarkdown 超出 hardLimitTokens，CanvasTransactionAbort 会整体回滚此写入。
+              // 若后续 carryOverMarkdown 超出 forkCarryOverMaxTokens，CanvasTransactionAbort 会整体回滚此写入。
               const nextChapterIndex = nextChapters.length + 1;
               const safeSummary = sanitizeChapterSummary(
                 edit.chapterSummary,
                 this.#chapterSummaryMaxTokens,
               );
               const archivedTokens = estimateCanvasTokens(pageToArchive);
-              const sourceVersion = currentRow !== undefined ? Number(currentRow.canvas_version) : 0;
               const insertChapter = this.#db.prepare(`
                 INSERT INTO working_canvas_chapters (
                   session_id, chapter_index, summary, archived_markdown,
@@ -498,7 +629,22 @@ export class WorkingCanvasManager {
         const nextActiveTokens = estimateCanvasTokens(normalizedActiveContent);
         const hardLimitChars = tokenLimitToMaxChars(this.#limits.hardLimitTokens);
 
-        // 唯一物理安全阀：严格仅约束当前活跃页本体；若超限则抛回滚哨兵，连同本次事务中写入的新章节一并回滚。
+        // 翻页新页起步物理腾空护栏：要求新页 carryOverMarkdown <= forkCarryOverMaxTokens（且 <= hardLimitTokens）；
+        // 超限时通过 CanvasTransactionAbort 回滚整个 SQLite 事务，绝不提交空转假翻页或残留幽灵章节。
+        if (forkAttempted && nextActiveTokens > this.#limits.forkCarryOverMaxTokens) {
+          throw new CanvasTransactionAbort({
+            ok: false,
+            reason: "fork_carry_over_limit_exceeded",
+            proposedTokens: nextActiveTokens,
+            limitTokens: this.#limits.forkCarryOverMaxTokens,
+            overByTokens: nextActiveTokens - this.#limits.forkCarryOverMaxTokens,
+            currentChars: activeCharCount,
+            attemptedContent: normalizedActiveContent,
+            attemptedChapterSummary: latestAttemptedSummary,
+          });
+        }
+
+        // 常规编辑唯一物理安全阀：严格仅约束当前活跃页本体；若超限则整事务回滚。
         if (nextActiveTokens > this.#limits.hardLimitTokens) {
           throw new CanvasTransactionAbort({
             ok: false,
@@ -508,7 +654,6 @@ export class WorkingCanvasManager {
             excessTokens: nextActiveTokens - this.#limits.hardLimitTokens,
             currentChars: activeCharCount,
             attemptedContent: normalizedActiveContent,
-            ...(forkAttempted ? { wasForkAttempt: true } : {}),
           });
         }
 

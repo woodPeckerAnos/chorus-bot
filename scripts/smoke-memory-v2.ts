@@ -202,7 +202,11 @@ async function main() {
       if (!res.ok) {
         const detail = res.reason === "old_text_not_found"
           ? `missingOldText=${JSON.stringify(res.missingOldText)}`
-          : `tokens=${res.currentTokens}/${res.hardLimitTokens} (chars=${res.currentChars})`;
+          : res.reason === "hard_limit_exceeded"
+            ? `tokens=${res.currentTokens}/${res.hardLimitTokens} (chars=${res.currentChars})`
+            : res.reason === "fork_carry_over_limit_exceeded"
+              ? `carryOverTokens=${res.proposedTokens}/${res.limitTokens} (overBy=${res.overByTokens})`
+              : `duplicateBy=${res.duplicateBy}, existingCh=${res.existingChapterIndex}`;
         console.warn(
           `Round ${index + 1}: MISS -> ${res.reason} (${detail})\n模型给出的 canvasEdits:`,
           JSON.stringify(plan.canvasEdits),

@@ -3,6 +3,7 @@ export {
   DEFAULT_MAX_IN_PLACE_SHRINK_RETRIES,
   DEFAULT_MAX_SAFETY_RETRIES,
   MemorySidecar,
+  RECENT_ARCHIVED_CHAPTERS_CONTEXT_LIMIT,
   type AutonomousMemoryPlan,
 } from "./memory-sidecar.js";
 export {
@@ -78,6 +79,8 @@ export {
   DEFAULT_CANVAS_TARGET_CHARS,
   DEFAULT_CANVAS_TARGET_TOKENS,
   DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS,
+  DEFAULT_FORK_CARRY_OVER_RATIO,
+  renderArchivedChaptersIndex,
   renderWorkingCanvasProjection,
   sanitizeChapterSummary,
   WorkingCanvasManager,
