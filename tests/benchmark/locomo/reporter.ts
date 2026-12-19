@@ -135,11 +135,25 @@ export function buildReportFromArtifacts(options: BuildReportOptions): LocomoBen
         : 0;
       const totalConsolidations = canvasStatsList.reduce((sum, s) => sum + s.totalConsolidations, 0);
       const totalStable = canvasStatsList.reduce((sum, s) => sum + s.sha256StableCount, 0);
-      const safetyValveRetryCount = canvasStatsList.reduce((sum, s) => sum + (s.safetyValveRetryCount ?? 0), 0);
-      const safetyValveRescuedCount = canvasStatsList.reduce((sum, s) => sum + (s.safetyValveRescuedCount ?? 0), 0);
+      const inPlaceShrinkRetryTriggered = canvasStatsList.reduce(
+        (sum, s) => sum + (s.inPlaceShrinkRetryTriggered ?? s.safetyValveRetryCount ?? 0),
+        0,
+      );
+      const inPlaceShrinkRetryRescued = canvasStatsList.reduce(
+        (sum, s) => sum + (s.inPlaceShrinkRetryRescued ?? s.safetyValveRescuedCount ?? 0),
+        0,
+      );
+      const safetyValveForkRescued = canvasStatsList.reduce(
+        (sum, s) => sum + (s.safetyValveForkRescued ?? s.safetyValveForkCount ?? 0),
+        0,
+      );
+      const safetyValveForkTriggered = canvasStatsList.reduce(
+        (sum, s) => sum + (s.safetyValveForkTriggered ?? s.safetyValveForkRescued ?? s.safetyValveForkCount ?? 0),
+        0,
+      );
       const chapterCount = canvasStatsList.reduce((sum, s) => sum + (s.chapterCount ?? 0), 0);
       const voluntaryForkCount = canvasStatsList.reduce((sum, s) => sum + (s.voluntaryForkCount ?? 0), 0);
-      const safetyValveForkCount = canvasStatsList.reduce((sum, s) => sum + (s.safetyValveForkCount ?? 0), 0);
+      const safetyValveForkCount = safetyValveForkRescued;
       const outcomeBreakdown = Object.freeze({
         applied: canvasStatsList.reduce((sum, s) => sum + (s.appliedCount ?? s.sha256ChangedCount), 0),
         intentionalNoOp: canvasStatsList.reduce((sum, s) => sum + (s.intentionalNoOpCount ?? s.sha256StableCount), 0),
@@ -156,8 +170,12 @@ export function buildReportFromArtifacts(options: BuildReportOptions): LocomoBen
         totalHardLimitBreaches,
         meanFinalCanvasTokens,
         meanFinalCanvasChars,
-        safetyValveRetryCount,
-        safetyValveRescuedCount,
+        inPlaceShrinkRetryTriggered,
+        inPlaceShrinkRetryRescued,
+        safetyValveForkTriggered,
+        safetyValveForkRescued,
+        safetyValveRetryCount: inPlaceShrinkRetryTriggered,
+        safetyValveRescuedCount: inPlaceShrinkRetryRescued,
         chapterCount,
         voluntaryForkCount,
         safetyValveForkCount,
@@ -384,8 +402,8 @@ export function formatLocomoReportMarkdown(report: LocomoBenchmarkReport): strin
       `| 画布 \`COMPACT\` 总次数 | ${m.totalCompactCount} |`,
       `| 已封存章节总数（\`chapterCount\`） | ${m.chapterCount} |`,
       `| 模型主动翻页次数（\`voluntaryForkCount\`） | ${m.voluntaryForkCount} |`,
-      `| 安全阀兜底翻页次数（\`safetyValveForkCount\`） | ${m.safetyValveForkCount} |`,
-      `| 安全阀原地重试（触发 / 救回） | ${m.safetyValveRetryCount} / ${m.safetyValveRescuedCount} |`,
+      `| 安全阀原地收缩重试（触发 / 救回） | ${m.inPlaceShrinkRetryTriggered} / ${m.inPlaceShrinkRetryRescued} |`,
+      `| 安全阀翻页接管（触发 / 救回） | ${m.safetyValveForkTriggered} / ${m.safetyValveForkRescued} |`,
       `| 硬安全阀越界次数（预期 0） | ${m.totalHardLimitBreaches} |`,
       `| 最终画布平均规模 | ${m.meanFinalCanvasTokens} tokens / ${m.meanFinalCanvasChars} chars |`,
       `| 整理结果：\`applied\`（已落盘更新） | ${fmtOutcome(m.outcomeBreakdown.applied)} |`,

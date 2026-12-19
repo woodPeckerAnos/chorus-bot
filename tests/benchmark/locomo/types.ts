@@ -140,7 +140,13 @@ export interface V2CanvasIngestionStats {
   readonly hardLimitRollbackCount?: number;
   readonly replaceMissCount?: number;
   readonly schemaFallbackCount?: number;
-  /** 安全阀原地重试触发总次数与成功救回次数。 */
+  /** 安全阀原地收缩重试触发与救回次数（恒满足 rescued <= triggered）。 */
+  readonly inPlaceShrinkRetryTriggered?: number;
+  readonly inPlaceShrinkRetryRescued?: number;
+  /** 安全阀翻页接管/轻装重试触发与救回次数（恒满足 rescued <= triggered）。 */
+  readonly safetyValveForkTriggered?: number;
+  readonly safetyValveForkRescued?: number;
+  /** @deprecated 兼容旧工件：等价于 `inPlaceShrinkRetryTriggered` / `inPlaceShrinkRetryRescued`。 */
   readonly safetyValveRetryCount?: number;
   readonly safetyValveRescuedCount?: number;
   /** V2.1.3 写满翻页遥测：已封存章节数、模型主动翻页次数、安全阀接管兜底翻页次数。 */
@@ -346,6 +352,10 @@ export interface RunAggregateSummary {
     readonly totalHardLimitBreaches: number;
     readonly meanFinalCanvasTokens: number;
     readonly meanFinalCanvasChars: number;
+    readonly inPlaceShrinkRetryTriggered: number;
+    readonly inPlaceShrinkRetryRescued: number;
+    readonly safetyValveForkTriggered: number;
+    readonly safetyValveForkRescued: number;
     readonly safetyValveRetryCount: number;
     readonly safetyValveRescuedCount: number;
     readonly chapterCount: number;

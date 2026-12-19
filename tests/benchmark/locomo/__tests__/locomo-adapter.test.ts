@@ -665,7 +665,8 @@ describe("LoCoMo benchmark adapter (deterministic offline suite)", () => {
     expect(md).toContain("doubao-embedding-vision-251215");
     expect(md).toContain("5类全量 Judge 准确率");
     expect(md).toContain("Cohen's κ");
-    expect(md).toContain("安全阀原地重试（触发 / 救回）");
+    expect(md).toContain("安全阀原地收缩重试（触发 / 救回）");
+    expect(md).toContain("安全阀翻页接管（触发 / 救回）");
     expect(md).toContain("`intentionalNoOp`");
     expect(md).toContain("`hardLimitRollback`");
     expect(md).toContain("`replaceMiss`");
@@ -1033,6 +1034,7 @@ describe("LoCoMo benchmark adapter (deterministic offline suite)", () => {
     const md = formatLocomoReportMarkdown(report);
     expect(md).toContain("`chapterCount`");
     expect(md).toContain("`voluntaryForkCount`");
-    expect(md).toContain("`safetyValveForkCount`");
+    expect(md).toContain("安全阀原地收缩重试（触发 / 救回）");
+    expect(md).toContain("安全阀翻页接管（触发 / 救回）");
   });
 });

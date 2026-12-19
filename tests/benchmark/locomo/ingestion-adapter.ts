@@ -483,8 +483,6 @@ export async function ingestLocomoConversation(
       let hardLimitRollbackCount = 0;
       let replaceMissCount = 0;
       let schemaFallbackCount = 0;
-      let safetyValveRetryCount = 0;
-      let safetyValveRescuedCount = 0;
       let archivedBySidecarCount = 0;
       let annotatedBySidecarCount = 0;
       const turnInterval = Math.max(1, Math.floor(options.turnConsolidateInterval ?? DEFAULT_COLD_WINDOW_SIZE));
@@ -529,24 +527,17 @@ export async function ingestLocomoConversation(
             readonly archivedNodeIds?: readonly string[];
             readonly annotatedNodeIds?: readonly string[];
             readonly canvasOutcome?: CanvasEditOutcome;
-            readonly safetyValveRetries?: number;
-            readonly safetyValveRescued?: boolean;
           } | undefined;
           archivedBySidecarCount += memPatch?.archivedNodeIds?.length ?? 0;
           annotatedBySidecarCount += memPatch?.annotatedNodeIds?.length ?? 0;
 
-          // 按互斥分类累加 5 类编辑归因与安全阀原地重试/救回计数。
+          // 按互斥分类累加 5 类编辑归因计数；双组安全阀重试/翻页计数直接读取 sidecar.getCanvasTelemetry 权威口径。
           const outcome = memPatch?.canvasOutcome ?? (nextHash === prevHash ? "intentionalNoOp" : "applied");
           if (outcome === "applied") appliedCount += 1;
           else if (outcome === "intentionalNoOp") intentionalNoOpCount += 1;
           else if (outcome === "hardLimitRollback") hardLimitRollbackCount += 1;
           else if (outcome === "replaceMiss") replaceMissCount += 1;
           else if (outcome === "schemaFallback") schemaFallbackCount += 1;
-
-          safetyValveRetryCount += memPatch?.safetyValveRetries ?? 0;
-          if (memPatch?.safetyValveRescued) {
-            safetyValveRescuedCount += 1;
-          }
         }
       }
 
@@ -601,11 +592,15 @@ export async function ingestLocomoConversation(
         hardLimitRollbackCount,
         replaceMissCount,
         schemaFallbackCount,
-        safetyValveRetryCount,
-        safetyValveRescuedCount,
+        inPlaceShrinkRetryTriggered: canvasTelemetry.inPlaceShrinkRetryTriggered,
+        inPlaceShrinkRetryRescued: canvasTelemetry.inPlaceShrinkRetryRescued,
+        safetyValveForkTriggered: canvasTelemetry.safetyValveForkTriggered,
+        safetyValveForkRescued: canvasTelemetry.safetyValveForkRescued,
+        safetyValveRetryCount: canvasTelemetry.inPlaceShrinkRetryTriggered,
+        safetyValveRescuedCount: canvasTelemetry.inPlaceShrinkRetryRescued,
         chapterCount: canvasTelemetry.chapterCount,
         voluntaryForkCount: canvasTelemetry.voluntaryForkCount,
-        safetyValveForkCount: canvasTelemetry.safetyValveForkCount,
+        safetyValveForkCount: canvasTelemetry.safetyValveForkRescued,
         archivedBySidecarCount,
         annotatedBySidecarCount,
         warnings: Object.freeze(warnings),
