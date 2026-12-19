@@ -122,7 +122,30 @@ function parseFinishReason(value: unknown): LlmFinishReason | undefined {
   return "unknown";
 }
 
-function parseUsage(value: unknown): LlmUsage | undefined {
+/**
+ * 计算真实 Prompt Prefix-Cache 命中率（`cachedPromptTokens / inputTokens`）。
+ * 当缺少有效 `inputTokens`（<= 0）或 `cachedPromptTokens` 时返回 `undefined`。
+ */
+export function computeCacheHitRate(usage: LlmUsage | undefined): number | undefined {
+  if (
+    usage === undefined
+    || usage.inputTokens === undefined
+    || usage.cachedPromptTokens === undefined
+    || !Number.isFinite(usage.inputTokens)
+    || !Number.isFinite(usage.cachedPromptTokens)
+    || usage.inputTokens <= 0
+  ) {
+    return undefined;
+  }
+  return Math.max(0, Math.min(1, usage.cachedPromptTokens / usage.inputTokens));
+}
+
+/**
+ * 解析 OpenAI-Compatible 上游返回的 usage 对象，兼容两类主流 Prefix-Cache 字段：
+ * - DeepSeek 风格：`usage.prompt_cache_hit_tokens`
+ * - OpenAI 风格：`usage.prompt_tokens_details?.cached_tokens`
+ */
+export function parseUsage(value: unknown): LlmUsage | undefined {
   const object = asObject(value);
   if (object === undefined) {
     return undefined;
@@ -130,13 +153,28 @@ function parseUsage(value: unknown): LlmUsage | undefined {
   const inputTokens = numberProperty(object, "prompt_tokens");
   const outputTokens = numberProperty(object, "completion_tokens");
   const totalTokens = numberProperty(object, "total_tokens");
-  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) {
+
+  // 优先解析 DeepSeek 顶层字段，其次回退 OpenAI 嵌套 prompt_tokens_details.cached_tokens。
+  const deepseekCached = numberProperty(object, "prompt_cache_hit_tokens");
+  const promptDetails = asObject(object.prompt_tokens_details);
+  const openAICached = promptDetails === undefined
+    ? undefined
+    : numberProperty(promptDetails, "cached_tokens");
+  const cachedPromptTokens = deepseekCached ?? openAICached;
+
+  if (
+    inputTokens === undefined
+    && outputTokens === undefined
+    && totalTokens === undefined
+    && cachedPromptTokens === undefined
+  ) {
     return undefined;
   }
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(cachedPromptTokens !== undefined ? { cachedPromptTokens } : {}),
   };
 }
 
@@ -434,6 +472,33 @@ export class OpenAICompatibleClient extends BaseLlmClient {
     return response;
   }
 
+  /** 向配置级与请求级只读用量观察者透传真实 usage（含 cachedPromptTokens），回调异常不阻断主链路。 */
+  private emitUsage(request: LlmCompletionRequest, stream: boolean, usage: LlmUsage | undefined): void {
+    if (usage === undefined) {
+      return;
+    }
+    if (request.onUsage !== undefined) {
+      try {
+        request.onUsage(usage);
+      } catch {
+        // 只读用量观察者绝不阻断生产响应。
+      }
+    }
+    if (this.configuration.onUsage !== undefined) {
+      try {
+        this.configuration.onUsage({
+          profile: request.profile,
+          provider: this.configuration.provider ?? "openai-compatible",
+          model: this.configuration.model,
+          stream,
+          usage,
+        });
+      } catch {
+        // 只读用量观察者绝不阻断生产响应。
+      }
+    }
+  }
+
   public async complete(request: LlmCompletionRequest): Promise<LlmCompletionResponse> {
     const response = await this.requestCompletion(request, false);
     let payload: unknown;
@@ -443,7 +508,9 @@ export class OpenAICompatibleClient extends BaseLlmClient {
       throw new LlmProviderError("OpenAI-compatible response was not valid JSON.", { cause });
     }
     throwIfAborted(request.signal);
-    return parseCompletion(payload);
+    const completion = parseCompletion(payload);
+    this.emitUsage(request, false, completion.usage);
+    return completion;
   }
 
   public async *streamCompletion(
@@ -529,6 +596,7 @@ export class OpenAICompatibleClient extends BaseLlmClient {
       ...(finishReason !== undefined ? { finishReason } : {}),
       ...(usage !== undefined ? { usage } : {}),
     };
+    this.emitUsage(request, true, completion.usage);
     for (const toolCall of toolCalls) {
       yield { type: "tool_call", toolCall };
     }

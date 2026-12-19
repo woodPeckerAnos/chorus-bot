@@ -5,6 +5,7 @@ import type {
   EmbedResponse,
   LlmClient,
   LlmProviderFactory,
+  LlmUsageObserver,
   ModelProfile,
   ModelProfileConfiguration,
   RawRequestPayloadObserver,
@@ -24,6 +25,7 @@ export class ModelRouter implements LlmClient {
   private readonly providers = new Map<string, LlmProviderFactory>();
   private readonly profiles = new Map<ModelProfile, ProfileEntry>();
   private rawPayloadObserver: RawRequestPayloadObserver | undefined;
+  private usageObserver: LlmUsageObserver | undefined;
 
   /**
    * 附加全局只读原始请求载荷观察钩子（供 Prefix-Cache 字节级验证使用）。
@@ -32,6 +34,20 @@ export class ModelRouter implements LlmClient {
   public setRawRequestPayloadObserver(observer: RawRequestPayloadObserver | undefined): this {
     this.rawPayloadObserver = observer;
     // 使已缓存的工厂 client 失效，确保后续请求立即可被观测。
+    for (const [profile, entry] of this.profiles) {
+      if (entry.configuration.provider !== "custom") {
+        this.profiles.set(profile, { configuration: entry.configuration });
+      }
+    }
+    return this;
+  }
+
+  /**
+   * 附加全局只读 Token 用量与缓存命中观察钩子（含真实 `cachedPromptTokens`）。
+   * 若某个 profile 已显式传入自定义钩子，则按顺序同时触发两者。
+   */
+  public setUsageObserver(observer: LlmUsageObserver | undefined): this {
+    this.usageObserver = observer;
     for (const [profile, entry] of this.profiles) {
       if (entry.configuration.provider !== "custom") {
         this.profiles.set(profile, { configuration: entry.configuration });
@@ -92,9 +108,20 @@ export class ModelRouter implements LlmClient {
             routerObserver(event);
           }
         : (profileObserver ?? routerObserver);
-    const effectiveConfig: ModelProfileConfiguration = mergedObserver !== undefined
-      ? { ...entry.configuration, onRawRequestPayload: mergedObserver }
-      : entry.configuration;
+    const profileUsageObserver = entry.configuration.onUsage;
+    const routerUsageObserver = this.usageObserver;
+    const mergedUsageObserver: LlmUsageObserver | undefined =
+      profileUsageObserver !== undefined && routerUsageObserver !== undefined
+        ? (event) => {
+            profileUsageObserver(event);
+            routerUsageObserver(event);
+          }
+        : (profileUsageObserver ?? routerUsageObserver);
+    const effectiveConfig: ModelProfileConfiguration = {
+      ...entry.configuration,
+      ...(mergedObserver !== undefined ? { onRawRequestPayload: mergedObserver } : {}),
+      ...(mergedUsageObserver !== undefined ? { onUsage: mergedUsageObserver } : {}),
+    };
     const client = factory(effectiveConfig);
     this.profiles.set(profile, { configuration: entry.configuration, client });
     return client;

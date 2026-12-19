@@ -39,6 +39,7 @@ export abstract class BaseLlmClient implements LlmClient {
       ...(request.maxOutputTokens !== undefined ? { maxOutputTokens: request.maxOutputTokens } : {}),
       ...(request.disableReasoning !== undefined ? { disableReasoning: request.disableReasoning } : {}),
       ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      ...(request.onUsage !== undefined ? { onUsage: request.onUsage } : {}),
     });
     return await parseStructuredOutputAsync(response.content, request.schema);
   }
@@ -50,6 +51,7 @@ export abstract class BaseLlmClient implements LlmClient {
       systemPrompt: request.systemPrompt,
       tools: request.tools,
       ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      ...(request.onUsage !== undefined ? { onUsage: request.onUsage } : {}),
     });
     const finalSummary = response.content.trim();
     return {

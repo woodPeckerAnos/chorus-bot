@@ -9,6 +9,8 @@ import type {
   EmbedResponse,
   LlmClient,
   LlmCompletionRequest,
+  LlmUsage,
+  LlmUsageObserver,
   RawRequestPayloadObserver,
   StreamChatRequest,
   StructuredRequest,
@@ -46,6 +48,10 @@ export interface FakeLlmClientOptions {
   readonly delayMs?: number;
   /** 可选只读观察钩子，以与真实 OpenAI-compatible 相同的线缆序列化格式记录每次请求。 */
   readonly onRawRequestPayload?: RawRequestPayloadObserver;
+  /** 可选只读用量观察钩子，与真实 provider 保持一致的 usage（含 cachedPromptTokens）透传行为。 */
+  readonly onUsage?: LlmUsageObserver;
+  /** 可选确定性 usage 生成器，便于单测验证 cachedPromptTokens 与 cacheHitRate 透传。 */
+  readonly usageResolver?: (request: LlmCompletionRequest) => LlmUsage | undefined;
 }
 
 async function nextWithAbort<T>(
@@ -106,6 +112,8 @@ export class FakeLlmClient implements LlmClient {
   private readonly onStreamChat: FakeStreamHandler | undefined;
   private readonly onEmbed: FakeEmbedHandler | undefined;
   private readonly onRawRequestPayload: RawRequestPayloadObserver | undefined;
+  private readonly onUsage: LlmUsageObserver | undefined;
+  private readonly usageResolver: ((request: LlmCompletionRequest) => LlmUsage | undefined) | undefined;
 
   readonly structuredRequests: AnyStructuredRequest[] = [];
   readonly toolPlanRequests: ToolPlanRequest[] = [];
@@ -127,6 +135,35 @@ export class FakeLlmClient implements LlmClient {
     this.onStreamChat = options.onStreamChat;
     this.onEmbed = options.onEmbed;
     this.onRawRequestPayload = options.onRawRequestPayload;
+    this.onUsage = options.onUsage;
+    this.usageResolver = options.usageResolver;
+  }
+
+  private emitUsage(request: LlmCompletionRequest, stream: boolean): void {
+    const usage = this.usageResolver?.(request);
+    if (usage === undefined) {
+      return;
+    }
+    if (request.onUsage !== undefined) {
+      try {
+        request.onUsage(usage);
+      } catch {
+        // 只读观察钩子绝不干扰测试替身主流程。
+      }
+    }
+    if (this.onUsage !== undefined) {
+      try {
+        this.onUsage({
+          profile: request.profile,
+          provider: "fake",
+          model: `fake:${request.profile}`,
+          stream,
+          usage,
+        });
+      } catch {
+        // 只读观察钩子绝不干扰测试替身主流程。
+      }
+    }
   }
 
   private emitRawPayload(request: LlmCompletionRequest, stream: boolean): void {
@@ -177,12 +214,14 @@ export class FakeLlmClient implements LlmClient {
   ): Promise<z.infer<T>> {
     throwIfAborted(request.signal);
     this.structuredRequests.push(request);
-    this.emitRawPayload({
+    const completionReq: LlmCompletionRequest = {
       profile: request.profile,
       messages: request.messages,
       systemPrompt: request.systemPrompt,
       structuredOutput: { schemaName: request.schemaName },
-    }, false);
+      ...(request.onUsage !== undefined ? { onUsage: request.onUsage } : {}),
+    };
+    this.emitRawPayload(completionReq, false);
     await abortableDelay(this.delayMs, request.signal);
 
     let entry: unknown;
@@ -197,6 +236,7 @@ export class FakeLlmClient implements LlmClient {
       ? await (entry as FakeStructuredHandler)(request)
       : entry;
     throwIfAborted(request.signal);
+    this.emitUsage(completionReq, false);
     // Fake 同样走 Zod，避免 E2E 因未校验的夹具而与真实 client 产生不同契约。
     return await request.schema.parseAsync(value) as z.infer<T>;
   }
@@ -204,12 +244,14 @@ export class FakeLlmClient implements LlmClient {
   public async planToolCalls(request: ToolPlanRequest): Promise<ToolPlanResponse> {
     throwIfAborted(request.signal);
     this.toolPlanRequests.push(request);
-    this.emitRawPayload({
+    const completionReq: LlmCompletionRequest = {
       profile: request.profile,
       messages: request.messages,
       systemPrompt: request.systemPrompt,
       tools: request.tools,
-    }, false);
+      ...(request.onUsage !== undefined ? { onUsage: request.onUsage } : {}),
+    };
+    this.emitRawPayload(completionReq, false);
     await abortableDelay(this.delayMs, request.signal);
 
     let entry: FakeToolPlanEntry;
@@ -222,6 +264,7 @@ export class FakeLlmClient implements LlmClient {
     }
     const response = typeof entry === "function" ? await entry(request) : entry;
     throwIfAborted(request.signal);
+    this.emitUsage(completionReq, false);
     return response;
   }
 
@@ -245,6 +288,7 @@ export class FakeLlmClient implements LlmClient {
     if (typeof response === "string") {
       markFakeContentChunk(response);
       yield response;
+      this.emitUsage(request, true);
       return;
     }
     if (Array.isArray(response)) {
@@ -254,6 +298,7 @@ export class FakeLlmClient implements LlmClient {
         markFakeContentChunk(chunk);
         yield chunk;
       }
+      this.emitUsage(request, true);
       return;
     }
 
@@ -261,6 +306,7 @@ export class FakeLlmClient implements LlmClient {
     while (true) {
       const result = await nextWithAbort(iterator, request.signal);
       if (result.done === true) {
+        this.emitUsage(request, true);
         return;
       }
       throwIfAborted(request.signal);

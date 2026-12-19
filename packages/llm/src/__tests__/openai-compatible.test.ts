@@ -260,4 +260,102 @@ describe("OpenAICompatibleClient", () => {
       client.planToolCalls({ profile: "slow_planner", systemPrompt: "plan", messages: [], tools: [] }),
     ).rejects.toMatchObject({ status: 429, responseBody: "upstream detail" });
   });
+
+  it("parses DeepSeek prompt_cache_hit_tokens and OpenAI prompt_tokens_details.cached_tokens", async () => {
+    const deepseekEvents: unknown[] = [];
+    const deepseekClient = new OpenAICompatibleClient({
+      model: "deepseek-flash",
+      onUsage: (event) => deepseekEvents.push(event),
+      fetch: (async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 2000,
+              completion_tokens: 50,
+              total_tokens: 2050,
+              prompt_cache_hit_tokens: 1600,
+              prompt_cache_miss_tokens: 400,
+            },
+          }),
+          { headers: { "content-type": "application/json" } },
+        )) as typeof fetch,
+    });
+    const perRequestUsage: unknown[] = [];
+    const dsResp = await deepseekClient.complete({
+      profile: "talker_chat",
+      messages: [{ role: "user", content: "hi" }],
+      onUsage: (usage) => perRequestUsage.push(usage),
+    });
+    expect(dsResp.usage).toEqual({
+      inputTokens: 2000,
+      outputTokens: 50,
+      totalTokens: 2050,
+      cachedPromptTokens: 1600,
+    });
+    expect(perRequestUsage).toEqual([dsResp.usage]);
+    expect(deepseekEvents).toHaveLength(1);
+
+    const openAIClient = new OpenAICompatibleClient({
+      model: "gpt-4o-mini",
+      fetch: (async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 1500,
+              completion_tokens: 30,
+              total_tokens: 1530,
+              prompt_tokens_details: { cached_tokens: 1200 },
+            },
+          }),
+          { headers: { "content-type": "application/json" } },
+        )) as typeof fetch,
+    });
+    const oaiResp = await openAIClient.complete({
+      profile: "talker_chat",
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(oaiResp.usage).toEqual({
+      inputTokens: 1500,
+      outputTokens: 30,
+      totalTokens: 1530,
+      cachedPromptTokens: 1200,
+    });
+  });
+
+  it("propagates streaming usage with cachedPromptTokens to onUsage observer", async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'));
+        controller.enqueue(
+          encoder.encode(
+            'data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":10,"total_tokens":1010,"prompt_cache_hit_tokens":750}}\n\n',
+          ),
+        );
+        controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+        controller.close();
+      },
+    });
+    const observed: unknown[] = [];
+    const client = new OpenAICompatibleClient({
+      model: "deepseek-flash",
+      onUsage: (event) => observed.push(event),
+      fetch: (async () => new Response(body)) as typeof fetch,
+    });
+    let text = "";
+    const reqObserved: unknown[] = [];
+    for await (const chunk of client.streamChat({
+      ...streamRequest,
+      onUsage: (u) => reqObserved.push(u),
+    })) {
+      text += chunk;
+    }
+    expect(text).toBe("hello");
+    expect(reqObserved).toEqual([
+      { inputTokens: 1000, outputTokens: 10, totalTokens: 1010, cachedPromptTokens: 750 },
+    ]);
+    expect(observed).toHaveLength(1);
+  });
 });

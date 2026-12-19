@@ -32,6 +32,8 @@ interface RequestBase {
   readonly profile: ModelProfile;
   readonly messages: readonly LlmMessage[];
   readonly signal?: AbortSignal;
+  /** 可选单次请求级 Token 遥测回调（含上游真实返回的 cachedPromptTokens）。 */
+  readonly onUsage?: (usage: LlmUsage) => void;
 }
 
 export interface StructuredRequest<T extends z.ZodTypeAny> extends RequestBase {
@@ -53,6 +55,8 @@ export interface StreamChatRequest extends RequestBase {
   readonly dynamicSystemContext?: string;
   /** 为 true 时把 dynamicSystemContext 放在 recentTurns 之后的动态尾部，最大化前缀缓存命中。 */
   readonly dynamicContextAtTail?: boolean;
+  /** 可选工具定义列表；与父 Talker 保持字节一致，避免工具定义漂移击穿上游 KV Cache。 */
+  readonly tools?: readonly LlmToolDefinition[];
   readonly temperature?: number;
   readonly maxOutputTokens?: number;
   readonly disableReasoning?: boolean;
@@ -117,6 +121,17 @@ export interface RawRequestPayloadEvent {
 /** 只读原始请求载荷观察钩子：用于 Prefix-Cache 字节级契约校验与诊断，绝不改写请求。 */
 export type RawRequestPayloadObserver = (event: RawRequestPayloadEvent) => void;
 
+export interface LlmUsageEvent {
+  readonly profile: ModelProfile;
+  readonly provider: string;
+  readonly model: string;
+  readonly stream: boolean;
+  readonly usage: LlmUsage;
+}
+
+/** 只读 Token 用量与缓存命中遥测钩子：用于观测真实 promptTokens / cachedPromptTokens / cacheHitRate。 */
+export type LlmUsageObserver = (event: LlmUsageEvent) => void;
+
 export interface ModelProfileConfiguration {
   readonly provider: string;
   readonly model: string;
@@ -137,6 +152,8 @@ export interface ModelProfileConfiguration {
   readonly fetch?: typeof globalThis.fetch;
   /** 可选只读观察钩子，截获最终序列化发往上游的 messages/tools 与完整 JSON。 */
   readonly onRawRequestPayload?: RawRequestPayloadObserver;
+  /** 可选只读用量观察钩子，截获上游返回的真实 usage（含 cachedPromptTokens）。 */
+  readonly onUsage?: LlmUsageObserver;
 }
 
 export type LlmProviderFactory = (configuration: ModelProfileConfiguration) => LlmClient;
@@ -145,6 +162,11 @@ export interface LlmUsage {
   readonly inputTokens?: number;
   readonly outputTokens?: number;
   readonly totalTokens?: number;
+  /**
+   * 上游真实命中的 Prompt Prefix-Cache Token 数（向后兼容可选字段）。
+   * 同时兼容 DeepSeek（`usage.prompt_cache_hit_tokens`）与 OpenAI（`usage.prompt_tokens_details.cached_tokens`）。
+   */
+  readonly cachedPromptTokens?: number;
 }
 
 export type LlmFinishReason = "stop" | "length" | "tool_calls" | "content_filter" | "unknown";
@@ -166,6 +188,8 @@ export interface LlmCompletionRequest {
   readonly maxOutputTokens?: number;
   readonly disableReasoning?: boolean;
   readonly signal?: AbortSignal;
+  /** 可选单次请求级 Token 遥测回调，便于非流式/流式调用直接读取 cachedPromptTokens。 */
+  readonly onUsage?: (usage: LlmUsage) => void;
 }
 
 export interface LlmCompletionResponse {
