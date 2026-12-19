@@ -169,6 +169,45 @@ export function estimateCanvasTokens(text: string): number {
 }
 
 /**
+ * 按与 `estimateCanvasTokens` 完全一致的 1/4 token 权重安全截断文本（零外部依赖、零 Intl.Segmenter）。
+ *
+ * 用于章节目录摘要（`chapterSummary`）等宽松物理护栏：
+ * - 先折叠换行为单空格，防止多行内容破坏只读目录的列表结构；
+ * - 未超过 `maxTokens` 时原样返回；
+ * - 超过 `maxTokens` 时按 Unicode 码点安全截断（绝不撕裂 emoji 代理对），末尾附加 `…`，
+ *   严格保证输出满足 `estimateCanvasTokens(result) <= maxTokens`。
+ */
+export function truncateCanvasTextByTokens(text: string, maxTokens: number): string {
+  const normalized = normalizeWhitespace(text);
+  if (normalized.length === 0) return "";
+  const safeMax = Math.max(1, Math.floor(maxTokens));
+  if (estimateCanvasTokens(normalized) <= safeMax) {
+    return normalized;
+  }
+  if (safeMax === 1) {
+    return "…";
+  }
+
+  // 为末尾省略号 "…"（非 CJK，计 1 个 quarterToken，按 1 整 token 预留以留足安全余量）保留空间。
+  const maxQuarterBudget = (safeMax - 1) * 4;
+  let usedQuarters = 0;
+  const kept: string[] = [];
+
+  for (const ch of normalized) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const weight = isCjkOrFullwidthCodePoint(cp) ? 4 : 1;
+    if (usedQuarters + weight > maxQuarterBudget) {
+      break;
+    }
+    kept.push(ch);
+    usedQuarters += weight;
+  }
+
+  const prefix = kept.join("").trimEnd();
+  return prefix.length > 0 ? `${prefix}…` : "…";
+}
+
+/**
  * 零依赖字面词元提取（严格不使用 Intl.Segmenter）。
  *
  * - 连续中文片段提取重叠 2-gram（单字片段保留自身）；

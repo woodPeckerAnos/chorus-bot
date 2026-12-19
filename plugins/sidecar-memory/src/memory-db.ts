@@ -80,6 +80,20 @@ export const PLUGIN_MEMORY_V2_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_working_canvas_session_ver
     ON working_canvas_snapshots(session_id, canvas_version DESC);
 
+  CREATE TABLE IF NOT EXISTS working_canvas_chapters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    chapter_index INTEGER NOT NULL,
+    summary TEXT NOT NULL,
+    archived_markdown TEXT NOT NULL,
+    source_snapshot_version INTEGER NOT NULL,
+    estimated_tokens INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (session_id, chapter_index)
+  );
+  CREATE INDEX IF NOT EXISTS idx_working_canvas_chapters_session_idx
+    ON working_canvas_chapters(session_id, chapter_index ASC);
+
   CREATE TABLE IF NOT EXISTS memory_pragmatics (
     session_id TEXT NOT NULL,
     cue_key TEXT NOT NULL,

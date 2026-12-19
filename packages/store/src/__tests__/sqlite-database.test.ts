@@ -97,6 +97,7 @@ describe("SqliteDatabase", () => {
         "idx_memory_nodes_session_seq",
         "idx_memory_priority_rules_session",
         "idx_miss_recall_audits_session_seq",
+        "idx_working_canvas_chapters_session_idx",
         "idx_working_canvas_session_ver",
         "memory_annotations",
         "memory_nodes",
@@ -105,6 +106,7 @@ describe("SqliteDatabase", () => {
         "mind_states",
         "miss_recall_audits",
         "sessions",
+        "working_canvas_chapters",
         "working_canvas_snapshots",
       ]);
     } finally {

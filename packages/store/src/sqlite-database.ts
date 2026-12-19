@@ -167,14 +167,15 @@ export const ARTIFACTS_INDEX_SQL = `
 `;
 
 /**
- * V2 记忆子系统 6 张无语义枚举表（幂等增量迁移）。
+ * V2 记忆子系统 7 张无语义枚举表（幂等增量迁移）。
  *
  * 1. memory_priority_rules：Priority 护栏层，与自主画布物理隔离；
  * 2. memory_nodes：不可变冷库底座，记录模型与维度以隔离向量空间；
  * 3. memory_annotations：非破坏性自由备注，外键级联至 memory_nodes；
- * 4. working_canvas_snapshots：自由有界工作画布不可变版本快照；
- * 5. memory_pragmatics：零 LLM 客观语用遥测账本；
- * 6. miss_recall_audits：漏检反查审计记录。
+ * 4. working_canvas_snapshots：自由有界工作画布当前活跃页的不可变版本快照；
+ * 5. working_canvas_chapters：画布写满翻页（`seal_and_fork`）产生的不可变旧页章节归档表（严禁污染 `memory_nodes`）；
+ * 6. memory_pragmatics：零 LLM 客观语用遥测账本；
+ * 7. miss_recall_audits：漏检反查审计记录。
  */
 export const MEMORY_PRIORITY_RULES_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS memory_priority_rules (
@@ -244,6 +245,22 @@ export const WORKING_CANVAS_SNAPSHOTS_TABLE_SQL = `
     ON working_canvas_snapshots(session_id, canvas_version DESC);
 `;
 
+export const WORKING_CANVAS_CHAPTERS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS working_canvas_chapters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    chapter_index INTEGER NOT NULL,
+    summary TEXT NOT NULL,
+    archived_markdown TEXT NOT NULL,
+    source_snapshot_version INTEGER NOT NULL,
+    estimated_tokens INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (session_id, chapter_index)
+  );
+  CREATE INDEX IF NOT EXISTS idx_working_canvas_chapters_session_idx
+    ON working_canvas_chapters(session_id, chapter_index ASC);
+`;
+
 export const MEMORY_PRAGMATICS_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS memory_pragmatics (
     session_id TEXT NOT NULL,
@@ -278,6 +295,7 @@ export const MEMORY_V2_SCHEMA_SQL: string = [
   MEMORY_NODES_TABLE_SQL,
   MEMORY_ANNOTATIONS_TABLE_SQL,
   WORKING_CANVAS_SNAPSHOTS_TABLE_SQL,
+  WORKING_CANVAS_CHAPTERS_TABLE_SQL,
   MEMORY_PRAGMATICS_TABLE_SQL,
   MISS_RECALL_AUDITS_TABLE_SQL,
 ].join("\n");

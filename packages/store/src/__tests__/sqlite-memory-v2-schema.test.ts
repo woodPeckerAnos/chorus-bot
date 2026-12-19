@@ -7,7 +7,7 @@ import {
 } from "../index.js";
 
 describe("SQLite V2 memory schema migrations", () => {
-  it("creates all 6 V2 memory tables idempotently on openChorusDatabase", () => {
+  it("creates all 7 V2 memory tables idempotently on openChorusDatabase", () => {
     const db = openChorusDatabase(":memory:");
     try {
       // 重复执行全量与增量 DDL 必须幂等。
@@ -46,6 +46,18 @@ describe("SQLite V2 memory schema migrations", () => {
           "hard_limit_chars",
           "trigger_reason",
           "trigger_seq",
+        ]),
+      );
+      expect(readTableColumnNames(db, "working_canvas_chapters")).toEqual(
+        expect.arrayContaining([
+          "id",
+          "session_id",
+          "chapter_index",
+          "summary",
+          "archived_markdown",
+          "source_snapshot_version",
+          "estimated_tokens",
+          "created_at",
         ]),
       );
       expect(readTableColumnNames(db, "memory_pragmatics")).toEqual(
