@@ -46,6 +46,13 @@ export interface ForkStablePrefix {
   readonly tools?: readonly LlmToolDefinition[];
 }
 
+/**
+ * 大跨度 Epoch 翻页 `seal_and_fork` 默认最大轻装精简重试次数（V2.2a）。
+ * 首轮与第 1 次轻装重试仍严格校验 `<= forkCarryOverMaxTokens (1000)`；
+ * 仅在第 2 次（末次）轻装重试返回时启用物理兜底起步线 `epochForkCarryOverFallbackTokens (默认 softLimitTokens = 1200)`。
+ */
+export const DEFAULT_EPOCH_FORK_MAX_RETRIES = 2;
+
 export interface CacheSafeForkConsolidatorOptions {
   /** 与父 Talker 共享的 LlmClient（必须支持 `streamChat` 并配置 `talker_chat` 档位）。 */
   readonly llmClient: Pick<LlmClient, "streamChat">;
@@ -57,6 +64,14 @@ export interface CacheSafeForkConsolidatorOptions {
   readonly database?: MemoryDatabase;
   /** 安全阀原地收缩重试上限（默认 1，与 V2.1.3a 保持一致）。 */
   readonly maxInPlaceShrinkRetries?: number;
+  /** 大跨度 Epoch 翻页 `seal_and_fork` 轻装精简最大重试次数（默认 2）。 */
+  readonly maxForkRetries?: number;
+  /**
+   * Epoch 场景专属的可选物理兜底起步线（默认等于 `canvasManager.limits.softLimitTokens`，即 1200 tokens）：
+   * 仅在第 2 次（末次）轻装重试返回时生效，仍确保新页距 `hardLimitTokens = 2000` 至少留出 800 tokens 净成长空间；
+   * 若仍超过此兜底线或任何路径超过 `hardLimitTokens`，依然严格 Fail-Closed 回滚。
+   */
+  readonly epochForkCarryOverFallbackTokens?: number;
   /** 可注入时钟，便于确定性单测与历史时间回放。 */
   readonly now?: () => Date;
   /** 停机或上游取消信号（例如 `EffectScope.signal`）。 */
@@ -278,7 +293,7 @@ export function buildForkConsolidationUserMessage(input: {
     "Do NOT reply to the user as a chat turn. Your output is NEVER shown to the user and NEVER enters recentTurns.",
     "Review the entire conversation history above holistically together with the current Active Working Canvas below, and maintain durable memory cleanly in the same language as the conversation.",
     input.meterLine,
-    `Workspace & chapter archive architecture: the immutable cold store losslessly preserves verbatim timestamped records (${input.coldStoreNodeCount} nodes, retrievable via memory_recall). When you invoke \`seal_and_fork\`, the current active page is losslessly archived into \`working_canvas_chapters\` and its \`chapterSummary\` is pinned automatically in the read-only \`Archived Chapters\` index at the top of the canvas. Therefore, \`carryOverMarkdown\` is a light fresh start for the new active page (physical start ceiling: ${input.limits.forkCarryOverMaxTokens} tokens) — no need to copy the full previous page over. Write \`chapterSummary\` strictly for the incremental time span & developments added on this page after the latest entry in \`archivedChapters\`.`,
+    `Workspace & chapter archive architecture: the entire conversation epoch shown above has formally ended, and all verbatim timestamped turns have already been losslessly persisted into the immutable cold store (${input.coldStoreNodeCount} nodes, retrievable via memory_recall). When you invoke \`seal_and_fork\`, the current active page is losslessly archived into \`working_canvas_chapters\` and its \`chapterSummary\` is pinned automatically in the read-only \`Archived Chapters\` index at the top of the canvas. Therefore, developments from the just-finished epoch can be absorbed directly into the sealed \`chapterSummary\` index entry instead of copying a full multi-session log into the new page's \`carryOverMarkdown\`; keep \`carryOverMarkdown\` as a light fresh start carrying only concise current core state and open threads (physical start ceiling: ${input.limits.forkCarryOverMaxTokens} tokens). Write \`chapterSummary\` strictly for the incremental time span & developments added on this page after the latest entry in \`archivedChapters\`.`,
     `Objective limits: active page comfortable target ${input.limits.targetTokens} tokens | soft pressure watermark ${input.limits.softLimitTokens} tokens | physical safety valve ${input.limits.hardLimitTokens} tokens | new-page fork start limit ${input.limits.forkCarryOverMaxTokens} tokens.`,
     ...(input.overSoftLimit
       ? [
@@ -378,6 +393,8 @@ export class CacheSafeForkConsolidator {
   readonly #coldStore: MemoryColdStore;
   readonly #database: MemoryDatabase | undefined;
   readonly #maxInPlaceShrinkRetries: number;
+  readonly #maxForkRetries: number;
+  readonly #epochForkCarryOverFallbackTokens: number;
   readonly #now: () => Date;
   readonly #parentSignal: AbortSignal | undefined;
   readonly #onUsage: CacheSafeForkConsolidatorOptions["onUsage"];
@@ -395,6 +412,17 @@ export class CacheSafeForkConsolidator {
     this.#maxInPlaceShrinkRetries = Math.max(
       0,
       Math.floor(options.maxInPlaceShrinkRetries ?? DEFAULT_MAX_IN_PLACE_SHRINK_RETRIES),
+    );
+    this.#maxForkRetries = Math.max(
+      0,
+      Math.floor(options.maxForkRetries ?? DEFAULT_EPOCH_FORK_MAX_RETRIES),
+    );
+    const canvasLimits = options.canvasManager.limits;
+    const rawFallback = options.epochForkCarryOverFallbackTokens ?? canvasLimits.softLimitTokens;
+    // 物理兜底起步线严格钳制在 [forkCarryOverMaxTokens, hardLimitTokens] 之间，永不突破物理安全阀。
+    this.#epochForkCarryOverFallbackTokens = Math.min(
+      canvasLimits.hardLimitTokens,
+      Math.max(canvasLimits.forkCarryOverMaxTokens, Math.floor(rawFallback)),
     );
     this.#now = options.now ?? (() => new Date());
     this.#parentSignal = options.signal;
@@ -873,7 +901,16 @@ export class CacheSafeForkConsolidator {
     }
 
     const limits = this.#canvasManager.limits;
-    const runLightStartTrim = async (params: {
+    /**
+     * 大跨度 Epoch `seal_and_fork` 轻装精简重试循环（V2.2a）：
+     * - 最多执行 `maxForkRetries`（默认 2）次原地精简，每次携带上一版超限草稿全文与精确 `overByTokens`；
+     * - 反馈明确客观架构事实：整段 Epoch 已完结且原文已无损沉入冷库，刚结束 Epoch 进展可归入 `chapterSummary`，
+     *   新页 `carryOverMarkdown` 仅需保留当前核心状态与未完结线索轻装起步；
+     * - 第 1 次轻装重试仍严格校验 `<= forkCarryOverMaxTokens (1000)`；
+     * - 仅在第 2 次（末次）轻装重试返回时允许 `<= epochForkCarryOverFallbackTokens (默认 softLimitTokens = 1200)` 落盘，
+     *   避免擦边球导致整段 5-Session 画布更新蒸发；若仍超过兜底线或 `hardLimitTokens`，依然严格 Fail-Closed 回滚。
+     */
+    const runLightStartTrimLoop = async (params: {
       readonly trailing: readonly LlmMessage[];
       readonly proposedTokens: number;
       readonly limitTokens: number;
@@ -882,33 +919,86 @@ export class CacheSafeForkConsolidator {
       readonly attemptedChapterSummary: string;
     }) => {
       const nextChapterIndex = input.existingChapters.length + 1;
-      const feedback = [
-        `[fork_start_limit] carry_over: ${params.proposedTokens} tokens, new_page_start_limit: ${params.limitTokens} tokens, over_by: ${params.overByTokens} tokens | sealing_as_chapter: Ch.${nextChapterIndex}`,
-        `Your \`seal_and_fork\` \`carryOverMarkdown\` exceeded the physical new-page start ceiling (${params.limitTokens} tokens) and was rolled back. Condense \`carryOverMarkdown\` into a light fresh start strictly within ${params.limitTokens} tokens (aiming below ~${Math.floor(params.limitTokens * 0.8)} tokens). Keep \`chapterSummary\` strictly incremental.`,
-        'Output ONLY one valid JSON object: {"canvasEdits":[{"op":"seal_and_fork","chapterSummary":"...","carryOverMarkdown":"..."}]}',
-        JSON.stringify({
-          attemptedChapterSummary: params.attemptedChapterSummary,
-          overLimitCarryOverMarkdown: params.overLimitCarryOverMarkdown,
-        }),
-      ].join("\n\n");
-      const reply = await input.invokeForkStream([
-        ...params.trailing,
-        { role: "user", content: feedback },
-      ]);
-      const parsed = extractTrailingJsonWithSchema(reply, ForkHandoffPlanSchema);
-      return this.#canvasManager.applyEdits({
-        sessionId: input.sessionId,
-        edits: parsed.canvasEdits,
-        referencedNodeIdsToAdd: input.referencedNodeIdsToAdd,
-        triggerReason: "FORK",
-        triggerSeq: input.triggerSeq,
-      });
+      let currentTrailing: LlmMessage[] = [...params.trailing];
+      let currentProposedTokens = params.proposedTokens;
+      let currentOverByTokens = params.overByTokens;
+      let currentDraft = params.overLimitCarryOverMarkdown;
+      let currentSummary = params.attemptedChapterSummary;
+
+      for (let attempt = 1; attempt <= this.#maxForkRetries; attempt += 1) {
+        if (input.signal?.aborted) break;
+        const targetLimitTokens = limits.forkCarryOverMaxTokens;
+        const feedback = [
+          `[fork_start_limit] carry_over: ${currentProposedTokens} tokens, new_page_start_limit: ${targetLimitTokens} tokens, over_by: ${currentOverByTokens} tokens (attempt ${attempt}/${this.#maxForkRetries}) | sealing_as_chapter: Ch.${nextChapterIndex}`,
+          `Your \`seal_and_fork\` \`carryOverMarkdown\` exceeded the physical new-page start ceiling (${targetLimitTokens} tokens) and was rolled back. Remember: the entire conversation epoch above has formally ended and all raw turns are already losslessly preserved in the cold store. Developments from this finished epoch can be absorbed into \`chapterSummary\` for Ch.${nextChapterIndex} — you do NOT need to copy multi-session history into \`carryOverMarkdown\`. Condense \`carryOverMarkdown\` into a light fresh start carrying only concise current core state and open threads, strictly within ${targetLimitTokens} tokens (aiming below ~${Math.floor(targetLimitTokens * 0.8)} tokens). Keep \`chapterSummary\` strictly incremental.`,
+          'Output ONLY one valid JSON object: {"canvasEdits":[{"op":"seal_and_fork","chapterSummary":"...","carryOverMarkdown":"..."}]}',
+          JSON.stringify({
+            attemptedChapterSummary: currentSummary,
+            overLimitCarryOverMarkdown: currentDraft,
+          }),
+        ].join("\n\n");
+
+        const reply = await input.invokeForkStream([
+          ...currentTrailing,
+          { role: "user", content: feedback },
+        ]);
+        currentTrailing = [
+          ...currentTrailing,
+          { role: "user", content: feedback },
+          { role: "assistant", content: reply },
+        ];
+        const parsed = extractTrailingJsonWithSchema(reply, ForkHandoffPlanSchema);
+        // 仅在末次轻装重试（且至少为第 2 次重试）启用 Epoch 专属物理兜底起步线（默认 softLimitTokens = 1200）；
+        // 首轮与第 1 次轻装重试依然严格校验 `<= forkCarryOverMaxTokens (1000)`。
+        const useEpochFallbackLimit = attempt === this.#maxForkRetries && attempt >= 2;
+        const applied = this.#canvasManager.applyEdits({
+          sessionId: input.sessionId,
+          edits: parsed.canvasEdits,
+          referencedNodeIdsToAdd: input.referencedNodeIdsToAdd,
+          triggerReason: "FORK",
+          triggerSeq: input.triggerSeq,
+          ...(useEpochFallbackLimit
+            ? { forkCarryOverLimitOverrideTokens: this.#epochForkCarryOverFallbackTokens }
+            : {}),
+        });
+
+        if (applied.ok) {
+          return {
+            applied,
+            attempt,
+            usedFallbackCeiling: useEpochFallbackLimit && applied.nextTokens > limits.forkCarryOverMaxTokens,
+            lastProposedTokens: applied.nextTokens,
+          } as const;
+        }
+        if (applied.reason === "fork_carry_over_limit_exceeded") {
+          currentProposedTokens = applied.proposedTokens;
+          currentOverByTokens = Math.max(1, applied.proposedTokens - limits.forkCarryOverMaxTokens);
+          currentDraft = applied.attemptedContent;
+          currentSummary = applied.attemptedChapterSummary;
+          continue;
+        }
+        // 其他非起步上限拒写（如 duplicate_chapter_rejected / hard_limit_exceeded）直接结束重试循环。
+        return {
+          applied,
+          attempt,
+          usedFallbackCeiling: false,
+          lastProposedTokens: currentProposedTokens,
+        } as const;
+      }
+
+      return {
+        applied: undefined,
+        attempt: this.#maxForkRetries,
+        usedFallbackCeiling: false,
+        lastProposedTokens: currentProposedTokens,
+      } as const;
     };
 
-    // 路径 A：主动 `seal_and_fork` 超过 `forkCarryOverMaxTokens` → 最多 1 次轻装重试。
+    // 路径 A：主动 `seal_and_fork` 超过 `forkCarryOverMaxTokens` → 最多 `maxForkRetries`（默认 2）次轻装重试。
     if (first.reason === "fork_carry_over_limit_exceeded") {
+      let lastProposed = first.proposedTokens;
       try {
-        const slimmed = await runLightStartTrim({
+        const trimResult = await runLightStartTrimLoop({
           trailing: input.baseTrailing,
           proposedTokens: first.proposedTokens,
           limitTokens: first.limitTokens,
@@ -916,8 +1006,13 @@ export class CacheSafeForkConsolidator {
           overLimitCarryOverMarkdown: first.attemptedContent,
           attemptedChapterSummary: first.attemptedChapterSummary,
         });
-        if (slimmed.ok && slimmed.changed) {
+        lastProposed = trimResult.lastProposedTokens;
+        if (trimResult.applied?.ok && trimResult.applied.changed) {
+          const slimmed = trimResult.applied;
           const chIdx = slimmed.sealedChapter?.chapterIndex ?? slimmed.chapterCount;
+          const tag = trimResult.usedFallbackCeiling
+            ? ` [after light-start trim #${trimResult.attempt}, epoch fallback <= ${this.#epochForkCarryOverFallbackTokens}]`
+            : ` [after light-start trim #${trimResult.attempt}]`;
           return {
             outcome: "applied" as CanvasEditOutcome,
             changed: true,
@@ -931,7 +1026,7 @@ export class CacheSafeForkConsolidator {
             inPlaceShrinkRetryRescued: 0,
             safetyValveForkTriggered: 1,
             safetyValveForkRescued: 1,
-            receipt: formatForkReceipt(chIdx, slimmed.prevTokens, slimmed.nextTokens, " [after light-start trim]"),
+            receipt: formatForkReceipt(chIdx, slimmed.prevTokens, slimmed.nextTokens, tag),
           };
         }
       } catch (error) {
@@ -939,7 +1034,7 @@ export class CacheSafeForkConsolidator {
       }
 
       this.#reportCanvasWarning(
-        `Fork seal_and_fork light-start retry exhausted (carry_over ${first.proposedTokens}/${first.limitTokens}); rolled back.`,
+        `Fork seal_and_fork light-start retries exhausted (${this.#maxForkRetries} attempts, last carry_over ${lastProposed}, start_limit ${first.limitTokens}, fallback ${this.#epochForkCarryOverFallbackTokens}); rolled back.`,
       );
       return {
         outcome: "hardLimitRollback" as CanvasEditOutcome,
@@ -954,7 +1049,7 @@ export class CacheSafeForkConsolidator {
         inPlaceShrinkRetryRescued: 0,
         safetyValveForkTriggered: 1,
         safetyValveForkRescued: 0,
-        receipt: `hardLimitRollback (carry_over ${first.proposedTokens} > fork_start_limit ${first.limitTokens} after light-start retry; rolled back to ${input.currentTokens} tokens)`,
+        receipt: `hardLimitRollback (carry_over ${lastProposed} > limits ${first.limitTokens}/${this.#epochForkCarryOverFallbackTokens} after ${this.#maxForkRetries} light-start retries; rolled back to ${input.currentTokens} tokens)`,
       };
     }
 
@@ -1067,7 +1162,7 @@ export class CacheSafeForkConsolidator {
       const nextChapterIndex = input.existingChapters.length + 1;
       const feedback = [
         `[safety_valve_fork] active_page_full (${input.currentTokens} tokens), over_limit_draft: ${proposedTokens}/${limits.hardLimitTokens} tokens (over_by: ${excessTokens}) | sealing_as_chapter: Ch.${nextChapterIndex} | new_page_start_limit: ${limits.forkCarryOverMaxTokens} tokens`,
-        `Seal the current active page as Ch.${nextChapterIndex} and start Page ${nextChapterIndex + 1} with a light fresh \`carryOverMarkdown\` strictly <= ${limits.forkCarryOverMaxTokens} tokens.`,
+        `The entire conversation epoch above has formally ended and all raw turns are losslessly preserved in the cold store. Seal the current active page as Ch.${nextChapterIndex} (absorbing developments from this finished epoch into \`chapterSummary\`) and start Page ${nextChapterIndex + 1} with a light fresh \`carryOverMarkdown\` carrying only concise current core state and open threads, strictly <= ${limits.forkCarryOverMaxTokens} tokens.`,
         'Output ONLY one valid JSON object: {"canvasEdits":[{"op":"seal_and_fork","chapterSummary":"...","carryOverMarkdown":"..."}]}',
         JSON.stringify({ pageToSealMarkdown: input.currentCanvasMarkdown, overLimitDraftMarkdown: proposedContent }),
       ].join("\n\n");
@@ -1115,7 +1210,7 @@ export class CacheSafeForkConsolidator {
           && forkApplied.reason === "fork_carry_over_limit_exceeded"
           && !(input.signal?.aborted ?? false)
         ) {
-          const slimmed = await runLightStartTrim({
+          const trimResult = await runLightStartTrimLoop({
             trailing,
             proposedTokens: forkApplied.proposedTokens,
             limitTokens: forkApplied.limitTokens,
@@ -1123,8 +1218,12 @@ export class CacheSafeForkConsolidator {
             overLimitCarryOverMarkdown: forkApplied.attemptedContent,
             attemptedChapterSummary: forkApplied.attemptedChapterSummary,
           });
-          if (slimmed.ok && slimmed.changed) {
+          if (trimResult.applied?.ok && trimResult.applied.changed) {
+            const slimmed = trimResult.applied;
             const chIdx = slimmed.sealedChapter?.chapterIndex ?? slimmed.chapterCount;
+            const tag = trimResult.usedFallbackCeiling
+              ? ` [safety_valve takeover + light-start trim #${trimResult.attempt}, epoch fallback <= ${this.#epochForkCarryOverFallbackTokens}]`
+              : ` [safety_valve takeover + light-start trim #${trimResult.attempt}]`;
             return {
               outcome: "applied" as CanvasEditOutcome,
               changed: true,
@@ -1138,7 +1237,7 @@ export class CacheSafeForkConsolidator {
               inPlaceShrinkRetryRescued: 0,
               safetyValveForkTriggered,
               safetyValveForkRescued: 1,
-              receipt: formatForkReceipt(chIdx, slimmed.prevTokens, slimmed.nextTokens, " [safety_valve takeover + light-start trim]"),
+              receipt: formatForkReceipt(chIdx, slimmed.prevTokens, slimmed.nextTokens, tag),
             };
           }
         }

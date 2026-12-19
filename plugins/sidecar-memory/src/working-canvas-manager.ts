@@ -490,6 +490,12 @@ export class WorkingCanvasManager {
     readonly referencedNodeIdsToAdd?: readonly string[];
     readonly triggerReason: string;
     readonly triggerSeq: number;
+    /**
+     * 可选的单次调用级翻页起步物理上限覆写（仅用于大跨度 Epoch 末次轻装重试兜底，如 `softLimitTokens = 1200`）。
+     * 严格钳制在 `[1, hardLimitTokens]` 区间内，绝不允许突破 `hardLimitTokens` 物理安全阀；
+     * 缺省时严格沿用 `limits.forkCarryOverMaxTokens`（单 Session 默认 1000 tokens 零改动）。
+     */
+    readonly forkCarryOverLimitOverrideTokens?: number;
   }): ApplyCanvasEditsResult {
     try {
       return this.#db.transaction(() => {
@@ -629,15 +635,23 @@ export class WorkingCanvasManager {
         const nextActiveTokens = estimateCanvasTokens(normalizedActiveContent);
         const hardLimitChars = tokenLimitToMaxChars(this.#limits.hardLimitTokens);
 
-        // 翻页新页起步物理腾空护栏：要求新页 carryOverMarkdown <= forkCarryOverMaxTokens（且 <= hardLimitTokens）；
-        // 超限时通过 CanvasTransactionAbort 回滚整个 SQLite 事务，绝不提交空转假翻页或残留幽灵章节。
-        if (forkAttempted && nextActiveTokens > this.#limits.forkCarryOverMaxTokens) {
+        // 翻页新页起步物理腾空护栏：默认要求新页 carryOverMarkdown <= forkCarryOverMaxTokens（1000），
+        // 若调用方显式提供单次兜底上限（如大跨度 Epoch 末次轻装重试的 softLimitTokens = 1200），
+        // 仍强制钳制 <= hardLimitTokens（2000）；超限时整事务回滚，绝不提交假翻页或残留幽灵章节。
+        const effectiveForkCarryOverLimit = input.forkCarryOverLimitOverrideTokens !== undefined
+          && Number.isFinite(input.forkCarryOverLimitOverrideTokens)
+          ? Math.min(
+              this.#limits.hardLimitTokens,
+              Math.max(1, Math.floor(input.forkCarryOverLimitOverrideTokens)),
+            )
+          : this.#limits.forkCarryOverMaxTokens;
+        if (forkAttempted && nextActiveTokens > effectiveForkCarryOverLimit) {
           throw new CanvasTransactionAbort({
             ok: false,
             reason: "fork_carry_over_limit_exceeded",
             proposedTokens: nextActiveTokens,
-            limitTokens: this.#limits.forkCarryOverMaxTokens,
-            overByTokens: nextActiveTokens - this.#limits.forkCarryOverMaxTokens,
+            limitTokens: effectiveForkCarryOverLimit,
+            overByTokens: nextActiveTokens - effectiveForkCarryOverLimit,
             currentChars: activeCharCount,
             attemptedContent: normalizedActiveContent,
             attemptedChapterSummary: latestAttemptedSummary,

@@ -1,6 +1,7 @@
 export {
   buildForkConsolidationUserMessage,
   CacheSafeForkConsolidator,
+  DEFAULT_EPOCH_FORK_MAX_RETRIES,
   extractTrailingJsonWithSchema,
   type CacheSafeForkConsolidatorOptions,
   type ForkAccumulatedUsage,
