@@ -1,12 +1,5 @@
-import {
-  getCurrentTurnTrace,
-  type MindState,
-  type StanceFrame,
-} from "@chorus-bot/contracts";
-import type {
-  OutputGuard,
-  OutputGuardRequest,
-} from "../speech-gate.js";
+import { getCurrentTurnTrace, type MindState, type StanceFrame } from "@chorus-bot/contracts";
+import type { OutputGuard, OutputGuardRequest } from "../speech-gate.js";
 
 const SLOT_PREFIX = "{{slot_";
 const SLOT_NAME_CHAR = /[A-Za-z0-9_.:-]/u;
@@ -36,12 +29,8 @@ export class StreamingOutputGuard {
     private readonly mindState: MindState,
     options: StreamingOutputGuardOptions = {},
   ) {
-    this.maxBufferedChars =
-      options.maxBufferedChars ?? DEFAULT_MAX_BUFFERED_CHARS;
-    if (
-      !Number.isSafeInteger(this.maxBufferedChars) ||
-      this.maxBufferedChars < 0
-    ) {
+    this.maxBufferedChars = options.maxBufferedChars ?? DEFAULT_MAX_BUFFERED_CHARS;
+    if (!Number.isSafeInteger(this.maxBufferedChars) || this.maxBufferedChars < 0) {
       throw new RangeError("maxBufferedChars must be a non-negative safe integer");
     }
   }
@@ -103,10 +92,7 @@ export class StreamingOutputGuard {
     this.pendingSlot = candidate;
     const trace = getCurrentTurnTrace();
     if (trace !== undefined) {
-      trace.outputGuardBufferedChars = Math.max(
-        trace.outputGuardBufferedChars,
-        candidate.length,
-      );
+      trace.outputGuardBufferedChars = Math.max(trace.outputGuardBufferedChars, candidate.length);
     }
   }
 

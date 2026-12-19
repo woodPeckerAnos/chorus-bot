@@ -245,9 +245,11 @@ describe("DefaultCapabilityRegistry 探活、降级与热重载", () => {
 
   it("解析后的密钥只进入 Tier 2 spec，不进入 Tier 1 名片", () => {
     const spec = registry.getSpec("search");
-    expect(spec.transport.type === "mcp_streamable_http"
-      ? spec.transport.headers?.["Authorization"]
-      : undefined).toBe("Bearer tvly-secret-value");
+    expect(
+      spec.transport.type === "mcp_streamable_http"
+        ? spec.transport.headers?.["Authorization"]
+        : undefined,
+    ).toBe("Bearer tvly-secret-value");
     expect(JSON.stringify(registry.listRouterCards())).not.toContain("tvly-secret-value");
   });
 

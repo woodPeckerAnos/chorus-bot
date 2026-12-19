@@ -37,29 +37,39 @@ describe("EmotionSidecar", () => {
 
   it("transitions through affection, anger and gradual recovery", async () => {
     const sidecar = new EmotionSidecar({ now: fixedNow });
-    const affection = emotionPatch(await sidecar.onTurnCommitted({
-      sessionId: "state-machine",
-      userText: "我很喜欢你",
-      actualBotSpokenText: "我也很开心",
-    }));
+    const affection = emotionPatch(
+      await sidecar.onTurnCommitted({
+        sessionId: "state-machine",
+        userText: "我很喜欢你",
+        actualBotSpokenText: "我也很开心",
+      }),
+    );
     expect(affection.mood).toBe("happy");
     expect(affection.affinity).toBe(0.09);
 
-    const angry = emotionPatch(await sidecar.onTurnCommitted({
-      sessionId: "state-machine",
-      userText: "你真讨厌，闭嘴",
-      actualBotSpokenText: "抱歉",
-    }));
+    const angry = emotionPatch(
+      await sidecar.onTurnCommitted({
+        sessionId: "state-machine",
+        userText: "你真讨厌，闭嘴",
+        actualBotSpokenText: "抱歉",
+      }),
+    );
     expect(angry.mood).toBe("angry");
     expect(angry.affinity).toBe(-0.03);
     expect(angry.valence).toBeLessThan(0);
 
-    await sidecar.onTurnCommitted({ sessionId: "state-machine", userText: "嗯", actualBotSpokenText: "好的" });
-    const recovered = emotionPatch(await sidecar.onTurnCommitted({
+    await sidecar.onTurnCommitted({
       sessionId: "state-machine",
-      userText: "知道了",
-      actualBotSpokenText: "嗯",
-    }));
+      userText: "嗯",
+      actualBotSpokenText: "好的",
+    });
+    const recovered = emotionPatch(
+      await sidecar.onTurnCommitted({
+        sessionId: "state-machine",
+        userText: "知道了",
+        actualBotSpokenText: "嗯",
+      }),
+    );
     expect(recovered.mood).toBe("calm");
   });
 
@@ -80,26 +90,34 @@ describe("EmotionSidecar", () => {
 
   it("does not use bot warmth as user affection and supports cancellation", async () => {
     const sidecar = new EmotionSidecar({ now: fixedNow });
-    const state = emotionPatch(await sidecar.onTurnCommitted({
-      sessionId: "spoken-only",
-      userText: "嗯",
-      actualBotSpokenText: "谢谢你",
-    }));
+    const state = emotionPatch(
+      await sidecar.onTurnCommitted({
+        sessionId: "spoken-only",
+        userText: "嗯",
+        actualBotSpokenText: "谢谢你",
+      }),
+    );
     expect(state.affinity).toBe(0);
     expect(state.lastEvent).toBe("neutral");
     expect(state.valence).toBe(0.08);
 
     const controller = new AbortController();
     controller.abort();
-    expect(await sidecar.prefetch({
-      sessionId: "spoken-only",
-      userText: "",
-      signal: controller.signal,
-    })).toEqual([]);
-    expect((await sidecar.prefetch({
-      sessionId: "spoken-only",
-      userText: "",
-      signal: new AbortController().signal,
-    }))[0]).toContain("好感度=0.00");
+    expect(
+      await sidecar.prefetch({
+        sessionId: "spoken-only",
+        userText: "",
+        signal: controller.signal,
+      }),
+    ).toEqual([]);
+    expect(
+      (
+        await sidecar.prefetch({
+          sessionId: "spoken-only",
+          userText: "",
+          signal: new AbortController().signal,
+        })
+      )[0],
+    ).toContain("好感度=0.00");
   });
 });

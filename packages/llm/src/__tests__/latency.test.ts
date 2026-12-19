@@ -8,10 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FakeLlmClient } from "../fake.js";
 import type { FakeStreamValue } from "../fake.js";
 import { BaseLlmClient } from "../providers/base.js";
-import {
-  decodeSseData,
-  OpenAICompatibleClient,
-} from "../providers/openai-compatible.js";
+import { decodeSseData, OpenAICompatibleClient } from "../providers/openai-compatible.js";
 import type {
   LlmCompletionResponse,
   LlmCompletionStreamEvent,
@@ -132,22 +129,25 @@ describe("LLM turn latency tracing", () => {
       }),
       ["", "first", "second"],
     ],
-  ])("marks both FakeLlmClient timestamps before its first %s content chunk", async (_name, response, expected) => {
-    const trace = createTurnLatencyTrace("session-fake", "turn-fake");
-    const now = vi
-      .spyOn(performance, "now")
-      .mockReturnValueOnce(400)
-      .mockReturnValueOnce(500)
-      .mockReturnValue(999);
-    const fake = new FakeLlmClient({ streamChat: [response()] });
+  ])(
+    "marks both FakeLlmClient timestamps before its first %s content chunk",
+    async (_name, response, expected) => {
+      const trace = createTurnLatencyTrace("session-fake", "turn-fake");
+      const now = vi
+        .spyOn(performance, "now")
+        .mockReturnValueOnce(400)
+        .mockReturnValueOnce(500)
+        .mockReturnValue(999);
+      const fake = new FakeLlmClient({ streamChat: [response()] });
 
-    const chunks = await runWithTurnTrace(trace, async () => collect(fake.streamChat(request)));
+      const chunks = await runWithTurnTrace(trace, async () => collect(fake.streamChat(request)));
 
-    expect(chunks).toEqual(expected);
-    expect(trace.tLlmFirstRawSse).toBe(400);
-    expect(trace.tLlmFirstContent).toBe(500);
-    expect(now).toHaveBeenCalledTimes(2);
-  });
+      expect(chunks).toEqual(expected);
+      expect(trace.tLlmFirstRawSse).toBe(400);
+      expect(trace.tLlmFirstContent).toBe(500);
+      expect(now).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("passes talker disableReasoning through streamChat to the OpenAI wire request", async () => {
     const fetchMock = vi.fn(async () => streamResponse("data: [DONE]\n\n"));
@@ -167,9 +167,10 @@ describe("LLM turn latency tracing", () => {
     expect(getCurrentTurnTrace()).toBeUndefined();
     const client = new OpenAICompatibleClient({
       model: "no-context-model",
-      fetch: (async () => streamResponse(
-        'data: {"choices":[{"delta":{"reasoning_content":"hidden","content":"visible"}}]}\n\ndata: [DONE]\n\n',
-      )) as typeof fetch,
+      fetch: (async () =>
+        streamResponse(
+          'data: {"choices":[{"delta":{"reasoning_content":"hidden","content":"visible"}}]}\n\ndata: [DONE]\n\n',
+        )) as typeof fetch,
     });
     const fake = new FakeLlmClient({ streamChat: [["fake"]] });
 

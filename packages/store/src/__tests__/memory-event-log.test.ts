@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { MemoryEventLog } from "../memory-event-log.js";
-import {
-  botSpoke,
-  proactiveTrigger,
-  userSpoke,
-} from "./fixtures.js";
+import { botSpoke, proactiveTrigger, userSpoke } from "./fixtures.js";
 
 describe("MemoryEventLog", () => {
   it("assigns global seqIds and replays one session after an exclusive checkpoint", async () => {
@@ -39,9 +35,7 @@ describe("MemoryEventLog", () => {
     }
     replayed[0].text = "external replay mutation";
 
-    expect(await log.listRecentTurns("session-1", 1)).toEqual([
-      { role: "user", text: "original" },
-    ]);
+    expect(await log.listRecentTurns("session-1", 1)).toEqual([{ role: "user", text: "original" }]);
   });
 
   it("restores recent complete turns and the latest pending user in time order", async () => {

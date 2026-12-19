@@ -22,7 +22,9 @@ import type {
 export abstract class BaseLlmClient implements LlmClient {
   public abstract complete(request: LlmCompletionRequest): Promise<LlmCompletionResponse>;
 
-  public abstract streamCompletion(request: LlmCompletionRequest): AsyncIterable<LlmCompletionStreamEvent>;
+  public abstract streamCompletion(
+    request: LlmCompletionRequest,
+  ): AsyncIterable<LlmCompletionStreamEvent>;
 
   public async generateStructured<T extends z.ZodTypeAny>(
     request: StructuredRequest<T>,
@@ -32,12 +34,16 @@ export abstract class BaseLlmClient implements LlmClient {
       messages: request.messages,
       systemPrompt: [
         request.systemPrompt,
-        `Return only one valid JSON value for schema \"${request.schemaName}\". Do not use Markdown fences or add explanations.`,
+        `Return only one valid JSON value for schema "${request.schemaName}". Do not use Markdown fences or add explanations.`,
       ].join("\n\n"),
       structuredOutput: { schemaName: request.schemaName },
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-      ...(request.maxOutputTokens !== undefined ? { maxOutputTokens: request.maxOutputTokens } : {}),
-      ...(request.disableReasoning !== undefined ? { disableReasoning: request.disableReasoning } : {}),
+      ...(request.maxOutputTokens !== undefined
+        ? { maxOutputTokens: request.maxOutputTokens }
+        : {}),
+      ...(request.disableReasoning !== undefined
+        ? { disableReasoning: request.disableReasoning }
+        : {}),
       ...(request.signal !== undefined ? { signal: request.signal } : {}),
       ...(request.onUsage !== undefined ? { onUsage: request.onUsage } : {}),
     });

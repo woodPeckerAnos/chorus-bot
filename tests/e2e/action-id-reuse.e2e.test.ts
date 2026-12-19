@@ -9,12 +9,14 @@ describe("actionId 取消墓碑与复用防护", () => {
         decision("HOLD", {
           intentNature: "EXPLICIT_TOOL_REQUEST",
           holdTimeoutMs: 1_800,
-          actionsToSpawn: [{
-            actionId: "shared-action",
-            capId: "quick_search",
-            intent: "查询旧价格",
-            triggerEvidence: "请查询旧价格",
-          }],
+          actionsToSpawn: [
+            {
+              actionId: "shared-action",
+              capId: "quick_search",
+              intent: "查询旧价格",
+              triggerEvidence: "请查询旧价格",
+            },
+          ],
         }),
         decision("DIRECT", {
           intentNature: "PURE_CANCEL",
@@ -23,12 +25,14 @@ describe("actionId 取消墓碑与复用防护", () => {
         }),
         decision("BRIDGE", {
           intentNature: "EXPLICIT_TOOL_REQUEST",
-          actionsToSpawn: [{
-            actionId: "shared-action",
-            capId: "quick_search",
-            intent: "重新查询价格",
-            triggerEvidence: "请重新查询价格",
-          }],
+          actionsToSpawn: [
+            {
+              actionId: "shared-action",
+              capId: "quick_search",
+              intent: "重新查询价格",
+              triggerEvidence: "请重新查询价格",
+            },
+          ],
         }),
       ],
     });

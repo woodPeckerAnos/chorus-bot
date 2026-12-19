@@ -30,7 +30,9 @@ function parseArgs(argv: readonly string[]): {
       outDir = next;
       i += 1;
     } else if (arg === "--help" || arg === "-h") {
-      console.log("用法：pnpm bench:memory-v2-1 -- --mode mock|live [--suite b1,b2,b3] [--out-dir <dir>]");
+      console.log(
+        "用法：pnpm bench:memory-v2-1 -- --mode mock|live [--suite b1,b2,b3] [--out-dir <dir>]",
+      );
       process.exit(0);
     }
   }

@@ -28,9 +28,11 @@ export const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 /** 执行器摘要硬上限；投影器还会按 maxSummaryTokens / maxSummaryChars 再收一次。 */
 export const MAX_RAW_SUMMARY_CHARS = 2_000;
 
-const DATA_URL_SOURCE = "data:([a-zA-Z0-9][\\w.+-]*\\/[\\w.+-]+);base64,([A-Za-z0-9+/=]+(?:\\s+[A-Za-z0-9+/=]+)*)";
+const DATA_URL_SOURCE =
+  "data:([a-zA-Z0-9][\\w.+-]*\\/[\\w.+-]+);base64,([A-Za-z0-9+/=]+(?:\\s+[A-Za-z0-9+/=]+)*)";
 const LONG_BASE64_SOURCE = "(?:[A-Za-z0-9+/]{4}){64,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?";
-const REMOTE_IMAGE_URL_PATTERN = /https:\/\/[^\s"'<>()[\]]+\.(?:png|jpe?g|webp|gif)(?:\?[^\s"'<>()[\]]*)?/iu;
+const REMOTE_IMAGE_URL_PATTERN =
+  /https:\/\/[^\s"'<>()[\]]+\.(?:png|jpe?g|webp|gif)(?:\?[^\s"'<>()[\]]*)?/iu;
 
 // 全局正则带 lastIndex 状态；每次使用都新建实例，避免 matchAll/replace 互相污染。
 const dataUrlPattern = (): RegExp => new RegExp(DATA_URL_SOURCE, "gu");
@@ -50,10 +52,7 @@ function decodeBase64(payload: string): Uint8Array | undefined {
   return new Uint8Array(buffer);
 }
 
-function artifactFromBase64(
-  payload: unknown,
-  mimeType: unknown,
-): ExtractedArtifact | undefined {
+function artifactFromBase64(payload: unknown, mimeType: unknown): ExtractedArtifact | undefined {
   if (typeof payload !== "string" || typeof mimeType !== "string" || mimeType.trim().length === 0) {
     return undefined;
   }
@@ -118,7 +117,9 @@ function findRemoteImageUrl(text: string): string | undefined {
 
 /** 读取并清洗一次 MCP callTool 的返回值。 */
 export function readMcpResult(result: unknown): McpResultView {
-  const payload = isRecord(result) ? result : { value: result === undefined ? null : String(result) };
+  const payload = isRecord(result)
+    ? result
+    : { value: result === undefined ? null : String(result) };
   const content = Array.isArray(payload["content"]) ? payload["content"] : [];
   const textParts: string[] = [];
   let artifact: ExtractedArtifact | undefined;
@@ -147,18 +148,21 @@ export function readMcpResult(result: unknown): McpResultView {
   }
 
   const structured = payload["structuredContent"];
-  const structuredText = structured === undefined ? undefined : JSON.stringify(structured) ?? undefined;
+  const structuredText =
+    structured === undefined ? undefined : (JSON.stringify(structured) ?? undefined);
   remoteImageUrl ??= structuredText === undefined ? undefined : findRemoteImageUrl(structuredText);
 
-  const rawText = textParts.length > 0
-    ? textParts.join("\n")
-    : structuredText ?? JSON.stringify(payload) ?? "MCP tool completed";
+  const rawText =
+    textParts.length > 0
+      ? textParts.join("\n")
+      : (structuredText ?? JSON.stringify(payload) ?? "MCP tool completed");
   const summary = clip(sanitizeString(rawText), MAX_RAW_SUMMARY_CHARS);
   const sanitized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(payload)) {
-    sanitized[key] = key === "content" && Array.isArray(value)
-      ? value.map((part) => sanitizeContentBlock(part))
-      : sanitizeValue(value);
+    sanitized[key] =
+      key === "content" && Array.isArray(value)
+        ? value.map((part) => sanitizeContentBlock(part))
+        : sanitizeValue(value);
   }
 
   return {

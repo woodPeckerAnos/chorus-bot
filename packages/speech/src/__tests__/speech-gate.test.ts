@@ -1,3 +1,10 @@
+/**
+ * SpeechGate 主流程单元测试入口。
+ *
+ * 覆盖 DIRECT/HOLD/BRIDGE 核心门控路径；投递、打断、空闲与清理场景位于
+ * `./speech-gate/delivery.test.ts`，测试构造器与断言辅助位于
+ * `./speech-gate/support.ts`。
+ */
 import { performance } from "node:perf_hooks";
 import {
   createTurnLatencyTrace,
@@ -6,57 +13,10 @@ import {
   type TurnLatencyTrace,
 } from "@chorus-bot/contracts";
 import { describe, expect, it, vi } from "vitest";
-import type { TalkerRequest, SpeechErrorContext } from "../speech-gate.js";
-import {
-  DefaultSpeechGate,
-  type BotSpokeDelivery,
-} from "../speech-gate.js";
+import type { TalkerRequest } from "../speech-gate.js";
 import { MockChannelGateway, MockTalker } from "../testing.js";
-import {
-  FakeScheduler,
-  deferred,
-  makeMindState,
-  makeSpark,
-  makeStance,
-} from "./helpers.js";
-
-function createGate(
-  talker: MockTalker,
-  options: {
-    gateway?: MockChannelGateway;
-    onBotSpoke?: (delivery: BotSpokeDelivery) => Promise<void>;
-  } = {},
-) {
-  const gateway = options.gateway ?? new MockChannelGateway({ idlePushThresholdMs: 100 });
-  const scheduler = new FakeScheduler();
-  const deliveries: BotSpokeDelivery[] = [];
-  const sink =
-    options.onBotSpoke ??
-    (async (delivery: BotSpokeDelivery): Promise<void> => {
-      deliveries.push(delivery);
-    });
-  const gate = new DefaultSpeechGate({
-    gateway,
-    talker,
-    scheduler,
-    recentTurns: () => [],
-    onBotSpoke: sink,
-  });
-  return { gate, gateway, scheduler, deliveries };
-}
-
-function expectNonNegativeLatencySegments(trace: TurnLatencyTrace): void {
-  const segments = [
-    (trace.tStep0End ?? 0) - trace.tIngress,
-    (trace.tTalkerDispatch ?? 0) - (trace.tStep0End ?? 0) - trace.holdWaitMs,
-    (trace.tLlmFirstContent ?? 0) - (trace.tTalkerDispatch ?? 0),
-    (trace.tGatewayFirstChunk ?? 0) - (trace.tLlmFirstContent ?? 0),
-  ];
-  for (const segment of segments) {
-    expect(Number.isFinite(segment)).toBe(true);
-    expect(segment).toBeGreaterThanOrEqual(0);
-  }
-}
+import { deferred, makeMindState, makeSpark, makeStance } from "./helpers.js";
+import { createGate, expectNonNegativeLatencySegments } from "./speech-gate/support.js";
 
 describe("DefaultSpeechGate", () => {
   it("DIRECT 逐 chunk begin/push/finish，跨 chunk 水合且回传渠道实际文本", async () => {
@@ -71,16 +31,8 @@ describe("DefaultSpeechGate", () => {
     });
     await vi.waitFor(() => expect(deliveries).toHaveLength(1));
 
-    expect(gateway.events.map((event) => event.type)).toEqual([
-      "begin",
-      "push",
-      "push",
-      "finish",
-    ]);
-    expect(gateway.chunks.map((chunk) => chunk.deltaText)).toEqual([
-      "城市是",
-      "上海。",
-    ]);
+    expect(gateway.events.map((event) => event.type)).toEqual(["begin", "push", "push", "finish"]);
+    expect(gateway.chunks.map((chunk) => chunk.deltaText)).toEqual(["城市是", "上海。"]);
     expect(gateway.chunks.every((chunk) => !chunk.isFinal)).toBe(true);
     expect(deliveries[0]).toEqual({
       sessionId: "session-1",
@@ -122,17 +74,9 @@ describe("DefaultSpeechGate", () => {
 
     release.resolve();
     await vi.waitFor(() => expect(deliveries).toHaveLength(1));
-    expect(gateway.chunks.map((chunk) => chunk.deltaText)).toEqual([
-      "首块",
-      "第二块",
-    ]);
+    expect(gateway.chunks.map((chunk) => chunk.deltaText)).toEqual(["首块", "第二块"]);
     expect(gateway.chunks.every((chunk) => !chunk.isFinal)).toBe(true);
-    expect(gateway.events.map((event) => event.type)).toEqual([
-      "begin",
-      "push",
-      "push",
-      "finish",
-    ]);
+    expect(gateway.events.map((event) => event.type)).toEqual(["begin", "push", "push", "finish"]);
     await gate.dispose();
   });
 
@@ -147,15 +91,9 @@ describe("DefaultSpeechGate", () => {
     await vi.waitFor(() => expect(deliveries).toHaveLength(1));
 
     expect(gateway.chunks).toHaveLength(1);
-    expect(gateway.chunks[0]?.deltaText).toBe(
-      "请补充关键细节，以便基于已确认的信息准确回答。",
-    );
+    expect(gateway.chunks[0]?.deltaText).toBe("请补充关键细节，以便基于已确认的信息准确回答。");
     expect(gateway.chunks[0]?.isFinal).toBe(false);
-    expect(gateway.events.map((event) => event.type)).toEqual([
-      "begin",
-      "push",
-      "finish",
-    ]);
+    expect(gateway.events.map((event) => event.type)).toEqual(["begin", "push", "finish"]);
     await gate.dispose();
   });
 
@@ -370,7 +308,9 @@ describe("DefaultSpeechGate", () => {
       stance: makeStance({
         posture: "BRIDGE",
         interruptCurrentSpeech: true,
-        inflightActions: [{ actionId: "a2", capId: "creative_image_gen", intent: "画赛博朋克", etaTier: "LONG" }],
+        inflightActions: [
+          { actionId: "a2", capId: "creative_image_gen", intent: "画赛博朋克", etaTier: "LONG" },
+        ],
       }),
       mindState: makeMindState({ stateVersion: 2 }),
     });
@@ -528,215 +468,7 @@ describe("DefaultSpeechGate", () => {
     expect(gateway.abortReasons.size).toBe(0);
     expect(talker.requests).toHaveLength(1);
     release.resolve();
-    await vi.waitFor(() =>
-      expect(gateway.events.map((event) => event.type)).toContain("finish"),
-    );
-    await gate.dispose();
-  });
-
-  it("sink 重入模拟 kernel 同一 session 锁时，barge-in 不死锁且只回报截断文本", async () => {
-    const first = async function* (request: TalkerRequest): AsyncIterable<string> {
-      yield "已播出。";
-      await new Promise<void>((resolve) => {
-        request.signal.addEventListener("abort", () => resolve(), { once: true });
-      });
-      yield "尚未播出。";
-    };
-    const talker = new MockTalker([first]);
-    let kernelQueue = Promise.resolve();
-    const deliveries: BotSpokeDelivery[] = [];
-    const inKernel = <T>(operation: () => Promise<T>): Promise<T> => {
-      const result = kernelQueue.then(operation);
-      kernelQueue = result.then(
-        () => undefined,
-        () => undefined,
-      );
-      return result;
-    };
-    const { gate, gateway } = createGate(talker, {
-      onBotSpoke: async (delivery) => {
-        await inKernel(async () => {
-          deliveries.push(delivery);
-        });
-      },
-    });
-    await gate.onStanceFrame({
-      sessionId: "session-1",
-      userText: "问题",
-      stance: makeStance({ posture: "BRIDGE" }),
-      mindState: makeMindState(),
-    });
-    await vi.waitFor(() => expect(gateway.chunks).toHaveLength(1));
-
-    await inKernel(() => gate.onUserBargeIn("session-1"));
-    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
-    expect(deliveries[0]?.actualSpokenText).toBe("已播出。");
-    expect(deliveries[0]?.wasInterrupted).toBe(true);
-    await gate.dispose();
-  });
-
-  it("barge-in 回传 actualSpokenText 时以渠道实际已播文本对账，且不泄漏到下一条", async () => {
-    const first = async function* (request: TalkerRequest): AsyncIterable<string> {
-      yield "已播出。";
-      await new Promise<void>((resolve) => {
-        request.signal.addEventListener("abort", () => resolve(), { once: true });
-      });
-      yield "尚未播出。";
-    };
-    const talker = new MockTalker([first, ["新的回答。"]]);
-    const { gate, deliveries } = createGate(talker);
-
-    await gate.onStanceFrame({
-      sessionId: "session-1",
-      userText: "问题",
-      stance: makeStance({ posture: "BRIDGE" }),
-      mindState: makeMindState(),
-    });
-    await vi.waitFor(() => expect(talker.requests).toHaveLength(1));
-
-    // 语音端只播出了前三个字；服务端缓冲里的“已播出。”被渠道回传文本覆盖。
-    await gate.onUserBargeIn("session-1", "已播出");
-    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
-    expect(deliveries[0]).toMatchObject({ actualSpokenText: "已播出", wasInterrupted: true });
-
-    // 覆盖只对被打断的那条 utterance 生效一次。
-    await gate.onStanceFrame({
-      sessionId: "session-1",
-      userText: "新问题",
-      stance: makeStance({ turnId: "turn-2", stateVersion: 2 }),
-      mindState: makeMindState({ stateVersion: 2 }),
-    });
-    await vi.waitFor(() => expect(deliveries).toHaveLength(2));
-    expect(deliveries[1]).toMatchObject({ actualSpokenText: "新的回答。", wasInterrupted: false });
-    await gate.dispose();
-  });
-
-  it("没有活跃 utterance 时忽略回传文本，不影响后续交付", async () => {
-    const talker = new MockTalker([["回答。"]]);
-    const { gate, deliveries } = createGate(talker);
-
-    await gate.onUserBargeIn("session-1", "上一轮残留文本");
-    await gate.onStanceFrame({
-      sessionId: "session-1",
-      userText: "问题",
-      stance: makeStance(),
-      mindState: makeMindState(),
-    });
-    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
-    expect(deliveries[0]?.actualSpokenText).toBe("回答。");
-    await gate.dispose();
-  });
-
-  it("idle 阈值来自 gateway，逐 Spark 消费并回报实际 SparkIds", async () => {
-    const talker = new MockTalker([["空闲进展一。"], ["空闲进展二。"]]);
-    const { gate, deliveries } = createGate(talker);
-    const mind = makeMindState({
-      pendingSparks: [
-        makeSpark({ sparkId: "opportunity", urgency: "OPPORTUNISTIC" }),
-        makeSpark({ sparkId: "idle", urgency: "IDLE_PUSH" }),
-      ],
-    });
-    await gate.onIdleTick("session-1", 99, mind);
-    expect(talker.requests).toHaveLength(0);
-
-    await gate.onIdleTick("session-1", 100, mind);
-    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
-    expect(deliveries[0]?.consumedSparkIds).toEqual(["idle"]);
-
-    await gate.onIdleTick("session-1", 101, mind);
-    await vi.waitFor(() => expect(deliveries).toHaveLength(2));
-    expect(deliveries[1]?.consumedSparkIds).toEqual(["opportunity"]);
-
-    await gate.onIdleTick("session-1", 102, mind);
-    expect(talker.requests).toHaveLength(2);
-    await gate.dispose();
-  });
-
-  it("SPARK_ADDED 的 INTERRUPT 可以无用户输入主动播报", async () => {
-    const talker = new MockTalker([["重要进展。"]]);
-    const { gate, deliveries } = createGate(talker);
-    await gate.onMindStateUpdated({
-      sessionId: "session-1",
-      mindState: makeMindState({
-        pendingSparks: [makeSpark({ sparkId: "urgent", urgency: "INTERRUPT" })],
-      }),
-      triggerReason: "SPARK_ADDED",
-    });
-    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
-    expect(talker.requests[0]?.stance.posture).toBe("DIRECT");
-    expect(talker.requests[0]?.stance.interruptCurrentSpeech).toBe(true);
-    expect(deliveries[0]?.consumedSparkIds).toEqual(["urgent"]);
-    await gate.dispose();
-  });
-
-  it("dispose 清理 HOLD timer，abort 活跃流并等待后台 delivery", async () => {
-    const first = async function* (request: TalkerRequest): AsyncIterable<string> {
-      yield "一。";
-      yield "二。";
-      await new Promise<void>((resolve) => {
-        request.signal.addEventListener("abort", () => resolve(), { once: true });
-      });
-    };
-    const talker = new MockTalker([first, ["不会生成。"]]);
-    const { gate, gateway, scheduler, deliveries } = createGate(talker);
-    await gate.onStanceFrame({
-      sessionId: "session-1",
-      stance: makeStance({ posture: "BRIDGE" }),
-      mindState: makeMindState(),
-    });
-    await vi.waitFor(() => expect(gateway.chunks.length).toBeGreaterThan(0));
-    await gate.dispose();
-    expect(deliveries).toHaveLength(1);
-    expect(deliveries[0]?.wasInterrupted).toBe(true);
-
-    await gate.onStanceFrame({
-      sessionId: "session-2",
-      stance: makeStance({ posture: "HOLD", holdTimeoutMs: 100 }),
-      mindState: makeMindState({ sessionId: "session-2" }),
-    });
-    expect(scheduler.callbacks.size).toBe(0);
-  });
-
-  it("Talker 抛错时截断渠道，并通过 onError 报告会话/轮次/utterance 定位", async () => {
-    const talker = new MockTalker();
-    talker.enqueueHandler(() => (async function* (): AsyncIterable<string> {
-      yield "半句";
-      throw new Error("upstream 401");
-    })());
-    const gateway = new MockChannelGateway({ idlePushThresholdMs: 100 });
-    const deliveries: BotSpokeDelivery[] = [];
-    const errors: { error: unknown; context: SpeechErrorContext | undefined }[] = [];
-    const gate = new DefaultSpeechGate({
-      gateway,
-      talker,
-      scheduler: new FakeScheduler(),
-      recentTurns: () => [],
-      onBotSpoke: async (delivery) => {
-        deliveries.push(delivery);
-      },
-      onError: (error, context) => {
-        errors.push({ error, context });
-      },
-    });
-
-    await gate.onStanceFrame({
-      sessionId: "session-1",
-      userText: "hi",
-      stance: makeStance(),
-      mindState: makeMindState(),
-    });
-    await vi.waitFor(() => expect(errors).toHaveLength(1));
-
-    expect(gateway.abortReasons.get("mock-channel:session-1:1")).toBe("TALKER_OR_GATEWAY_ERROR");
-    expect(errors[0]?.error).toBeInstanceOf(Error);
-    expect(errors[0]?.context).toEqual({
-      sessionId: "session-1",
-      turnId: "turn-1",
-      utteranceId: "mock-channel:session-1:1",
-    });
-    // 已送达的半句仍按渠道实际文本对账，不因生成失败而丢失。
-    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
-    expect(deliveries[0]).toMatchObject({ actualSpokenText: "半句", wasInterrupted: true });
+    await vi.waitFor(() => expect(gateway.events.map((event) => event.type)).toContain("finish"));
     await gate.dispose();
   });
 });

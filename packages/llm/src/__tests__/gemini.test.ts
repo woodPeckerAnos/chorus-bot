@@ -43,7 +43,11 @@ describe("GeminiClient", () => {
         usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 3, totalTokenCount: 7 },
       }),
     );
-    const client = new GeminiClient({ model: "gemini-test", apiKey: "key", fetch: fetchMock as typeof fetch });
+    const client = new GeminiClient({
+      model: "gemini-test",
+      apiKey: "key",
+      fetch: fetchMock as typeof fetch,
+    });
     await expect(
       client.generateStructured({
         profile: "sidecar_extract",
@@ -56,7 +60,9 @@ describe("GeminiClient", () => {
       }),
     ).resolves.toEqual({ topic: "music", confidence: 0.9 });
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent");
+    expect(url).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent",
+    );
     expect(init.headers).toMatchObject({ "x-goog-api-key": "key" });
     const body = JSON.parse(init.body as string) as { generationConfig: Record<string, unknown> };
     expect(body.generationConfig).toMatchObject({
@@ -83,7 +89,10 @@ describe("GeminiClient", () => {
         ],
       }),
     );
-    const client = new GeminiClient({ model: "models/gemini-test", fetch: fetchMock as typeof fetch });
+    const client = new GeminiClient({
+      model: "models/gemini-test",
+      fetch: fetchMock as typeof fetch,
+    });
     const result = await client.planToolCalls({
       profile: "slow_planner",
       systemPrompt: "Plan",
@@ -117,7 +126,9 @@ describe("GeminiClient", () => {
             {
               content: {
                 role: "model",
-                parts: [{ functionCall: { id: "call-g", name: "weather", args: { city: "Paris" } } }],
+                parts: [
+                  { functionCall: { id: "call-g", name: "weather", args: { city: "Paris" } } },
+                ],
               },
             },
           ],

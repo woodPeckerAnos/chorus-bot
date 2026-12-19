@@ -102,9 +102,7 @@ export function Inspector({ standalone, expanded, onToggleExpand, onClose }: Ins
               type="button"
               onClick={() => setTab(item.id)}
               className={`relative text-[13px] transition-colors ${
-                active
-                  ? "font-semibold text-ink"
-                  : "font-medium text-tab-inactive hover:text-soft"
+                active ? "font-semibold text-ink" : "font-medium text-tab-inactive hover:text-soft"
               }`}
             >
               [{item.label}]

@@ -1,8 +1,4 @@
-import {
-  readTableColumnNames,
-  SESSIONS_TABLE_SQL,
-  SqliteDatabase,
-} from "./sqlite-database.js";
+import { readTableColumnNames, SESSIONS_TABLE_SQL, SqliteDatabase } from "./sqlite-database.js";
 
 export interface SessionInfo {
   readonly sessionId: string;
@@ -37,9 +33,9 @@ function readSessionRow(value: unknown): SessionRow {
   }
   const row = value as Record<string, unknown>;
   if (
-    typeof row.session_id !== "string"
-    || typeof row.created_at !== "string"
-    || typeof row.updated_at !== "string"
+    typeof row.session_id !== "string" ||
+    typeof row.created_at !== "string" ||
+    typeof row.updated_at !== "string"
   ) {
     throw new TypeError("Invalid SQLite sessions row values");
   }
@@ -100,11 +96,13 @@ export class SqliteSessionRegistry implements SessionRegistry {
     return this.#database.transaction(() => {
       const now = new Date().toISOString();
       // DO NOTHING 而不是 REPLACE：已存在的会话必须保留最初的 created_at。
-      this.#database.prepare(`
+      this.#database
+        .prepare(`
         INSERT INTO sessions (session_id, created_at, updated_at)
         VALUES (?, ?, ?)
         ON CONFLICT(session_id) DO NOTHING
-      `).run(sessionId, now, now);
+      `)
+        .run(sessionId, now, now);
       return this.#read(sessionId);
     });
   }
@@ -114,29 +112,35 @@ export class SqliteSessionRegistry implements SessionRegistry {
       // 先 ensure：会话第一次出现时也要能 touch，否则 UPDATE 静默影响 0 行，
       // 调用方会以为活跃时间已经更新。
       this.ensure(sessionId);
-      this.#database.prepare(`
+      this.#database
+        .prepare(`
         UPDATE sessions SET updated_at = ? WHERE session_id = ?
-      `).run(new Date().toISOString(), sessionId);
+      `)
+        .run(new Date().toISOString(), sessionId);
     });
   }
 
   public list(): readonly SessionInfo[] {
     // 排序全部交给 SQL：updated_at 相同时（同一毫秒内的多次 touch）用
     // created_at 兜底，最后用 session_id 保证结果稳定可复现。
-    const rows = this.#database.prepare(`
+    const rows = this.#database
+      .prepare(`
       SELECT session_id, created_at, updated_at
       FROM sessions
       ORDER BY updated_at DESC, created_at DESC, session_id ASC
-    `).all();
+    `)
+      .all();
     return rows.map((row) => toSessionInfo(readSessionRow(row)));
   }
 
   #read(sessionId: string): SessionInfo {
-    const row = this.#database.prepare(`
+    const row = this.#database
+      .prepare(`
       SELECT session_id, created_at, updated_at
       FROM sessions
       WHERE session_id = ?
-    `).get(sessionId);
+    `)
+      .get(sessionId);
     if (row === undefined) {
       // 刚插入却读不到，只可能是行被别的连接删掉了；这属于数据异常，
       // 不能返回一个凭空捏造的 SessionInfo。

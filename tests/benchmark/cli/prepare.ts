@@ -31,7 +31,8 @@ interface CliOptions {
 
 async function main(): Promise<void> {
   const options = parseArguments(process.argv.slice(2));
-  if (options.inputs.length === 0 && !options.stdin) throw new Error("至少指定一个 --input，或用 --stdin 接收已导出 JSONL");
+  if (options.inputs.length === 0 && !options.stdin)
+    throw new Error("至少指定一个 --input，或用 --stdin 接收已导出 JSONL");
   const sources: QqSourceData[] = [];
   for (const input of options.inputs) sources.push(await readQqInput(input));
   if (options.stdin) sources.push(await readQqStdin(process.stdin, options.stdinName));
@@ -49,13 +50,15 @@ async function main(): Promise<void> {
   await writeFile(options.output, prepared.goldenJsonl, "utf8");
   await writeFile(options.selection, prepared.selectionJson, "utf8");
   const stats = prepared.selection["byProvenance"];
-  process.stdout.write(`${JSON.stringify({
-    output: options.output,
-    selection: options.selection,
-    scenarios: prepared.scenarios.length,
-    byProvenance: stats,
-    goldenSha256: prepared.selection["goldenSha256"],
-  })}\n`);
+  process.stdout.write(
+    `${JSON.stringify({
+      output: options.output,
+      selection: options.selection,
+      scenarios: prepared.scenarios.length,
+      byProvenance: stats,
+      goldenSha256: prepared.selection["goldenSha256"],
+    })}\n`,
+  );
 }
 
 export function parseArguments(args: readonly string[]): CliOptions {
@@ -83,46 +86,76 @@ export function parseArguments(args: readonly string[]): CliOptions {
       case "--input": {
         const raw = value();
         const separator = raw.indexOf("=");
-        inputs.push(separator > 0
-          ? { name: raw.slice(0, separator), path: raw.slice(separator + 1) }
-          : { path: raw });
+        inputs.push(
+          separator > 0
+            ? { name: raw.slice(0, separator), path: raw.slice(separator + 1) }
+            : { path: raw },
+        );
         break;
       }
-      case "--stdin": stdin = true; break;
-      case "--stdin-name": stdinName = value(); break;
-      case "--salt-file": saltFile = resolve(value()); break;
-      case "--output": output = resolve(value()); break;
-      case "--selection": selection = resolve(value()); break;
+      case "--stdin":
+        stdin = true;
+        break;
+      case "--stdin-name":
+        stdinName = value();
+        break;
+      case "--salt-file":
+        saltFile = resolve(value());
+        break;
+      case "--output":
+        output = resolve(value());
+        break;
+      case "--selection":
+        selection = resolve(value());
+        break;
       case "--real-cap": {
         const [category, rawCount, ...extra] = value().split("=");
         if (extra.length > 0 || !BENCHMARK_CATEGORIES.includes(category as BenchmarkCategory)) {
           throw new Error("--real-cap 需要 category=count，且 category 属于六类");
         }
         const count = Number(rawCount);
-        if (!Number.isSafeInteger(count) || count < 0) throw new Error("--real-cap count 必须是非负整数");
+        if (!Number.isSafeInteger(count) || count < 0)
+          throw new Error("--real-cap count 必须是非负整数");
         realCaps[category as BenchmarkCategory] = count;
         break;
       }
-      case "--include-private": includePrivate = true; break;
-      case "--no-synthetic": allowSynthetic = false; break;
+      case "--include-private":
+        includePrivate = true;
+        break;
+      case "--no-synthetic":
+        allowSynthetic = false;
+        break;
       case "--quota": {
         const [category, rawCount, ...extra] = value().split("=");
         if (extra.length > 0 || !BENCHMARK_CATEGORIES.includes(category as BenchmarkCategory)) {
           throw new Error("--quota 需要 category=count，且 category 属于六类");
         }
         const count = Number(rawCount);
-        if (!Number.isSafeInteger(count) || count < 0) throw new Error("--quota count 必须是非负整数");
+        if (!Number.isSafeInteger(count) || count < 0)
+          throw new Error("--quota count 必须是非负整数");
         quotas[category as BenchmarkCategory] = count;
         break;
       }
       case "--help": {
         process.stdout.write(helpText());
-        process.exit(0);
+        return process.exit(0);
       }
-      default: throw new Error(`未知参数: ${argument}`);
+      default:
+        throw new Error(`未知参数: ${argument}`);
     }
   }
-  return { inputs, stdin, stdinName, saltFile, output, selection, includePrivate, allowSynthetic, quotas, realCaps };
+  return {
+    inputs,
+    stdin,
+    stdinName,
+    saltFile,
+    output,
+    selection,
+    includePrivate,
+    allowSynthetic,
+    quotas,
+    realCaps,
+  };
 }
 
 function helpText(): string {
@@ -148,7 +181,9 @@ function helpText(): string {
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error: unknown) => {
-    process.stderr.write(`prepare failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(
+      `prepare failed: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
     process.exitCode = 1;
   });
 }

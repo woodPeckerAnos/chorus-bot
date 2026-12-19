@@ -107,8 +107,7 @@ function normalizeCapabilities(value: unknown): CapabilityInfo[] {
  * 渲染一律由 SSE 驱动，这里返回的 stance 不参与界面更新。
  */
 export type SendMessageResult =
-  | { status: 202; messageId: string }
-  | { status: 200; turnId: string; stance: StanceFrame };
+  { status: 202; messageId: string } | { status: 200; turnId: string; stance: StanceFrame };
 
 interface SendMessageBody extends ErrorBody {
   messageId?: string;

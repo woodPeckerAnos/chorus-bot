@@ -8,10 +8,7 @@ import {
   type ToolJsonSchema,
   type WorkerStepUpdate,
 } from "@chorus-bot/contracts";
-import {
-  DEFAULT_RECALL_TOP_K,
-  type MemoryColdStore,
-} from "./memory-cold-store.js";
+import { DEFAULT_RECALL_TOP_K, type MemoryColdStore } from "./memory-cold-store.js";
 import { truncateText } from "./text.js";
 
 export const MEMORY_RECALL_CAP_ID = "memory_recall";
@@ -111,13 +108,15 @@ export class MemoryRecallExecutor implements CapabilityExecutor {
     const rawQuery = input.args["query"];
     const query = typeof rawQuery === "string" ? rawQuery.trim() : "";
     const rawSessionId = input.args["sessionId"];
-    const sessionId = typeof rawSessionId === "string" && rawSessionId.trim().length > 0
-      ? rawSessionId.trim()
-      : (this.#resolveSessionId?.() ?? "");
+    const sessionId =
+      typeof rawSessionId === "string" && rawSessionId.trim().length > 0
+        ? rawSessionId.trim()
+        : (this.#resolveSessionId?.() ?? "");
     const rawTopK = input.args["topK"];
-    const topK = typeof rawTopK === "number" && Number.isFinite(rawTopK)
-      ? Math.max(1, Math.min(this.#maxTopK, Math.floor(rawTopK)))
-      : DEFAULT_RECALL_TOP_K;
+    const topK =
+      typeof rawTopK === "number" && Number.isFinite(rawTopK)
+        ? Math.max(1, Math.min(this.#maxTopK, Math.floor(rawTopK)))
+        : DEFAULT_RECALL_TOP_K;
 
     if (query.length === 0 || sessionId.length === 0) {
       const emptyPayload: MemoryRecallPayload = {
@@ -143,9 +142,10 @@ export class MemoryRecallExecutor implements CapabilityExecutor {
     input.signal.throwIfAborted();
     this.#onRecalled?.(sessionId, payload);
 
-    const summary = payload.nodes.length === 0
-      ? `冷库未找到关于“${truncateText(query, 32)}”的历史细节。`
-      : `冷库回忆命中 ${payload.nodes.length} 条记录（${payload.mode}）：${payload.nodes.map((node) => truncateText(node.content, 48)).join("；")}`;
+    const summary =
+      payload.nodes.length === 0
+        ? `冷库未找到关于“${truncateText(query, 32)}”的历史细节。`
+        : `冷库回忆命中 ${payload.nodes.length} 条记录（${payload.mode}）：${payload.nodes.map((node) => truncateText(node.content, 48)).join("；")}`;
 
     return {
       actionId: input.actionId,
@@ -209,9 +209,10 @@ export class MemoryRecallProjector implements ResultProjector {
 
   public constructor(options: MemoryRecallProjectorOptions = {}) {
     this.#maxNodes = Math.max(1, Math.floor(options.maxNodes ?? DEFAULT_RECALL_TOP_K));
-    this.#maxSummaryTokens = Math.max(1, Math.floor(
-      options.maxSummaryTokens ?? DEFAULT_RECALL_PROJECTOR_MAX_SUMMARY_TOKENS,
-    ));
+    this.#maxSummaryTokens = Math.max(
+      1,
+      Math.floor(options.maxSummaryTokens ?? DEFAULT_RECALL_PROJECTOR_MAX_SUMMARY_TOKENS),
+    );
   }
 
   public projectToFacts(update: WorkerStepUpdate): {
@@ -245,14 +246,15 @@ export class MemoryRecallProjector implements ResultProjector {
         ...(node.eventTime !== undefined ? [`时间=${node.eventTime}`] : []),
       ];
       const base = `[冷库回忆][${metaParts.join(" | ")}] ${node.content}`;
-      const formatted = node.annotations.length === 0
-        ? truncateText(base, 360)
-        : truncateText(
-            `${base}｜演进备注：${node.annotations
-              .map((ann, idx) => `备注${idx + 1}(seq=${ann.createdSeq}): ${ann.note}`)
-              .join("；")}`,
-            480,
-          );
+      const formatted =
+        node.annotations.length === 0
+          ? truncateText(base, 360)
+          : truncateText(
+              `${base}｜演进备注：${node.annotations
+                .map((ann, idx) => `备注${idx + 1}(seq=${ann.createdSeq}): ${ann.note}`)
+                .join("；")}`,
+              480,
+            );
 
       const cost = estimateQuarterTokens(formatted);
       if (cost <= remainingQuarterTokens) {

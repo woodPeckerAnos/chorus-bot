@@ -38,7 +38,9 @@ describe("QQ 黄金集完整性", () => {
       }
       for (const expectation of scenario.expectations) {
         if (expectation.tool === "REQUIRED") {
-          expect(expectation.capabilityIds?.[0], expectation.messageId).toMatch(/^(realtime_search|creative_image_gen|doc_convert)$/u);
+          expect(expectation.capabilityIds?.[0], expectation.messageId).toMatch(
+            /^(realtime_search|creative_image_gen|doc_convert)$/u,
+          );
           expect(expectation.workerProfile, expectation.messageId).toBeDefined();
           profiles.add(expectation.workerProfile ?? "");
         }
@@ -46,34 +48,71 @@ describe("QQ 黄金集完整性", () => {
     }
     expect([...profiles].sort()).toEqual(["FAST", "LONG", "MEDIUM", "TIMEOUT"]);
     const expectations = scenarios.flatMap((scenario) => scenario.expectations);
-    expect(expectations.some((item) => item.posture === "HOLD" && item.workerProfile === "FAST")).toBe(true);
-    expect(expectations.some((item) => item.posture === "HOLD"
-      && (item.workerProfile === "MEDIUM" || item.workerProfile === "TIMEOUT"))).toBe(true);
+    expect(
+      expectations.some((item) => item.posture === "HOLD" && item.workerProfile === "FAST"),
+    ).toBe(true);
+    expect(
+      expectations.some(
+        (item) =>
+          item.posture === "HOLD" &&
+          (item.workerProfile === "MEDIUM" || item.workerProfile === "TIMEOUT"),
+      ),
+    ).toBe(true);
     // HOLD 到期降级必须有可评估样本：HOLD 之后至少静默 2 秒，且 Worker 不会在 1.8 秒内完成。
-    expect(scenarios.some((scenario) => {
-      const index = new Map(scenario.messages.map((message, position) => [message.id, position]));
-      return scenario.expectations.some((item) => {
-        if (item.posture !== "HOLD" || (item.workerProfile !== "MEDIUM" && item.workerProfile !== "TIMEOUT")) return false;
-        const position = index.get(item.messageId) ?? -1;
-        const next = scenario.messages[position + 1];
-        return position >= 0 && (next === undefined ? (scenario.tailIdleMs ?? 0) >= 2_000 : next.deltaMs >= 2_000);
-      });
-    })).toBe(true);
-    expect(scenarios.some((scenario) => scenario.category === "idle"
-      && scenario.expectations.some((item) => item.capabilityIds?.includes("creative_image_gen")))).toBe(true);
-    expect(scenarios.filter((scenario) => scenario.category === "idle")
-      .every((scenario) => (scenario.tailIdleMs ?? 0) >= 20_000
-        || scenario.messages.some((message) => message.deltaMs >= 20_000))).toBe(true);
-    expect(scenarios.some((scenario) => scenario.category === "noise"
-      && scenario.messages.some((message) => message.senderRole === "target"
-        && message.address === "group_unaddressed"))).toBe(true);
+    expect(
+      scenarios.some((scenario) => {
+        const index = new Map(scenario.messages.map((message, position) => [message.id, position]));
+        return scenario.expectations.some((item) => {
+          if (
+            item.posture !== "HOLD" ||
+            (item.workerProfile !== "MEDIUM" && item.workerProfile !== "TIMEOUT")
+          )
+            return false;
+          const position = index.get(item.messageId) ?? -1;
+          const next = scenario.messages[position + 1];
+          return (
+            position >= 0 &&
+            (next === undefined ? (scenario.tailIdleMs ?? 0) >= 2_000 : next.deltaMs >= 2_000)
+          );
+        });
+      }),
+    ).toBe(true);
+    expect(
+      scenarios.some(
+        (scenario) =>
+          scenario.category === "idle" &&
+          scenario.expectations.some((item) => item.capabilityIds?.includes("creative_image_gen")),
+      ),
+    ).toBe(true);
+    expect(
+      scenarios
+        .filter((scenario) => scenario.category === "idle")
+        .every(
+          (scenario) =>
+            (scenario.tailIdleMs ?? 0) >= 20_000 ||
+            scenario.messages.some((message) => message.deltaMs >= 20_000),
+        ),
+    ).toBe(true);
+    expect(
+      scenarios.some(
+        (scenario) =>
+          scenario.category === "noise" &&
+          scenario.messages.some(
+            (message) => message.senderRole === "target" && message.address === "group_unaddressed",
+          ),
+      ),
+    ).toBe(true);
   });
 
   it("人工复核覆盖只落在真实场景上，且不改变消息正文", async () => {
     const base = parseGoldenJsonl(await readFile(goldenPath, "utf8"));
     const effective = (await loadGoldenSet()).scenarios;
-    expect(effective.map((scenario) => scenario.messages)).toEqual(base.map((scenario) => scenario.messages));
-    expect(countReviewedLabels(effective).reviewed).toBeLessThanOrEqual(countReviewedLabels(effective).total);
+    expect(effective.map((scenario) => scenario.messages)).toEqual(
+      base.map((scenario) => scenario.messages),
+    );
+    expect(countReviewedLabels(effective).reviewed).toBeLessThanOrEqual(
+      countReviewedLabels(effective).total,
+    );
   });
 
   it("不提交常见原始 QQ 标识、媒体 URL 或 raw 快照", async () => {

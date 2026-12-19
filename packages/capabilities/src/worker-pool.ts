@@ -59,14 +59,20 @@ function errorCode(error: unknown, fallback: string): string {
 function isAbortError(error: unknown): boolean {
   return (
     (error instanceof Error && error.name === "AbortError") ||
-    (typeof error === "object" && error !== null && "name" in error &&
+    (typeof error === "object" &&
+      error !== null &&
+      "name" in error &&
       (error as { name?: unknown }).name === "AbortError")
   );
 }
 
 function hasSave(value: unknown): value is ArtifactStore {
-  return typeof value === "object" && value !== null && "save" in value &&
-    typeof (value as { save?: unknown }).save === "function";
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "save" in value &&
+    typeof (value as { save?: unknown }).save === "function"
+  );
 }
 
 export class DefaultWorkerPool implements WorkerPool {
@@ -167,13 +173,15 @@ export class DefaultWorkerPool implements WorkerPool {
   /** pool 被销毁时取消全部活跃 action；单个失败不阻断其余取消。 */
   async #cancelAll(reason: string): Promise<void> {
     const actionIds = [...this.#active.keys()];
-    await Promise.all(actionIds.map(async (actionId) => {
-      try {
-        await this.cancel(actionId, reason);
-      } catch {
-        // 取消路径自身失败也不能阻断其余 action 的终态回收。
-      }
-    }));
+    await Promise.all(
+      actionIds.map(async (actionId) => {
+        try {
+          await this.cancel(actionId, reason);
+        } catch {
+          // 取消路径自身失败也不能阻断其余 action 的终态回收。
+        }
+      }),
+    );
   }
 
   public isCancelled(actionId: string): boolean {
@@ -184,10 +192,12 @@ export class DefaultWorkerPool implements WorkerPool {
     return Object.freeze(
       Array.from(this.#active.values())
         .filter((record) => record.input.sessionId === sessionId && !record.terminal)
-        .map((record) => Object.freeze({
-          actionId: record.input.actionId,
-          capId: record.input.capId,
-        })),
+        .map((record) =>
+          Object.freeze({
+            actionId: record.input.actionId,
+            capId: record.input.capId,
+          }),
+        ),
     );
   }
 
@@ -346,10 +356,7 @@ export class DefaultWorkerPool implements WorkerPool {
     }
   }
 
-  async #storeArtifact(
-    record: ActiveAction,
-    update: WorkerStepUpdate,
-  ): Promise<WorkerStepUpdate> {
+  async #storeArtifact(record: ActiveAction, update: WorkerStepUpdate): Promise<WorkerStepUpdate> {
     const store = this.#artifactStore;
     const artifact = update.artifact;
     if (!store || !artifact) {
@@ -487,9 +494,8 @@ export class DefaultWorkerPool implements WorkerPool {
       try {
         // 只要执行器交出了二进制（storeArtifact:true，或检测到图片/二进制块）就落盘；
         // 落盘后 update 只保留短 artifactUrl，大块字节不会进入事件日志与 SSE。
-        const projected = update.artifact !== undefined
-          ? await this.#storeArtifact(record, update)
-          : update;
+        const projected =
+          update.artifact !== undefined ? await this.#storeArtifact(record, update) : update;
         // artifact 保存期间也可能发生 cancel。保存不可撤销，但至少墓碑能阻止
         // 迟到的 DONE；调用方只会看到已经发出的 CANCELLED。
         if (!this.#isCurrent(record) || this.#cancelled.has(record.input.actionId)) {

@@ -1,9 +1,17 @@
 import { PassThrough } from "node:stream";
 
-import { EffectScope, type CapabilityManifestItem, type WorkerStepUpdate } from "@chorus-bot/contracts";
+import {
+  EffectScope,
+  type CapabilityManifestItem,
+  type WorkerStepUpdate,
+} from "@chorus-bot/contracts";
 import { describe, expect, it, vi } from "vitest";
 
-import { McpToolNotAllowedError, type McpClientLike, type McpRequestOptions } from "../mcp-adapter.js";
+import {
+  McpToolNotAllowedError,
+  type McpClientLike,
+  type McpRequestOptions,
+} from "../mcp-adapter.js";
 import { McpClientPool } from "../mcp-client-pool.js";
 import { flushMicrotasks, makeSpec } from "./fixtures.js";
 
@@ -84,7 +92,11 @@ function capScopeNames(pool: McpClientPool): readonly string[] {
 describe("McpClientPool", () => {
   it("reuses one connection per capId and caches the allowedTools intersection", async () => {
     const client = fakeClient();
-    const pool = new McpClientPool({ clientFactory: () => client, transportFactory: () => ({}), ...quiet });
+    const pool = new McpClientPool({
+      clientFactory: () => client,
+      transportFactory: () => ({}),
+      ...quiet,
+    });
     const spec = mcpSpec();
 
     expect(await pool.listToolSchemas(spec)).toEqual([
@@ -93,7 +105,12 @@ describe("McpClientPool", () => {
     expect(await pool.listToolSchemas(spec)).toHaveLength(1);
     const update = await pool.execute(executeInput(spec, new AbortController().signal));
 
-    expect(update).toMatchObject({ actionId: "action-1", capId: "mcp.pool", status: "DONE", summary: "ok" });
+    expect(update).toMatchObject({
+      actionId: "action-1",
+      capId: "mcp.pool",
+      status: "DONE",
+      summary: "ok",
+    });
     expect(client.connectCalls).toBe(1);
     expect(client.listToolsCalls).toBe(1);
     expect(pool.connectedCapIds()).toEqual(["mcp.pool"]);
@@ -146,11 +163,16 @@ describe("McpClientPool", () => {
   it("returns CANCELLED immediately on abort and discards the late remote result", async () => {
     let release!: (value: unknown) => void;
     const client = fakeClient({
-      callTool: () => new Promise<unknown>((resolve) => {
-        release = resolve;
-      }),
+      callTool: () =>
+        new Promise<unknown>((resolve) => {
+          release = resolve;
+        }),
     });
-    const pool = new McpClientPool({ clientFactory: () => client, transportFactory: () => ({}), ...quiet });
+    const pool = new McpClientPool({
+      clientFactory: () => client,
+      transportFactory: () => ({}),
+      ...quiet,
+    });
     const controller = new AbortController();
 
     const pending = pool.execute(executeInput(mcpSpec(), controller.signal));
@@ -177,7 +199,11 @@ describe("McpClientPool", () => {
         ],
       }),
     });
-    const pool = new McpClientPool({ clientFactory: () => client, transportFactory: () => ({}), ...quiet });
+    const pool = new McpClientPool({
+      clientFactory: () => client,
+      transportFactory: () => ({}),
+      ...quiet,
+    });
 
     const update = await pool.execute(executeInput(mcpSpec(), new AbortController().signal));
 
@@ -196,7 +222,11 @@ describe("McpClientPool", () => {
         content: [{ type: "text", text: `结果如下\ndata:image/png;base64,${base64}\n完成` }],
       }),
     });
-    const pool = new McpClientPool({ clientFactory: () => client, transportFactory: () => ({}), ...quiet });
+    const pool = new McpClientPool({
+      clientFactory: () => client,
+      transportFactory: () => ({}),
+      ...quiet,
+    });
 
     const update = await pool.execute(executeInput(mcpSpec(), new AbortController().signal));
 
@@ -209,8 +239,9 @@ describe("McpClientPool", () => {
 
   it("downloads remote https images only when storeArtifact is enabled", async () => {
     const png = Uint8Array.from([9, 8, 7]);
-    const fetchImpl = vi.fn(async () =>
-      new Response(png, { headers: { "content-type": "image/png" } }));
+    const fetchImpl = vi.fn(
+      async () => new Response(png, { headers: { "content-type": "image/png" } }),
+    );
     const client = fakeClient({
       callTool: async () => ({
         content: [{ type: "text", text: "图片：https://cdn.example.test/a.png" }],
@@ -277,19 +308,34 @@ describe("McpClientPool", () => {
 
   it("maps MCP tool errors to FAILED without discarding the connection", async () => {
     const client = fakeClient({
-      callTool: async () => ({ isError: true, content: [{ type: "text", text: "upstream error" }] }),
+      callTool: async () => ({
+        isError: true,
+        content: [{ type: "text", text: "upstream error" }],
+      }),
     });
-    const pool = new McpClientPool({ clientFactory: () => client, transportFactory: () => ({}), ...quiet });
+    const pool = new McpClientPool({
+      clientFactory: () => client,
+      transportFactory: () => ({}),
+      ...quiet,
+    });
 
     const update = await pool.execute(executeInput(mcpSpec(), new AbortController().signal));
 
-    expect(update).toMatchObject({ status: "FAILED", summary: "upstream error", errorCode: "MCP_TOOL_ERROR" });
+    expect(update).toMatchObject({
+      status: "FAILED",
+      summary: "upstream error",
+      errorCode: "MCP_TOOL_ERROR",
+    });
     expect(pool.connectedCapIds()).toEqual(["mcp.pool"]);
     expect(client.closeCalls).toBe(0);
   });
 
   it("cleans up half-open connections on handshake failure and on transport errors", async () => {
-    const failing = fakeClient({ connect: async () => { throw new Error("spawn ENOENT"); } });
+    const failing = fakeClient({
+      connect: async () => {
+        throw new Error("spawn ENOENT");
+      },
+    });
     const failingPool = new McpClientPool({
       clientFactory: () => failing,
       transportFactory: () => ({}),
@@ -300,7 +346,11 @@ describe("McpClientPool", () => {
     expect(failing.closeCalls).toBe(1);
     expect(failingPool.connectedCapIds()).toEqual([]);
 
-    const broken = fakeClient({ callTool: async () => { throw new Error("Not connected"); } });
+    const broken = fakeClient({
+      callTool: async () => {
+        throw new Error("Not connected");
+      },
+    });
     const brokenPool = new McpClientPool({
       clientFactory: () => broken,
       transportFactory: () => ({}),
@@ -308,8 +358,9 @@ describe("McpClientPool", () => {
     });
     await brokenPool.listToolSchemas(mcpSpec());
 
-    await expect(brokenPool.execute(executeInput(mcpSpec(), new AbortController().signal)))
-      .rejects.toThrow("Not connected");
+    await expect(
+      brokenPool.execute(executeInput(mcpSpec(), new AbortController().signal)),
+    ).rejects.toThrow("Not connected");
     expect(brokenPool.connectedCapIds()).toEqual([]);
     expect(broken.closeCalls).toBe(1);
   });
@@ -336,11 +387,16 @@ describe("McpClientPool", () => {
   it("discards connections that finish handshaking after closeAll", async () => {
     let resolveConnect!: () => void;
     const client = fakeClient({
-      connect: () => new Promise<void>((resolve) => {
-        resolveConnect = resolve;
-      }),
+      connect: () =>
+        new Promise<void>((resolve) => {
+          resolveConnect = resolve;
+        }),
     });
-    const pool = new McpClientPool({ clientFactory: () => client, transportFactory: () => ({}), ...quiet });
+    const pool = new McpClientPool({
+      clientFactory: () => client,
+      transportFactory: () => ({}),
+      ...quiet,
+    });
 
     const pending = pool.listToolSchemas(mcpSpec());
     await flushMicrotasks();
@@ -367,7 +423,10 @@ describe("McpClientPool", () => {
 
     await pool.listToolSchemas(spec);
     const changed = mcpSpec();
-    changed.transport = { ...spec.transport, args: ["other.mjs"] } as CapabilityManifestItem["transport"];
+    changed.transport = {
+      ...spec.transport,
+      args: ["other.mjs"],
+    } as CapabilityManifestItem["transport"];
     await pool.listToolSchemas(changed);
 
     expect(clients).toHaveLength(2);
@@ -379,7 +438,11 @@ describe("McpClientPool", () => {
     const client = fakeClient({
       callTool: async () => ({ content: [{ type: "text", text: "长".repeat(10_000) }] }),
     });
-    const pool = new McpClientPool({ clientFactory: () => client, transportFactory: () => ({}), ...quiet });
+    const pool = new McpClientPool({
+      clientFactory: () => client,
+      transportFactory: () => ({}),
+      ...quiet,
+    });
 
     const update: WorkerStepUpdate = await pool.execute(
       executeInput(mcpSpec(), new AbortController().signal),
@@ -406,7 +469,11 @@ describe("McpClientPool 作用域隔离", () => {
     expect(hangingPool.connectedCapIds()).toEqual([]);
     expect(hanging.closeCalls).toBe(1);
 
-    const failing = fakeClient({ connect: async () => { throw new Error("spawn ENOENT"); } });
+    const failing = fakeClient({
+      connect: async () => {
+        throw new Error("spawn ENOENT");
+      },
+    });
     const failingPool = new McpClientPool({
       clientFactory: () => failing,
       transportFactory: () => ({}),
@@ -432,7 +499,11 @@ describe("McpClientPool 作用域隔离", () => {
         clients.push(client);
         return client;
       },
-      transportFactory: () => ({ close: async () => { order.push("transport"); } }),
+      transportFactory: () => ({
+        close: async () => {
+          order.push("transport");
+        },
+      }),
       ...quiet,
     });
     const spec = mcpSpec();
@@ -442,7 +513,10 @@ describe("McpClientPool 作用域隔离", () => {
     expect(capScopeNames(pool)).toEqual(["cap:mcp.pool"]);
 
     const changed = mcpSpec();
-    changed.transport = { ...spec.transport, args: ["other.mjs"] } as CapabilityManifestItem["transport"];
+    changed.transport = {
+      ...spec.transport,
+      args: ["other.mjs"],
+    } as CapabilityManifestItem["transport"];
     await pool.listToolSchemas(changed);
 
     // 旧子域异步销毁：新连接不等待旧子进程退出，但旧子域不能残留在作用域树里。

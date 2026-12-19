@@ -33,11 +33,7 @@ export class TelemetryRecorder {
   readonly #prefetchDurations = new WeakMap<TurnLatencyTrace, Map<string, number>>();
 
   /** 由侧车包装器调用；同一侧车同一 turn 只保留最后一次测量。 */
-  public recordPrefetch(
-    trace: TurnLatencyTrace,
-    sidecarId: string,
-    durationMs: number,
-  ): void {
+  public recordPrefetch(trace: TurnLatencyTrace, sidecarId: string, durationMs: number): void {
     let durations = this.#prefetchDurations.get(trace);
     if (durations === undefined) {
       durations = new Map();
@@ -46,15 +42,10 @@ export class TelemetryRecorder {
     durations.set(sidecarId, durationMs);
   }
 
-  public snapshot(
-    trace: TurnLatencyTrace,
-    prefetchBudgetMs: number,
-  ): TurnTelemetryPayload {
+  public snapshot(trace: TurnLatencyTrace, prefetchBudgetMs: number): TurnTelemetryPayload {
     const durations = this.#prefetchDurations.get(trace);
     const prefetchMs =
-      durations !== undefined && durations.size > 0
-        ? Math.max(...durations.values())
-        : null;
+      durations !== undefined && durations.size > 0 ? Math.max(...durations.values()) : null;
     return {
       sessionId: trace.sessionId,
       turnId: trace.turnId,
@@ -71,9 +62,7 @@ export class TelemetryRecorder {
           ? round(trace.tGatewayFirstChunk - trace.tIngress)
           : null,
       talkerDispatchMs:
-        trace.tTalkerDispatch !== undefined
-          ? round(trace.tTalkerDispatch - trace.tIngress)
-          : null,
+        trace.tTalkerDispatch !== undefined ? round(trace.tTalkerDispatch - trace.tIngress) : null,
       step0Attempts: trace.step0Attempts,
       step0FallbackUsed: trace.step0FallbackUsed,
     };

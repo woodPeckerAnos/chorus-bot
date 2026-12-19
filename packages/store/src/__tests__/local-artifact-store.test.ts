@@ -29,9 +29,7 @@ describe("LocalArtifactStore", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  function createStore(
-    options: { readonly publicBaseUrl?: string } = {},
-  ): LocalArtifactStore {
+  function createStore(options: { readonly publicBaseUrl?: string } = {}): LocalArtifactStore {
     return new LocalArtifactStore({ directory, database, ...options });
   }
 
@@ -55,18 +53,18 @@ describe("LocalArtifactStore", () => {
 
     // 扁平目录：不再按 sessionId 分桶，文件名就是 <artifactId><ext>。
     const files = (await readdir(directory)).sort();
-    expect(files).toEqual([
-      `${first.artifactId}.mp3`,
-      `${second.artifactId}.mp3`,
-    ].sort());
-    expect(await readFile(path.join(directory, files[0] ?? "")))
-      .toEqual(Buffer.from(bytes));
+    expect(files).toEqual([`${first.artifactId}.mp3`, `${second.artifactId}.mp3`].sort());
+    expect(await readFile(path.join(directory, files[0] ?? ""))).toEqual(Buffer.from(bytes));
 
-    expect(database.prepare(`
+    expect(
+      database
+        .prepare(`
       SELECT session_id, mime_type, file_path, byte_size
       FROM artifacts
       WHERE artifact_id = ?
-    `).get(first.artifactId)).toMatchObject({
+    `)
+        .get(first.artifactId),
+    ).toMatchObject({
       session_id: "session-1",
       mime_type: "audio/mpeg",
       // file_path 只存相对 directory 的文件名，不含绝对路径。
@@ -153,23 +151,16 @@ describe("LocalArtifactStore", () => {
 
   it("refuses to read an indexed path that escapes the directory", async () => {
     const store = createStore();
-    database.prepare(`
+    database
+      .prepare(`
       INSERT INTO artifacts (
         artifact_id, session_id, mime_type, file_path, byte_size, created_at
       )
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(
-      "tampered",
-      "session-1",
-      "text/plain",
-      "../escaped.txt",
-      1,
-      "2026-01-01T00:00:00.000Z",
-    );
+    `)
+      .run("tampered", "session-1", "text/plain", "../escaped.txt", 1, "2026-01-01T00:00:00.000Z");
 
-    await expect(store.read("tampered")).rejects.toThrow(
-      "escapes the artifact directory",
-    );
+    await expect(store.read("tampered")).rejects.toThrow("escapes the artifact directory");
   });
 
   it("falls back to the sanitized filenameHint extension for unknown mime types", async () => {
@@ -221,20 +212,25 @@ describe("LocalArtifactStore", () => {
         mimeType: "text/plain",
       } as never),
     ).rejects.toThrow("Artifact bytes must be a Uint8Array");
-    await expect(store.save({
-      sessionId: "  ",
-      bytes: new Uint8Array(),
-      mimeType: "text/plain",
-    })).rejects.toThrow("Artifact sessionId must not be empty");
-    await expect(store.save({
-      sessionId: "session-1",
-      bytes: new Uint8Array(),
-      mimeType: " ",
-    })).rejects.toThrow("Artifact mimeType must not be empty");
+    await expect(
+      store.save({
+        sessionId: "  ",
+        bytes: new Uint8Array(),
+        mimeType: "text/plain",
+      }),
+    ).rejects.toThrow("Artifact sessionId must not be empty");
+    await expect(
+      store.save({
+        sessionId: "session-1",
+        bytes: new Uint8Array(),
+        mimeType: " ",
+      }),
+    ).rejects.toThrow("Artifact mimeType must not be empty");
   });
 
   it("requires a database for the artifact index", () => {
-    expect(() => new LocalArtifactStore({ directory } as never))
-      .toThrow("LocalArtifactStore requires a SqliteDatabase");
+    expect(() => new LocalArtifactStore({ directory } as never)).toThrow(
+      "LocalArtifactStore requires a SqliteDatabase",
+    );
   });
 });

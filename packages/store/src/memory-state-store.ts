@@ -7,14 +7,10 @@ export class ConcurrencyError extends Error {
   public readonly expectedVersion: number;
   public readonly actualVersion: number;
 
-  public constructor(
-    sessionId: string,
-    expectedVersion: number,
-    actualVersion: number,
-  ) {
+  public constructor(sessionId: string, expectedVersion: number, actualVersion: number) {
     super(
-      `MindState concurrency conflict for session "${sessionId}": `
-        + `expected stateVersion ${expectedVersion}, actual ${actualVersion}`,
+      `MindState concurrency conflict for session "${sessionId}": ` +
+        `expected stateVersion ${expectedVersion}, actual ${actualVersion}`,
     );
     this.name = "ConcurrencyError";
     this.sessionId = sessionId;
@@ -64,9 +60,10 @@ export class MemoryStateStore implements MindStateStore {
       return existing;
     }
 
-    const template = this.#initialState === undefined
-      ? createInitialMindState(sessionId)
-      : clone(this.#initialState);
+    const template =
+      this.#initialState === undefined
+        ? createInitialMindState(sessionId)
+        : clone(this.#initialState);
     const initial = { ...template, sessionId };
     this.#states.set(sessionId, initial);
     return initial;

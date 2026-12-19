@@ -12,9 +12,9 @@ export interface SleepMockExecutorOptions {
   readonly tools?: readonly ToolJsonSchema[];
   readonly receipt?:
     | SleepMockReceipt
-    | ((input: Parameters<CapabilityExecutor["execute"]>[0]) =>
-        | SleepMockReceipt
-        | Promise<SleepMockReceipt>);
+    | ((
+        input: Parameters<CapabilityExecutor["execute"]>[0],
+      ) => SleepMockReceipt | Promise<SleepMockReceipt>);
   readonly onAbort?: (actionId: string) => void;
 }
 
@@ -115,9 +115,10 @@ export class SleepMockExecutor implements CapabilityExecutor {
       }
     });
 
-    const configured = typeof this.#options.receipt === "function"
-      ? await this.#options.receipt(input)
-      : (this.#options.receipt ?? {});
+    const configured =
+      typeof this.#options.receipt === "function"
+        ? await this.#options.receipt(input)
+        : (this.#options.receipt ?? {});
     return {
       status: "DONE",
       summary: "Sleep completed",

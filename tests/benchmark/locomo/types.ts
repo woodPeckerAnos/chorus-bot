@@ -8,19 +8,16 @@
 export type LocomoCategoryId = 1 | 2 | 3 | 4 | 5;
 
 export type LocomoCategoryName =
-  | "multi_hop"
-  | "temporal"
-  | "open_domain"
-  | "single_hop"
-  | "adversarial";
+  "multi_hop" | "temporal" | "open_domain" | "single_hop" | "adversarial";
 
-export const LOCOMO_CATEGORY_MAP: Readonly<Record<LocomoCategoryId, LocomoCategoryName>> = Object.freeze({
-  1: "multi_hop",
-  2: "temporal",
-  3: "open_domain",
-  4: "single_hop",
-  5: "adversarial",
-});
+export const LOCOMO_CATEGORY_MAP: Readonly<Record<LocomoCategoryId, LocomoCategoryName>> =
+  Object.freeze({
+    1: "multi_hop",
+    2: "temporal",
+    3: "open_domain",
+    4: "single_hop",
+    5: "adversarial",
+  });
 
 export const LOCOMO_ALL_CATEGORIES: readonly LocomoCategoryName[] = Object.freeze([
   "multi_hop",
@@ -275,10 +272,15 @@ export interface DualJudgeAgreementStats {
   readonly bothWrong: number;
   readonly primaryOnlyCorrect: number;
   readonly secondaryOnlyCorrect: number;
-  readonly byCategory: Readonly<Record<LocomoCategoryName, {
-    readonly count: number;
-    readonly rawAgreementRate: number;
-  }>>;
+  readonly byCategory: Readonly<
+    Record<
+      LocomoCategoryName,
+      {
+        readonly count: number;
+        readonly rawAgreementRate: number;
+      }
+    >
+  >;
 }
 
 /** 最终汇总报告 JSON 结构（完全由落盘工件自动计算）。 */

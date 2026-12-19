@@ -37,9 +37,7 @@ export function ArtifactPreview({
   const loaded = loadedUrl === url && !failed;
 
   if (!isLinkable(url)) {
-    return (
-      <p className="mt-2 break-all font-mono text-[11px] leading-[1.45] text-muted">{url}</p>
-    );
+    return <p className="mt-2 break-all font-mono text-[11px] leading-[1.45] text-muted">{url}</p>;
   }
   if (failed) {
     return fallback === "link" ? (

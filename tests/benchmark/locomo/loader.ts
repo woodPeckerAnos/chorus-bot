@@ -48,25 +48,36 @@ export function buildDatasetMissingGuide(attemptedPath: string): string {
 
 /** 解析数据集路径：优先级 CLI `--data` > 环境变量 `LOCOMO_DATA_PATH` > 默认 `data/locomo10.json`。 */
 export function resolveLocomoDataPath(cliDataPath?: string): string {
-  const raw = cliDataPath?.trim()
-    || process.env["LOCOMO_DATA_PATH"]?.trim()
-    || DEFAULT_LOCOMO_DATA_PATH;
+  const raw =
+    cliDataPath?.trim() || process.env["LOCOMO_DATA_PATH"]?.trim() || DEFAULT_LOCOMO_DATA_PATH;
   return path.resolve(raw);
 }
 
 const MONTH_INDEX: Readonly<Record<string, number>> = Object.freeze({
-  january: 0, jan: 0,
-  february: 1, feb: 1,
-  march: 2, mar: 2,
-  april: 3, apr: 3,
+  january: 0,
+  jan: 0,
+  february: 1,
+  feb: 1,
+  march: 2,
+  mar: 2,
+  april: 3,
+  apr: 3,
   may: 4,
-  june: 5, jun: 5,
-  july: 6, jul: 6,
-  august: 7, aug: 7,
-  september: 8, sep: 8, sept: 8,
-  october: 9, oct: 9,
-  november: 10, nov: 10,
-  december: 11, dec: 11,
+  june: 5,
+  jun: 5,
+  july: 6,
+  jul: 6,
+  august: 7,
+  aug: 7,
+  september: 8,
+  sep: 8,
+  sept: 8,
+  october: 9,
+  oct: 9,
+  november: 10,
+  nov: 10,
+  december: 11,
+  dec: 11,
 });
 
 /**
@@ -199,22 +210,28 @@ function parseCategoryId(raw: unknown): LocomoCategoryId {
  * 仅白名单读取 `sample_id`、`conversation`（仅 `speaker_a`、`speaker_b`、`session_k`、`session_k_date_time`）与 `qa`；
  * 任何顶层或嵌套的 `session_summary`、`event_summary`、`observation` 字段均会被完全忽略，绝不流入下游。
  */
-export function parseLocomoSample(rawSample: unknown, fallbackIndex: number): LocomoConversationSample {
+export function parseLocomoSample(
+  rawSample: unknown,
+  fallbackIndex: number,
+): LocomoConversationSample {
   if (!isRecord(rawSample)) {
     throw new Error(`LoCoMo 样本 #${fallbackIndex} 不是合法 JSON 对象。`);
   }
 
-  const sampleId = typeof rawSample["sample_id"] === "string" && rawSample["sample_id"].trim().length > 0
-    ? rawSample["sample_id"].trim()
-    : `conv-${fallbackIndex}`;
+  const sampleId =
+    typeof rawSample["sample_id"] === "string" && rawSample["sample_id"].trim().length > 0
+      ? rawSample["sample_id"].trim()
+      : `conv-${fallbackIndex}`;
 
   const rawConv = rawSample["conversation"];
   if (!isRecord(rawConv)) {
     throw new Error(`LoCoMo 样本 ${sampleId} 缺少 conversation 对象。`);
   }
 
-  const speakerA = typeof rawConv["speaker_a"] === "string" ? rawConv["speaker_a"].trim() : "SpeakerA";
-  const speakerB = typeof rawConv["speaker_b"] === "string" ? rawConv["speaker_b"].trim() : "SpeakerB";
+  const speakerA =
+    typeof rawConv["speaker_a"] === "string" ? rawConv["speaker_a"].trim() : "SpeakerA";
+  const speakerB =
+    typeof rawConv["speaker_b"] === "string" ? rawConv["speaker_b"].trim() : "SpeakerB";
 
   // 扫描所有 session_<k> 键并按数字编号严格升序排列。
   const sessionNumbers: number[] = [];
@@ -241,20 +258,25 @@ export function parseLocomoSample(rawSample: unknown, fallbackIndex: number): Lo
     for (let turnIdx = 0; turnIdx < rawTurns.length; turnIdx += 1) {
       const rawTurn = rawTurns[turnIdx];
       if (!isRecord(rawTurn)) continue;
-      const diaId = typeof rawTurn["dia_id"] === "string" && rawTurn["dia_id"].trim().length > 0
-        ? rawTurn["dia_id"].trim()
-        : `D${sessionNumber}:${turnIdx + 1}`;
-      const speaker = typeof rawTurn["speaker"] === "string" && rawTurn["speaker"].trim().length > 0
-        ? rawTurn["speaker"].trim()
-        : speakerA;
+      const diaId =
+        typeof rawTurn["dia_id"] === "string" && rawTurn["dia_id"].trim().length > 0
+          ? rawTurn["dia_id"].trim()
+          : `D${sessionNumber}:${turnIdx + 1}`;
+      const speaker =
+        typeof rawTurn["speaker"] === "string" && rawTurn["speaker"].trim().length > 0
+          ? rawTurn["speaker"].trim()
+          : speakerA;
       const text = typeof rawTurn["text"] === "string" ? rawTurn["text"].trim() : "";
-      const rawCaption = typeof rawTurn["blip_caption"] === "string" ? rawTurn["blip_caption"].trim() : "";
-      turns.push(Object.freeze({
-        diaId,
-        speaker,
-        text,
-        ...(rawCaption.length > 0 ? { blipCaption: rawCaption } : {}),
-      }));
+      const rawCaption =
+        typeof rawTurn["blip_caption"] === "string" ? rawTurn["blip_caption"].trim() : "";
+      turns.push(
+        Object.freeze({
+          diaId,
+          speaker,
+          text,
+          ...(rawCaption.length > 0 ? { blipCaption: rawCaption } : {}),
+        }),
+      );
     }
 
     return Object.freeze({
@@ -354,7 +376,10 @@ export function selectConversations(
     return samples.slice(0, count);
   }
   const wantedIds = new Set(
-    trimmed.split(",").map((id) => id.trim()).filter((id) => id.length > 0),
+    trimmed
+      .split(",")
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0),
   );
   const selected = samples.filter((sample) => wantedIds.has(sample.sampleId));
   if (selected.length === 0) {

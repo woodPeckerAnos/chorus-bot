@@ -84,11 +84,12 @@ interface StubOptions {
 /** 路由只依赖这些能力面；其余成员在测试中不会被触达。 */
 function stubBot(options: StubOptions = {}): WebBot {
   const enqueue = options.enqueue ?? vi.fn(() => ({ messageId: "message-1" }));
-  const handleUserInput = options.handleUserInput
-    ?? vi.fn(async () => ({ turnId: "turn-1", posture: "DIRECT" }) as never);
+  const handleUserInput =
+    options.handleUserInput ??
+    vi.fn(async () => ({ turnId: "turn-1", posture: "DIRECT" }) as never);
   const onUserBargeIn = options.onUserBargeIn ?? vi.fn(async () => undefined);
-  const reloadCapabilities = options.reloadCapabilities
-    ?? vi.fn(async () => ({ ok: true, changed: true }));
+  const reloadCapabilities =
+    options.reloadCapabilities ?? vi.fn(async () => ({ ok: true, changed: true }));
   const read = options.read ?? vi.fn(async () => null);
   // 真实的作用域树：SSE 连接派生自 sessionsScope，/api/debug/scopes 读 rootScope。
   const rootScope = new EffectScope("app:bot-web");
@@ -209,10 +210,13 @@ describe("POST /api/llm/reload", () => {
   });
 
   it("重载失败时返回 422、原因与旧路由状态", async () => {
-    const reload = vi.fn(async () => ({
-      ok: false,
-      error: "LLM 配置无效：talker_chat：环境变量 CHORUS_LLM_BASE_URL 未设置或为空",
-    }) as const);
+    const reload = vi.fn(
+      async () =>
+        ({
+          ok: false,
+          error: "LLM 配置无效：talker_chat：环境变量 CHORUS_LLM_BASE_URL 未设置或为空",
+        }) as const,
+    );
     const app = createHttpApp(stubBot({ reload }));
     const response = await app.request("/api/llm/reload", { method: "POST" });
 
@@ -268,7 +272,11 @@ describe("POST /api/capabilities/reload", () => {
 
     expect(response.status).toBe(200);
     expect(reloadCapabilities).toHaveBeenCalledTimes(1);
-    const body = (await response.json()) as { ok: boolean; changed: boolean; capabilities: unknown[] };
+    const body = (await response.json()) as {
+      ok: boolean;
+      changed: boolean;
+      capabilities: unknown[];
+    };
     expect(body.ok).toBe(true);
     expect(body.changed).toBe(true);
     expect(body.capabilities).toHaveLength(2);
@@ -319,31 +327,30 @@ describe("GET /api/artifacts/:id", () => {
     expect(await response.json()).toEqual({ error: "产物不存在" });
   });
 
-  it.each([
-    "..%2Fsecret",
-    "%2E%2E%2Fsecret",
-    "abc.def",
-    "abc%20def",
-    "a%5Cb",
-  ])("路径穿越与非法字符被拒绝且不触达存储层：%s", async (rawId) => {
-    const read = vi.fn(async () => null);
-    const app = createHttpApp(stubBot({ read }));
-    const response = await app.request(`/api/artifacts/${rawId}`);
+  it.each(["..%2Fsecret", "%2E%2E%2Fsecret", "abc.def", "abc%20def", "a%5Cb"])(
+    "路径穿越与非法字符被拒绝且不触达存储层：%s",
+    async (rawId) => {
+      const read = vi.fn(async () => null);
+      const app = createHttpApp(stubBot({ read }));
+      const response = await app.request(`/api/artifacts/${rawId}`);
 
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: "artifactId 非法" });
-    expect(read).not.toHaveBeenCalled();
-  });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: "artifactId 非法" });
+      expect(read).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("POST /api/sessions/:id/messages", () => {
   it("默认聚合窗下立即返回 202，并把消息交给 ingress", async () => {
     const enqueue = vi.fn(() => ({ messageId: "message-9" }));
     const handleUserInput = vi.fn();
-    const app = createHttpApp(stubBot({
-      enqueue,
-      handleUserInput: handleUserInput as unknown as WebBot["kernel"]["handleUserInput"],
-    }));
+    const app = createHttpApp(
+      stubBot({
+        enqueue,
+        handleUserInput: handleUserInput as unknown as WebBot["kernel"]["handleUserInput"],
+      }),
+    );
     const response = await app.request("/api/sessions/s1/messages", {
       method: "POST",
       body: JSON.stringify({ text: "  你好  " }),
@@ -388,10 +395,12 @@ describe("POST /api/sessions/:id/messages", () => {
     const stance = { turnId: "turn-1", posture: "DIRECT" };
     const handleUserInput = vi.fn(async () => stance);
     const enqueue = vi.fn();
-    const app = createHttpApp(stubBot({
-      enqueue,
-      handleUserInput: handleUserInput as unknown as WebBot["kernel"]["handleUserInput"],
-    }));
+    const app = createHttpApp(
+      stubBot({
+        enqueue,
+        handleUserInput: handleUserInput as unknown as WebBot["kernel"]["handleUserInput"],
+      }),
+    );
     const response = await app.request("/api/sessions/s1/messages", {
       method: "POST",
       body: JSON.stringify({ text: "查一下金价", coalesceMs: 0 }),
@@ -416,11 +425,13 @@ describe("POST /api/sessions/:id/messages", () => {
     });
     expect(empty.status).toBe(400);
 
-    const failing = createHttpApp(stubBot({
-      handleUserInput: (async () => {
-        throw new Error("upstream down");
-      }) as unknown as WebBot["kernel"]["handleUserInput"],
-    }));
+    const failing = createHttpApp(
+      stubBot({
+        handleUserInput: (async () => {
+          throw new Error("upstream down");
+        }) as unknown as WebBot["kernel"]["handleUserInput"],
+      }),
+    );
     const response = await failing.request("/api/sessions/s1/messages", {
       method: "POST",
       body: JSON.stringify({ text: "hi", coalesceMs: 0 }),

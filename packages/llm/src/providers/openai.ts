@@ -3,4 +3,5 @@ import { OpenAICompatibleClient } from "./openai-compatible.js";
 
 export class OpenAIClient extends OpenAICompatibleClient {}
 
-export const openAIProvider: LlmProviderFactory = (configuration) => new OpenAIClient(configuration);
+export const openAIProvider: LlmProviderFactory = (configuration) =>
+  new OpenAIClient(configuration);

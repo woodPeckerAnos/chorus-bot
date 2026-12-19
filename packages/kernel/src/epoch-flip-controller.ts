@@ -1,111 +1,51 @@
-import { estimateCanvasTokens } from "@chorus-bot/contracts";
+/**
+ * 前台 Epoch 翻页控制器模块入口。
+ *
+ * `EpochFlipController` 管理已提交轮次、尾部 overlap、成本门控与在途翻页状态，并
+ * re-export 该模块的公开类型与默认值。配置、token 估算和门控评估位于
+ * `./epoch-flip/cost-gate.ts`，配置和结果类型位于 `./epoch-flip/types.ts`。
+ */
 import type { ConversationMessage } from "@chorus-bot/store";
+import {
+  evaluateEpochCostGate,
+  estimateTurnTokens,
+  resolveEpochFlipConfig,
+} from "./epoch-flip/cost-gate.js";
+import type {
+  CommitEpochFlipResult,
+  EpochCommittedTurn,
+  EpochCostGateEvaluation,
+  EpochFlipConfig,
+  EpochFlipConfigInput,
+  EpochFlipTriggerReason,
+  EpochSessionSnapshot,
+  InFlightEpochFlip,
+} from "./epoch-flip/types.js";
 
-/**
- * 前台 `recentTurns` Epoch 整块翻页默认物理参数（纯物理量纲，严格零语义规则）。
- */
-export const DEFAULT_EPOCH_FLIP_TURNS = 24;
-export const DEFAULT_EPOCH_FLIP_TOKENS = 12_000;
-export const DEFAULT_EPOCH_HARD_CEILING_TOKENS = 20_000;
-export const DEFAULT_EPOCH_OVERLAP_TURNS = 6;
-export const DEFAULT_EPOCH_COST_HORIZON_TURNS = 16;
-export const DEFAULT_CACHE_WRITE_READ_RATIO = 10;
-
-export interface EpochFlipConfig {
-  /** 触发翻页评估的最小累计轮数（默认 24）。 */
-  readonly epochFlipTurns: number;
-  /** 触发翻页评估的估算 Token 水位（复用零依赖 `estimateCanvasTokens`，默认 12000）。 */
-  readonly epochFlipTokens: number;
-  /** 物理硬天花板（触达即无条件放行翻页，绕过 Cost Gate，默认 20000）。 */
-  readonly epochHardCeilingTokens: number;
-  /** 翻页后保留的最近连续性桥接轮数（默认 6）。 */
-  readonly epochOverlapTurns: number;
-  /** 用于估算预期未来收益的对话视野 H（默认 16）。 */
-  readonly epochCostHorizonTurns: number;
-  /** 未命中/重写单价相对缓存命中读取单价的倍率（默认 10）。 */
-  readonly cacheWriteReadRatio: number;
-}
-
-export type EpochFlipConfigInput = Partial<EpochFlipConfig>;
-
-export interface EpochCommittedTurn {
-  readonly turnId: string;
-  readonly userText?: string;
-  readonly assistantText: string;
-  /** 复用零依赖 `estimateCanvasTokens` 计算的本轮物理 Token 估算值。 */
-  readonly estimatedTokens: number;
-  readonly committedSeq?: number;
-}
-
-export type EpochFlipTriggerReason =
-  | "cost_gate_passed"
-  | "hard_ceiling"
-  | "external_trigger";
-
-export type EpochFlipDecisionReason =
-  | EpochFlipTriggerReason
-  | "below_threshold"
-  | "insufficient_evictable_turns"
-  | "deferred_by_cost_gate"
-  | "flip_in_flight";
-
-/**
- * 纯物理 Cost Gate 数学门控单次评估结果（借鉴 SoL-Pi 缓存债务模型）：
- * - $S_{\text{evict}}$：翻页可释放的旧历史体积；
- * - $S_{\text{keep}}$：翻页后新 Epoch 保留的连续性桥接体积；
- * - $C_{\text{rewrite}} = S_{\text{keep}} \times \text{cacheWriteReadRatio}$：新 Epoch 首帧冷启动重写成本；
- * - $G_{\text{save}} = H \times S_{\text{evict}}$：未来 $H$ 轮预期省下的缓存读取成本；
- * - 常规放行条件：$G_{\text{save}} > C_{\text{rewrite}} + \text{unpaidCacheDebt}$。
- */
-export interface EpochCostGateEvaluation {
-  readonly shouldFlip: boolean;
-  readonly reason: EpochFlipDecisionReason;
-  readonly turnCount: number;
-  readonly totalTokens: number;
-  readonly evictableTurns: number;
-  readonly evictableTokens: number;
-  readonly keptOverlapTokens: number;
-  readonly rewriteCost: number;
-  readonly projectedSavings: number;
-  readonly unpaidCacheDebt: number;
-  readonly requiredThreshold: number;
-}
-
-export interface InFlightEpochFlip {
-  /** 发起翻页瞬间最后一条已提交轮次的 turnId，用于并发新消息隔离与防误裁。 */
-  readonly flipWatermarkTurnId: string;
-  readonly triggerReason: EpochFlipTriggerReason;
-  readonly evictableTurnsAtStart: number;
-  readonly evictableTokensAtStart: number;
-  readonly keptOverlapTokensAtStart: number;
-  readonly rewriteCostAtStart: number;
-  readonly startedAt: string;
-}
-
-export interface CommitEpochFlipResult {
-  readonly committed: boolean;
-  readonly epochIndex: number;
-  readonly evictedTurnIds: readonly string[];
-  readonly keptOverlapTurnIds: readonly string[];
-  readonly preservedPostWatermarkTurnIds: readonly string[];
-  readonly evictedTokens: number;
-  readonly keptOverlapTokens: number;
-  readonly addedCacheDebt: number;
-  readonly unpaidCacheDebt: number;
-}
-
-export interface EpochSessionSnapshot {
-  readonly sessionId: string;
-  readonly epochIndex: number;
-  readonly turnCount: number;
-  readonly totalTokens: number;
-  readonly unpaidCacheDebt: number;
-  readonly debtRepaymentPerTurn: number;
-  readonly inFlightFlip?: InFlightEpochFlip;
-  readonly flipCount: number;
-  readonly deferredByCostGateCount: number;
-  readonly failedFlipCount: number;
-}
+export {
+  DEFAULT_CACHE_WRITE_READ_RATIO,
+  DEFAULT_EPOCH_COST_HORIZON_TURNS,
+  DEFAULT_EPOCH_FLIP_TOKENS,
+  DEFAULT_EPOCH_FLIP_TURNS,
+  DEFAULT_EPOCH_HARD_CEILING_TOKENS,
+  DEFAULT_EPOCH_OVERLAP_TURNS,
+} from "./epoch-flip/types.js";
+export {
+  evaluateEpochCostGate,
+  estimateTurnTokens,
+  resolveEpochFlipConfig,
+} from "./epoch-flip/cost-gate.js";
+export type {
+  CommitEpochFlipResult,
+  EpochCommittedTurn,
+  EpochCostGateEvaluation,
+  EpochFlipConfig,
+  EpochFlipConfigInput,
+  EpochFlipDecisionReason,
+  EpochFlipTriggerReason,
+  EpochSessionSnapshot,
+  InFlightEpochFlip,
+} from "./epoch-flip/types.js";
 
 interface MutableEpochSession {
   readonly sessionId: string;
@@ -119,194 +59,6 @@ interface MutableEpochSession {
   flipCount: number;
   deferredByCostGateCount: number;
   failedFlipCount: number;
-}
-
-export function resolveEpochFlipConfig(input?: EpochFlipConfigInput): EpochFlipConfig {
-  const epochFlipTurns = Math.max(1, Math.floor(input?.epochFlipTurns ?? DEFAULT_EPOCH_FLIP_TURNS));
-  const epochFlipTokens = Math.max(1, Math.floor(input?.epochFlipTokens ?? DEFAULT_EPOCH_FLIP_TOKENS));
-  const epochHardCeilingTokens = Math.max(
-    epochFlipTokens,
-    Math.floor(input?.epochHardCeilingTokens ?? DEFAULT_EPOCH_HARD_CEILING_TOKENS),
-  );
-  const epochOverlapTurns = Math.max(0, Math.floor(input?.epochOverlapTurns ?? DEFAULT_EPOCH_OVERLAP_TURNS));
-  const epochCostHorizonTurns = Math.max(
-    1,
-    Math.floor(input?.epochCostHorizonTurns ?? DEFAULT_EPOCH_COST_HORIZON_TURNS),
-  );
-  const cacheWriteReadRatio = Math.max(
-    0,
-    Number.isFinite(input?.cacheWriteReadRatio)
-      ? (input!.cacheWriteReadRatio as number)
-      : DEFAULT_CACHE_WRITE_READ_RATIO,
-  );
-  return Object.freeze({
-    epochFlipTurns,
-    epochFlipTokens,
-    epochHardCeilingTokens,
-    epochOverlapTurns,
-    epochCostHorizonTurns,
-    cacheWriteReadRatio,
-  });
-}
-
-/**
- * 计算单轮对话的物理估算 Token（复用零依赖 `estimateCanvasTokens`）。
- */
-export function estimateTurnTokens(userText: string | undefined, assistantText: string): number {
-  const userTokens = userText !== undefined && userText.length > 0 ? estimateCanvasTokens(userText) : 0;
-  const assistantTokens = assistantText.length > 0 ? estimateCanvasTokens(assistantText) : 0;
-  return userTokens + assistantTokens;
-}
-
-/**
- * 纯函数物理 Cost Gate 数学评估器（便于独立单测与确定性审计）。
- */
-export function evaluateEpochCostGate(input: {
-  readonly turns: readonly EpochCommittedTurn[];
-  readonly unpaidCacheDebt: number;
-  readonly config: EpochFlipConfig;
-  readonly inFlightFlip?: InFlightEpochFlip;
-  readonly forceExternalTrigger?: boolean;
-}): EpochCostGateEvaluation {
-  const turnCount = input.turns.length;
-  let totalTokens = 0;
-  for (const turn of input.turns) {
-    totalTokens += turn.estimatedTokens;
-  }
-
-  const keepCount = Math.min(turnCount, input.config.epochOverlapTurns);
-  const evictableTurns = Math.max(0, turnCount - keepCount);
-  let evictableTokens = 0;
-  for (let i = 0; i < evictableTurns; i += 1) {
-    evictableTokens += input.turns[i]!.estimatedTokens;
-  }
-  const keptOverlapTokens = Math.max(0, totalTokens - evictableTokens);
-
-  // 若无可释放旧历史（evictableTurns === 0），不会发生窗口平移与前缀冷启动重写。
-  const rewriteCost = evictableTurns > 0
-    ? keptOverlapTokens * input.config.cacheWriteReadRatio
-    : 0;
-  const projectedSavings = input.config.epochCostHorizonTurns * evictableTokens;
-  const unpaidCacheDebt = Math.max(0, input.unpaidCacheDebt);
-  const requiredThreshold = rewriteCost + unpaidCacheDebt;
-
-  if (input.inFlightFlip !== undefined) {
-    return Object.freeze({
-      shouldFlip: false,
-      reason: "flip_in_flight",
-      turnCount,
-      totalTokens,
-      evictableTurns,
-      evictableTokens,
-      keptOverlapTokens,
-      rewriteCost,
-      projectedSavings,
-      unpaidCacheDebt,
-      requiredThreshold,
-    });
-  }
-
-  // 1. 外部显式触发（例如跨夜长静默边界）：只要存在已提交轮次即无条件放行。
-  if (input.forceExternalTrigger === true && turnCount > 0) {
-    return Object.freeze({
-      shouldFlip: true,
-      reason: "external_trigger",
-      turnCount,
-      totalTokens,
-      evictableTurns,
-      evictableTokens,
-      keptOverlapTokens,
-      rewriteCost,
-      projectedSavings,
-      unpaidCacheDebt,
-      requiredThreshold,
-    });
-  }
-
-  // 2. 物理硬天花板：触达 `epochHardCeilingTokens` 无条件放行，直接绕过 Cost Gate。
-  if (totalTokens >= input.config.epochHardCeilingTokens && turnCount > 0) {
-    return Object.freeze({
-      shouldFlip: true,
-      reason: "hard_ceiling",
-      turnCount,
-      totalTokens,
-      evictableTurns,
-      evictableTokens,
-      keptOverlapTokens,
-      rewriteCost,
-      projectedSavings,
-      unpaidCacheDebt,
-      requiredThreshold,
-    });
-  }
-
-  // 3. 尚未触及常规评估水位（轮数与 Token 均低于阈值）：保持当前 Epoch 不翻页。
-  const reachedEvalWatermark =
-    turnCount >= input.config.epochFlipTurns
-    || totalTokens >= input.config.epochFlipTokens;
-  if (!reachedEvalWatermark) {
-    return Object.freeze({
-      shouldFlip: false,
-      reason: "below_threshold",
-      turnCount,
-      totalTokens,
-      evictableTurns,
-      evictableTokens,
-      keptOverlapTokens,
-      rewriteCost,
-      projectedSavings,
-      unpaidCacheDebt,
-      requiredThreshold,
-    });
-  }
-
-  // 4. 虽达水位但不足以释放任何旧历史（例如总轮数 <= overlap）：无法通过翻页省出前缀。
-  if (evictableTurns === 0 || evictableTokens <= 0) {
-    return Object.freeze({
-      shouldFlip: false,
-      reason: "insufficient_evictable_turns",
-      turnCount,
-      totalTokens,
-      evictableTurns,
-      evictableTokens,
-      keptOverlapTokens,
-      rewriteCost,
-      projectedSavings,
-      unpaidCacheDebt,
-      requiredThreshold,
-    });
-  }
-
-  // 5. 纯物理 Cost Gate + 未偿缓存债务门控：仅当 G_save > C_rewrite + unpaidCacheDebt 时放行。
-  if (projectedSavings > requiredThreshold) {
-    return Object.freeze({
-      shouldFlip: true,
-      reason: "cost_gate_passed",
-      turnCount,
-      totalTokens,
-      evictableTurns,
-      evictableTokens,
-      keptOverlapTokens,
-      rewriteCost,
-      projectedSavings,
-      unpaidCacheDebt,
-      requiredThreshold,
-    });
-  }
-
-  return Object.freeze({
-    shouldFlip: false,
-    reason: "deferred_by_cost_gate",
-    turnCount,
-    totalTokens,
-    evictableTurns,
-    evictableTokens,
-    keptOverlapTokens,
-    rewriteCost,
-    projectedSavings,
-    unpaidCacheDebt,
-    requiredThreshold,
-  });
 }
 
 /**
@@ -364,9 +116,8 @@ export class EpochFlipController {
       delete session.pendingUser;
     }
 
-    const userText = input.userText !== undefined && input.userText.length > 0
-      ? input.userText
-      : undefined;
+    const userText =
+      input.userText !== undefined && input.userText.length > 0 ? input.userText : undefined;
     const entry: EpochCommittedTurn = Object.freeze({
       turnId: input.turnId,
       ...(userText !== undefined ? { userText } : {}),
@@ -508,9 +259,9 @@ export class EpochFlipController {
   public commitFlip(sessionId: string, watermarkTurnId: string): CommitEpochFlipResult {
     const session = this.#sessions.get(sessionId);
     if (
-      session === undefined
-      || session.inFlightFlip === undefined
-      || session.inFlightFlip.flipWatermarkTurnId !== watermarkTurnId
+      session === undefined ||
+      session.inFlightFlip === undefined ||
+      session.inFlightFlip.flipWatermarkTurnId !== watermarkTurnId
     ) {
       return Object.freeze({
         committed: false,
@@ -562,9 +313,8 @@ export class EpochFlipController {
     // 仅裁掉水位线之前超出 overlap 的旧历史；水位线后并发到达的新轮次 100% 完整保留。
     session.turns = [...keptOverlapTurns, ...postWatermark];
 
-    const addedCacheDebt = evictedTurns.length > 0
-      ? keptOverlapTokens * this.config.cacheWriteReadRatio
-      : 0;
+    const addedCacheDebt =
+      evictedTurns.length > 0 ? keptOverlapTokens * this.config.cacheWriteReadRatio : 0;
     if (addedCacheDebt > 0) {
       session.unpaidCacheDebt += addedCacheDebt;
     }
@@ -596,9 +346,9 @@ export class EpochFlipController {
   public abortFlip(sessionId: string, watermarkTurnId: string): boolean {
     const session = this.#sessions.get(sessionId);
     if (
-      session === undefined
-      || session.inFlightFlip === undefined
-      || session.inFlightFlip.flipWatermarkTurnId !== watermarkTurnId
+      session === undefined ||
+      session.inFlightFlip === undefined ||
+      session.inFlightFlip.flipWatermarkTurnId !== watermarkTurnId
     ) {
       return false;
     }

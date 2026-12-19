@@ -5,10 +5,7 @@ import {
   parseDomainEvent,
   serializeDomainEvent,
 } from "./domain-event-codec.js";
-import type {
-  ConversationMessage,
-  EventLogStore,
-} from "./interfaces.js";
+import type { ConversationMessage, EventLogStore } from "./interfaces.js";
 import { projectRecentTurns } from "./recent-turns.js";
 import {
   DOMAIN_EVENTS_INDEX_SQL,
@@ -38,11 +35,7 @@ function readSeqId(value: unknown): number {
     throw new Error("SQLite did not return the assigned event seqId");
   }
   const seqId = (value as Record<string, unknown>).seq_id;
-  if (
-    typeof seqId !== "number"
-    || !Number.isSafeInteger(seqId)
-    || seqId < 1
-  ) {
+  if (typeof seqId !== "number" || !Number.isSafeInteger(seqId) || seqId < 1) {
     throw new Error("SQLite returned an invalid event seqId");
   }
   return seqId;
@@ -57,9 +50,11 @@ function isDuplicateEventIdError(error: unknown): boolean {
   }
   const { errcode, message } = error as { errcode?: unknown; message?: unknown };
   // 优先用数值错误码；不同 Node 版本的文案可能微调，所以只把文案当兜底。
-  return errcode === SQLITE_CONSTRAINT_UNIQUE
-    || (typeof message === "string"
-      && message.includes("UNIQUE constraint failed: domain_events.event_id"));
+  return (
+    errcode === SQLITE_CONSTRAINT_UNIQUE ||
+    (typeof message === "string" &&
+      message.includes("UNIQUE constraint failed: domain_events.event_id"))
+  );
 }
 
 /** 未回填前的占位内容；事务提交前对其他连接不可见。 */
@@ -99,10 +94,9 @@ function migrateLegacyEvents(database: SqliteDatabase): void {
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `Failed to migrate the legacy domain_events table: ${reason}`,
-      { cause: error },
-    );
+    throw new Error(`Failed to migrate the legacy domain_events table: ${reason}`, {
+      cause: error,
+    });
   }
 }
 
@@ -164,27 +158,29 @@ export class SqliteEventLog implements EventLogStore {
     // 其他连接不可见，replay 永远不会读到它。
     let inserted: unknown;
     try {
-      inserted = this.#database.prepare(`
+      inserted = this.#database
+        .prepare(`
         INSERT INTO domain_events (
           event_id, session_id, event_type, payload_json, created_at
         )
         VALUES (?, ?, ?, ?, ?)
         RETURNING seq_id
-      `).get(
-        validated.eventId,
-        validated.sessionId,
-        validated.type,
-        PENDING_PAYLOAD,
-        validated.timestamp,
-      );
+      `)
+        .get(
+          validated.eventId,
+          validated.sessionId,
+          validated.type,
+          PENDING_PAYLOAD,
+          validated.timestamp,
+        );
     } catch (error) {
       if (isDuplicateEventIdError(error)) {
         // 重复 eventId 意味着调用方重试时没有换 id（或上游重复投递）。静默
         // 去重会吞掉一条真实事件，静默覆盖会改写历史，所以直接失败。
         throw new Error(
-          `Duplicate domain event id "${validated.eventId}" for session `
-            + `"${validated.sessionId}": the event log is append-only and `
-            + "never accepts the same eventId twice",
+          `Duplicate domain event id "${validated.eventId}" for session ` +
+            `"${validated.sessionId}": the event log is append-only and ` +
+            "never accepts the same eventId twice",
           { cause: error },
         );
       }
@@ -194,9 +190,11 @@ export class SqliteEventLog implements EventLogStore {
     const seqId = readSeqId(inserted);
     // 展开时最后写 seqId：调用方即使带着旧 seqId，也无法伪造日志顺序。
     const payload = serializeDomainEvent({ ...validated, seqId } as DomainEvent);
-    this.#database.prepare(`
+    this.#database
+      .prepare(`
       UPDATE domain_events SET payload_json = ? WHERE seq_id = ?
-    `).run(payload, seqId);
+    `)
+      .run(payload, seqId);
     return seqId;
   }
 
@@ -207,19 +205,18 @@ export class SqliteEventLog implements EventLogStore {
     return projectRecentTurns(await this.replay(sessionId), limit);
   }
 
-  public async replay(
-    sessionId: string,
-    fromSeqId = 0,
-  ): Promise<readonly DomainEvent[]> {
+  public async replay(sessionId: string, fromSeqId = 0): Promise<readonly DomainEvent[]> {
     // SQL 同时承担断点过滤与排序，而不是依赖插入或索引的自然返回顺序。
     // seq_id 是全局序号，同一 session 内也因而保留跨事件类型的因果顺序；
     // 断点本身已经消费，所以条件是严格的 seq_id > fromSeqId。
-    const rows = this.#database.prepare(`
+    const rows = this.#database
+      .prepare(`
       SELECT seq_id, payload_json
       FROM domain_events
       WHERE session_id = ? AND seq_id > ?
       ORDER BY seq_id ASC
-    `).all(sessionId, fromSeqId);
+    `)
+      .all(sessionId, fromSeqId);
 
     return rows.map((value) => {
       const row = readEventRow(value);

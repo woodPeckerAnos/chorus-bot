@@ -9,23 +9,27 @@ describe("LocalTsExecutor", () => {
   it("registers handlers, filters tools and canonicalizes progress/result ids", async () => {
     const executor = new LocalTsExecutor();
     const clues: WorkerStepUpdate[] = [];
-    executor.register("test-handler", async (input) => {
-      await input.onStepClue?.({
-        actionId: "forged",
-        capId: "forged",
-        status: "STEP_CLUE",
-        summary: "working",
-      });
-      return {
-        actionId: "forged",
-        capId: "forged",
-        status: "DONE",
-        summary: `echo:${String(input.args["text"])}`,
-      };
-    }, [
-      { name: "echo", description: "Echo", inputSchema: { type: "object" } },
-      { name: "secret", description: "Hidden", inputSchema: { type: "object" } },
-    ]);
+    executor.register(
+      "test-handler",
+      async (input) => {
+        await input.onStepClue?.({
+          actionId: "forged",
+          capId: "forged",
+          status: "STEP_CLUE",
+          summary: "working",
+        });
+        return {
+          actionId: "forged",
+          capId: "forged",
+          status: "DONE",
+          summary: `echo:${String(input.args["text"])}`,
+        };
+      },
+      [
+        { name: "echo", description: "Echo", inputSchema: { type: "object" } },
+        { name: "secret", description: "Hidden", inputSchema: { type: "object" } },
+      ],
+    );
     const spec = makeSpec("local.cap");
 
     expect(await executor.listToolSchemas(spec)).toEqual([
@@ -51,13 +55,15 @@ describe("LocalTsExecutor", () => {
       summary: "echo:hello",
     });
 
-    await expect(executor.execute({
-      actionId: "other",
-      spec,
-      toolName: "secret",
-      args: {},
-      signal: new AbortController().signal,
-    })).rejects.toThrow("allowedTools");
+    await expect(
+      executor.execute({
+        actionId: "other",
+        spec,
+        toolName: "secret",
+        args: {},
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow("allowedTools");
   });
 });
 

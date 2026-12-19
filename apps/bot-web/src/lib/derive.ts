@@ -76,8 +76,9 @@ export function deriveWorkerRows(
   }
 
   return [...rows.values()]
-    .filter((row): row is MutableRow & { status: WorkerStatus; startedAt: number } =>
-      row.status !== null && row.startedAt !== undefined,
+    .filter(
+      (row): row is MutableRow & { status: WorkerStatus; startedAt: number } =>
+        row.status !== null && row.startedAt !== undefined,
     )
     .sort((a, b) => a.startedAt - b.startedAt)
     .slice(-limit);

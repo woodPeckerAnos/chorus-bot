@@ -176,7 +176,9 @@ describe("MCP 降级与 idleTick Spark 推送 E2E", () => {
     expect(healthBody.capabilities.degraded).toBe(2);
 
     const capabilities = await app.request("/api/capabilities");
-    const capabilityBody = (await capabilities.json()) as { capabilities: Array<{ state: string }> };
+    const capabilityBody = (await capabilities.json()) as {
+      capabilities: Array<{ state: string }>;
+    };
     expect(capabilityBody.capabilities.map((item) => item.state)).toEqual([
       "HEALTHY",
       "DEGRADED",
@@ -194,24 +196,28 @@ describe("MCP 降级与 idleTick Spark 推送 E2E", () => {
       capabilitiesPath,
       dataDirectory,
       llm: testLlm({
-        onStructured: (request) => request.profile === "step0_fast"
-          ? {
-              posture: "BRIDGE",
-              intentNature: "EXPLICIT_TOOL_REQUEST",
-              actionsToSpawn: [{
-                actionId: "img-1",
-                capId: "stub_image",
-                intent: "画一张插画",
-                triggerEvidence: "画一张图",
-              }],
-            }
-          : { shouldRemember: false, category: "REJECTED", fact: "", evidenceQuote: "" },
+        onStructured: (request) =>
+          request.profile === "step0_fast"
+            ? {
+                posture: "BRIDGE",
+                intentNature: "EXPLICIT_TOOL_REQUEST",
+                actionsToSpawn: [
+                  {
+                    actionId: "img-1",
+                    capId: "stub_image",
+                    intent: "画一张插画",
+                    triggerEvidence: "画一张图",
+                  },
+                ],
+              }
+            : { shouldRemember: false, category: "REJECTED", fact: "", evidenceQuote: "" },
         onToolPlan: () => ({
           toolCalls: [{ id: "call-1", name: "generate_image", arguments: {} }],
         }),
-        onStreamChat: (request) => request.dynamicSystemContext?.includes("turnId=spark:") === true
-          ? ["插画好了，", "给你看看。"]
-          : ["我先接着聊，", "稍等。"],
+        onStreamChat: (request) =>
+          request.dynamicSystemContext?.includes("turnId=spark:") === true
+            ? ["插画好了，", "给你看看。"]
+            : ["我先接着聊，", "稍等。"],
       }),
       env: {},
       idleTickIntervalMs: 0,
@@ -226,7 +232,9 @@ describe("MCP 降级与 idleTick Spark 推送 E2E", () => {
       body: JSON.stringify({ text: "帮我画一张图", coalesceMs: 0 }),
     });
     expect(response.status).toBe(200);
-    expect(((await response.json()) as { stance: { posture: string } }).stance.posture).toBe("BRIDGE");
+    expect(((await response.json()) as { stance: { posture: string } }).stance.posture).toBe(
+      "BRIDGE",
+    );
 
     // 慢任务完成后，Spark 只带短 artifactUrl，Base64 不进入 MindState。
     const current = bot;
@@ -248,14 +256,19 @@ describe("MCP 降级与 idleTick Spark 推送 E2E", () => {
 
     // 等 BRIDGE 暖场说完，再让会话冷场超过阈值，驱动一次 idleTick。
     await waitUntil(async () =>
-      (await current.eventLog.replay(sessionId)).some((event) => event.type === "BOT_SPOKE"));
+      (await current.eventLog.replay(sessionId)).some((event) => event.type === "BOT_SPOKE"),
+    );
     await new Promise((resolve) => setTimeout(resolve, 80));
     await bot.runIdleTick();
 
-    await waitUntil(async () =>
-      (await current.eventLog.replay(sessionId)).filter((event) => event.type === "BOT_SPOKE").length >= 2);
-    const spoken = (await bot.eventLog.replay(sessionId))
-      .filter((event) => event.type === "BOT_SPOKE");
+    await waitUntil(
+      async () =>
+        (await current.eventLog.replay(sessionId)).filter((event) => event.type === "BOT_SPOKE")
+          .length >= 2,
+    );
+    const spoken = (await bot.eventLog.replay(sessionId)).filter(
+      (event) => event.type === "BOT_SPOKE",
+    );
     expect(spoken[1]?.type === "BOT_SPOKE" ? spoken[1].consumedSparkIds : []).toEqual([
       spark?.sparkId,
     ]);
@@ -264,8 +277,9 @@ describe("MCP 降级与 idleTick Spark 推送 E2E", () => {
     // 同一个 Spark 绝不重复播报。
     await bot.runIdleTick();
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect((await bot.eventLog.replay(sessionId))
-      .filter((event) => event.type === "BOT_SPOKE")).toHaveLength(2);
+    expect(
+      (await bot.eventLog.replay(sessionId)).filter((event) => event.type === "BOT_SPOKE"),
+    ).toHaveLength(2);
 
     // 刷新后不丢图：内核在消费 Spark 之前把产物地址固化进 BOT_SPOKE。
     expect(spoken[1]?.type === "BOT_SPOKE" ? spoken[1].artifactUrls : undefined).toEqual([

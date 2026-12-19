@@ -31,7 +31,7 @@ export function findInputByUserText(
   timeline: readonly TraceEvent[],
   userText: string,
 ): TraceEvent | undefined {
-  return timeline.find((event) =>
-    event.type === "INPUT_STARTED" && event.payload?.["userText"] === userText
+  return timeline.find(
+    (event) => event.type === "INPUT_STARTED" && event.payload?.["userText"] === userText,
   );
 }

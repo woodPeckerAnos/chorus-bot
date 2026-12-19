@@ -30,11 +30,7 @@ describe("TriggerScheduler manual ticks", () => {
     expect(callback).not.toHaveBeenCalled();
     now = 1_100;
     await scheduler.tick();
-    expect(callback).toHaveBeenCalledExactlyOnceWith(
-      "session-1",
-      "calendar",
-      { event: "standup" },
-    );
+    expect(callback).toHaveBeenCalledExactlyOnceWith("session-1", "calendar", { event: "standup" });
     expect(scheduler.listTriggers()).toEqual([]);
 
     await scheduler.tick(2_000);
@@ -60,11 +56,13 @@ describe("TriggerScheduler manual ticks", () => {
     await scheduler.tick(350);
     expect(callback).toHaveBeenCalledOnce();
     expect(callback).toHaveBeenCalledWith("session-recurring", "heartbeat", {});
-    expect(scheduler.listTriggers()[0]).toEqual(expect.objectContaining({
-      id: recurring.id,
-      dueAt: 400,
-      runCount: 1,
-    }));
+    expect(scheduler.listTriggers()[0]).toEqual(
+      expect.objectContaining({
+        id: recurring.id,
+        dueAt: 400,
+        runCount: 1,
+      }),
+    );
     await scheduler.tick(399);
     expect(callback).toHaveBeenCalledOnce();
     await scheduler.tick(400);
@@ -80,7 +78,9 @@ describe("TriggerScheduler manual ticks", () => {
     const callback = vi.fn((sessionId: string) => {
       if (sessionId === "bad") throw new Error("kernel unavailable");
     });
-    const scheduler = track(new TriggerScheduler(callback, { autoStart: false, now: () => 0, onError }));
+    const scheduler = track(
+      new TriggerScheduler(callback, { autoStart: false, now: () => 0, onError }),
+    );
     scheduler.register({ sessionId: "bad", source: "test" });
     scheduler.register({ sessionId: "good", source: "test" });
 
@@ -93,9 +93,12 @@ describe("TriggerScheduler manual ticks", () => {
 
   it("does not re-enter while an asynchronous callback is running", async () => {
     let release: (() => void) | undefined;
-    const callback = vi.fn(() => new Promise<void>((resolve) => {
-      release = resolve;
-    }));
+    const callback = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
     const scheduler = track(new TriggerScheduler(callback, { autoStart: false, now: () => 0 }));
     scheduler.register({ sessionId: "slow", source: "test" });
 
@@ -130,7 +133,11 @@ describe("TriggerScheduler timer lifecycle", () => {
     const scheduler = track(new TriggerScheduler(vi.fn(), { autoStart: false }));
     expect(() => scheduler.register({ sessionId: "", source: "test" })).toThrow(/sessionId/u);
     expect(() => scheduler.register({ sessionId: "s", source: "" })).toThrow(/source/u);
-    expect(() => scheduler.register({ sessionId: "s", source: "t", delayMs: -1 })).toThrow(RangeError);
-    expect(() => scheduler.register({ sessionId: "s", source: "t", intervalMs: 0 })).toThrow(RangeError);
+    expect(() => scheduler.register({ sessionId: "s", source: "t", delayMs: -1 })).toThrow(
+      RangeError,
+    );
+    expect(() => scheduler.register({ sessionId: "s", source: "t", intervalMs: 0 })).toThrow(
+      RangeError,
+    );
   });
 });

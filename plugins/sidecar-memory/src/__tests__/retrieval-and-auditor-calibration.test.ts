@@ -213,8 +213,8 @@ describe("MissRecallAuditor rawCosine floor + Top-1 margin & literal_fallback ra
   it("blocks all candidates when Top-1 rawCosine is below minCosineFloor (0.42)", async () => {
     const db = createTestDb();
     const store = createCosineControlledStore(db, {
-      "标记A": 0.41,
-      "标记B": 0.38,
+      标记A: 0.41,
+      标记B: 0.38,
     });
     const auditor = new MissRecallAuditor(db, store);
 
@@ -253,9 +253,9 @@ describe("MissRecallAuditor rawCosine floor + Top-1 margin & literal_fallback ra
   it("audits only Top-1 when 2nd and 3rd candidates exceed cosineMargin (0.05)", async () => {
     const db = createTestDb();
     const store = createCosineControlledStore(db, {
-      "标记主目标": 0.62,
-      "标记弱相关1": 0.54, // 差 0.08 > 0.05
-      "标记弱相关2": 0.48, // 差 0.14 > 0.05
+      标记主目标: 0.62,
+      标记弱相关1: 0.54, // 差 0.08 > 0.05
+      标记弱相关2: 0.48, // 差 0.14 > 0.05
     });
     const auditor = new MissRecallAuditor(db, store);
 
@@ -294,9 +294,9 @@ describe("MissRecallAuditor rawCosine floor + Top-1 margin & literal_fallback ra
   it("retains up to maxAuditsPerTurn (2) candidates when multiple nodes fall within cosineMargin (0.05)", async () => {
     const db = createTestDb();
     const store = createCosineControlledStore(db, {
-      "标记一": 0.60,
-      "标记二": 0.56, // 差 0.04 <= 0.05
-      "标记三": 0.55, // 差 0.05 <= 0.05，但受 maxAuditsPerTurn=2 截断
+      标记一: 0.6,
+      标记二: 0.56, // 差 0.04 <= 0.05
+      标记三: 0.55, // 差 0.05 <= 0.05，但受 maxAuditsPerTurn=2 截断
     });
     const auditor = new MissRecallAuditor(db, store);
 
@@ -332,8 +332,8 @@ describe("MissRecallAuditor rawCosine floor + Top-1 margin & literal_fallback ra
   it("excludes canvas-referenced and turn-recalled nodes before computing Top-1 margin", async () => {
     const db = createTestDb();
     const store = createCosineControlledStore(db, {
-      "已在画布": 0.85,
-      "真正漏检": 0.52,
+      已在画布: 0.85,
+      真正漏检: 0.52,
     });
     const auditor = new MissRecallAuditor(db, store);
 

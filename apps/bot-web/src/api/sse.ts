@@ -30,10 +30,7 @@ const WATCHDOG_INTERVAL_MS = 2_000;
  * 浏览器侧连接：此时流会一直停在“已连接”却再也收不到帧。因此以心跳为
  * 活性信号，超时即关闭并重新建立连接。返回关闭函数。
  */
-export function connectSessionStream(
-  sessionId: string,
-  handlers: StreamHandlers,
-): () => void {
+export function connectSessionStream(sessionId: string, handlers: StreamHandlers): () => void {
   const url = `/api/stream?sessionId=${encodeURIComponent(sessionId)}`;
   let source: EventSource | null = null;
   let lastHeartbeat = Date.now();

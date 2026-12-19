@@ -2,11 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import type {
-  ArtifactStore,
-  SaveArtifactInput,
-  StoredArtifact,
-} from "./interfaces.js";
+import type { ArtifactStore, SaveArtifactInput, StoredArtifact } from "./interfaces.js";
 import {
   ARTIFACTS_INDEX_SQL,
   ARTIFACTS_TABLE_SQL,
@@ -97,17 +93,13 @@ function requireNonEmpty(value: string, message: string): void {
  */
 function resolveExtension(mimeType: string, filenameHint: string | undefined): string {
   const normalizedMimeType = mimeType.split(";", 1)[0]?.trim().toLowerCase();
-  const mapped = normalizedMimeType === undefined
-    ? undefined
-    : MIME_EXTENSIONS[normalizedMimeType];
+  const mapped = normalizedMimeType === undefined ? undefined : MIME_EXTENSIONS[normalizedMimeType];
   if (mapped !== undefined) {
     return mapped;
   }
 
   if (filenameHint !== undefined) {
-    const extension = path
-      .extname(sanitizeArtifactFileName(filenameHint))
-      .toLowerCase();
+    const extension = path.extname(sanitizeArtifactFileName(filenameHint)).toLowerCase();
     if (extension.length > 1) {
       return extension;
     }
@@ -128,9 +120,11 @@ function readArtifactRow(value: unknown): { mimeType: string; filePath: string }
 }
 
 function isFileNotFound(error: unknown): boolean {
-  return typeof error === "object"
-    && error !== null
-    && (error as NodeJS.ErrnoException).code === "ENOENT";
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as NodeJS.ErrnoException).code === "ENOENT"
+  );
 }
 
 /**
@@ -144,14 +138,12 @@ function resolveInsideDirectory(directory: string, filePath: string): string {
   const resolved = path.resolve(directory, filePath);
   const relative = path.relative(directory, resolved);
   if (
-    relative.length === 0
-    || relative === ".."
-    || relative.startsWith(`..${path.sep}`)
-    || path.isAbsolute(relative)
+    relative.length === 0 ||
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
   ) {
-    throw new Error(
-      `Artifact file path "${filePath}" escapes the artifact directory`,
-    );
+    throw new Error(`Artifact file path "${filePath}" escapes the artifact directory`);
   }
   return resolved;
 }
@@ -176,8 +168,7 @@ export class LocalArtifactStore implements ArtifactStore {
     this.#directory = path.resolve(options.directory);
     this.#database = options.database;
     // 去掉结尾斜杠，拼接时统一成 <base>/<id>，避免出现 //。
-    this.#publicBaseUrl = (options.publicBaseUrl ?? DEFAULT_PUBLIC_BASE_URL)
-      .replace(/\/+$/g, "");
+    this.#publicBaseUrl = (options.publicBaseUrl ?? DEFAULT_PUBLIC_BASE_URL).replace(/\/+$/g, "");
 
     // 表已由 openChorusDatabase 建好时不再执行建表 DDL；索引语句本身幂等，
     // 始终补建，保证单表用法或手工建库的旧文件也有索引。
@@ -206,19 +197,21 @@ export class LocalArtifactStore implements ArtifactStore {
     try {
       // file_path 只存相对 directory 的文件名：目录被整体搬迁时索引仍然有效，
       // 也避免把宿主机的绝对路径写进数据库。
-      this.#database.prepare(`
+      this.#database
+        .prepare(`
         INSERT INTO artifacts (
           artifact_id, session_id, mime_type, file_path, byte_size, created_at
         )
         VALUES (?, ?, ?, ?, ?, ?)
-      `).run(
-        artifactId,
-        input.sessionId,
-        input.mimeType,
-        fileName,
-        input.bytes.byteLength,
-        new Date().toISOString(),
-      );
+      `)
+        .run(
+          artifactId,
+          input.sessionId,
+          input.mimeType,
+          fileName,
+          input.bytes.byteLength,
+          new Date().toISOString(),
+        );
     } catch (error) {
       // 索引写失败会让这个文件永远读不到（read 只认索引），因此尽力删除，
       // 避免目录里堆积孤儿文件；删除失败不能覆盖真正的错误。
@@ -242,11 +235,13 @@ export class LocalArtifactStore implements ArtifactStore {
       throw new TypeError(`Unsafe artifact id: ${JSON.stringify(artifactId)}`);
     }
 
-    const row = this.#database.prepare(`
+    const row = this.#database
+      .prepare(`
       SELECT mime_type, file_path
       FROM artifacts
       WHERE artifact_id = ?
-    `).get(artifactId);
+    `)
+      .get(artifactId);
     if (row === undefined) {
       return null;
     }

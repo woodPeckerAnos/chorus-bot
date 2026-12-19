@@ -20,11 +20,31 @@ const scenario: BenchmarkScenario = {
     msg("m5", "2026-01-01T00:00:00.200Z", 50, "按我之前雨夜的习惯来"),
   ],
   expectations: [
-    { messageId: "m1", handling: "HANDLE", posture: "HOLD", tool: "REQUIRED", capabilityIds: ["realtime_search"], workerProfile: "FAST" },
-    { messageId: "m2", handling: "HANDLE", posture: "DIRECT", expectedInterrupt: true, expectedCancel: true, tool: "FORBIDDEN" },
+    {
+      messageId: "m1",
+      handling: "HANDLE",
+      posture: "HOLD",
+      tool: "REQUIRED",
+      capabilityIds: ["realtime_search"],
+      workerProfile: "FAST",
+    },
+    {
+      messageId: "m2",
+      handling: "HANDLE",
+      posture: "DIRECT",
+      expectedInterrupt: true,
+      expectedCancel: true,
+      tool: "FORBIDDEN",
+    },
     { messageId: "m3", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN", remember: false },
     { messageId: "m4", handling: "IGNORE", tool: "FORBIDDEN", remember: false },
-    { messageId: "m5", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN", expectMemory: true },
+    {
+      messageId: "m5",
+      handling: "HANDLE",
+      posture: "DIRECT",
+      tool: "FORBIDDEN",
+      expectMemory: true,
+    },
   ],
 };
 
@@ -44,7 +64,9 @@ describe("Benchmark 回放冒烟", () => {
     });
     expect(run.errors).toEqual([]);
     expect(run.domainEvents.filter((event) => event.type === "STANCE_ISSUED")).toHaveLength(4);
-    expect(run.domainEvents.some((event) => event.type === "USER_SPOKE" && event.text === "[图片]")).toBe(false);
+    expect(
+      run.domainEvents.some((event) => event.type === "USER_SPOKE" && event.text === "[图片]"),
+    ).toBe(false);
     expect(run.timeline.filter((event) => event.type === "PREFETCH_FINISHED")).toHaveLength(4);
     const stances = run.domainEvents.filter((event) => event.type === "STANCE_ISSUED");
     expect(stances[1]?.type).toBe("STANCE_ISSUED");
@@ -54,8 +76,13 @@ describe("Benchmark 回放冒烟", () => {
       expect(stances[1].cancelledActionIds).toContain("m1:action");
     }
     expect(run.timeline.some((event) => event.type === "GATEWAY_ABORT")).toBe(true);
-    expect(run.timeline.some((event) => event.type === "TALKER_STARTED"
-      && (event.payload?.["stance"] as { posture?: string } | undefined)?.posture === "BRIDGE")).toBe(false);
+    expect(
+      run.timeline.some(
+        (event) =>
+          event.type === "TALKER_STARTED" &&
+          (event.payload?.["stance"] as { posture?: string } | undefined)?.posture === "BRIDGE",
+      ),
+    ).toBe(false);
     expect(run.finalMindState.verifiedFacts.join("\n")).not.toContain("受控检索结果");
   });
 
@@ -74,7 +101,9 @@ describe("Benchmark 回放冒烟", () => {
           senderRole: "bot",
         },
       ],
-      expectations: [{ messageId: "only", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN" }],
+      expectations: [
+        { messageId: "only", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN" },
+      ],
     };
     const run = await replayScenario(single, {
       configuration: {
@@ -90,7 +119,9 @@ describe("Benchmark 回放冒烟", () => {
     });
     const metrics = evaluateScenarioMetrics(run, evaluateRedlines(run));
     expect(run.errors).toEqual([]);
-    expect(run.timeline.filter((event) => event.type === "INPUT_FRAGMENT_RECEIVED")).toHaveLength(1);
+    expect(run.timeline.filter((event) => event.type === "INPUT_FRAGMENT_RECEIVED")).toHaveLength(
+      1,
+    );
     expect(run.timeline.filter((event) => event.type === "INPUT_STARTED")).toHaveLength(1);
     expect(metrics.coalesceWaitSamplesMs).toHaveLength(1);
     expect(metrics.coalesceWaitSamplesMs[0]).toBeGreaterThanOrEqual(850);
@@ -105,5 +136,14 @@ function msg(
   text: string,
   kind: "text" | "image" = "text",
 ) {
-  return { id, timestamp, deltaMs, senderId: "u1", senderRole: "target" as const, kind, text, address: "private" as const };
+  return {
+    id,
+    timestamp,
+    deltaMs,
+    senderId: "u1",
+    senderRole: "target" as const,
+    kind,
+    text,
+    address: "private" as const,
+  };
 }

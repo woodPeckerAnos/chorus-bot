@@ -21,9 +21,15 @@ describe("SilentKernel 侧车命名空间补丁", () => {
       eventLog,
       mindStates,
       registry,
-      step0: { decide: async () => { throw new Error("本测试不调用 Step0"); } },
+      step0: {
+        decide: async () => {
+          throw new Error("本测试不调用 Step0");
+        },
+      },
       orchestrator: {
-        spawnAction: async () => { throw new Error("本测试不调用慢核"); },
+        spawnAction: async () => {
+          throw new Error("本测试不调用慢核");
+        },
         cancelActions: async () => undefined,
       },
       sink: {

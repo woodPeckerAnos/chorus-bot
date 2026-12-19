@@ -24,7 +24,9 @@ export type FakeToolPlanHandler = (
   request: ToolPlanRequest,
 ) => ToolPlanResponse | Promise<ToolPlanResponse>;
 export type FakeStreamValue = string | readonly string[] | AsyncIterable<string>;
-export type FakeStreamHandler = (request: StreamChatRequest) => FakeStreamValue | Promise<FakeStreamValue>;
+export type FakeStreamHandler = (
+  request: StreamChatRequest,
+) => FakeStreamValue | Promise<FakeStreamValue>;
 export type FakeToolPlanEntry = ToolPlanResponse | FakeToolPlanHandler;
 export type FakeStreamEntry = FakeStreamValue | FakeStreamHandler;
 export type FakeEmbedValue = EmbedResponse | readonly (readonly number[])[];
@@ -113,7 +115,9 @@ export class FakeLlmClient implements LlmClient {
   private readonly onEmbed: FakeEmbedHandler | undefined;
   private readonly onRawRequestPayload: RawRequestPayloadObserver | undefined;
   private readonly onUsage: LlmUsageObserver | undefined;
-  private readonly usageResolver: ((request: LlmCompletionRequest) => LlmUsage | undefined) | undefined;
+  private readonly usageResolver:
+    | ((request: LlmCompletionRequest) => LlmUsage | undefined)
+    | undefined;
 
   readonly structuredRequests: AnyStructuredRequest[] = [];
   readonly toolPlanRequests: ToolPlanRequest[] = [];
@@ -232,13 +236,12 @@ export class FakeLlmClient implements LlmClient {
     } else {
       throw new LlmError("FakeLlmClient has no queued structured response.");
     }
-    const value = typeof entry === "function"
-      ? await (entry as FakeStructuredHandler)(request)
-      : entry;
+    const value =
+      typeof entry === "function" ? await (entry as FakeStructuredHandler)(request) : entry;
     throwIfAborted(request.signal);
     this.emitUsage(completionReq, false);
     // Fake 同样走 Zod，避免 E2E 因未校验的夹具而与真实 client 产生不同契约。
-    return await request.schema.parseAsync(value) as z.infer<T>;
+    return (await request.schema.parseAsync(value)) as z.infer<T>;
   }
 
   public async planToolCalls(request: ToolPlanRequest): Promise<ToolPlanResponse> {
@@ -339,7 +342,9 @@ export class FakeLlmClient implements LlmClient {
     if (!Array.isArray(value)) {
       return value as EmbedResponse;
     }
-    const embeddings = (value as readonly (readonly number[])[]).map((vector) => l2Normalize(vector));
+    const embeddings = (value as readonly (readonly number[])[]).map((vector) =>
+      l2Normalize(vector),
+    );
     return {
       embeddings,
       model: this.embedModel,

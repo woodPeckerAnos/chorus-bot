@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  MindStateSchema,
-  SparkItemSchema,
-  StanceFrameSchema,
-} from "../mind-state.js";
+import { MindStateSchema, SparkItemSchema, StanceFrameSchema } from "../mind-state.js";
 
 const validUpdatedAt = "2026-12-06T08:00:00.000Z";
 
@@ -37,15 +33,9 @@ describe("MindStateSchema", () => {
       updatedAt: validUpdatedAt,
     };
 
-    expect(
-      MindStateSchema.safeParse({ ...base, stateVersion: -1 }).success,
-    ).toBe(false);
-    expect(
-      MindStateSchema.safeParse({ ...base, stateVersion: 0.5 }).success,
-    ).toBe(false);
-    expect(
-      MindStateSchema.safeParse({ ...base, updatedAt: "not-a-date" }).success,
-    ).toBe(false);
+    expect(MindStateSchema.safeParse({ ...base, stateVersion: -1 }).success).toBe(false);
+    expect(MindStateSchema.safeParse({ ...base, stateVersion: 0.5 }).success).toBe(false);
+    expect(MindStateSchema.safeParse({ ...base, updatedAt: "not-a-date" }).success).toBe(false);
   });
 });
 
@@ -73,13 +63,9 @@ describe("StanceFrameSchema", () => {
   it("rejects unknown postures (including removed PREEMPT) and negative timeouts", () => {
     const base = { turnId: "turn-1", stateVersion: 0 };
 
-    expect(
-      StanceFrameSchema.safeParse({ ...base, posture: "UNKNOWN" }).success,
-    ).toBe(false);
+    expect(StanceFrameSchema.safeParse({ ...base, posture: "UNKNOWN" }).success).toBe(false);
     // 方案 A：PREEMPT 已从姿态枚举移除，打断由 interruptCurrentSpeech 正交表达。
-    expect(
-      StanceFrameSchema.safeParse({ ...base, posture: "PREEMPT" }).success,
-    ).toBe(false);
+    expect(StanceFrameSchema.safeParse({ ...base, posture: "PREEMPT" }).success).toBe(false);
     expect(
       StanceFrameSchema.safeParse({
         ...base,

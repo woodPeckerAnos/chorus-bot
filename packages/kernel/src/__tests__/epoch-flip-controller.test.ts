@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  EpochFlipController,
-  evaluateEpochCostGate,
-} from "../epoch-flip-controller.js";
+import { EpochFlipController, evaluateEpochCostGate } from "../epoch-flip-controller.js";
 
 /** 生成确定性长度的 ASCII 文本，使 `estimateCanvasTokens` 精确等于目标 token 数（4 ASCII = 1 token）。 */
 function asciiTokens(tokens: number): string {
@@ -84,10 +81,30 @@ describe("EpochFlipController (V2.2 前台 Epoch 整块翻页与 Cost Gate)", ()
     });
     const sid = "s-cost-defer";
 
-    ctrl.recordCommittedTurn({ sessionId: sid, turnId: "t1", userText: asciiTokens(50), assistantText: asciiTokens(50) });
-    ctrl.recordCommittedTurn({ sessionId: sid, turnId: "t2", userText: asciiTokens(50), assistantText: asciiTokens(50) });
-    ctrl.recordCommittedTurn({ sessionId: sid, turnId: "t3", userText: asciiTokens(250), assistantText: asciiTokens(250) });
-    ctrl.recordCommittedTurn({ sessionId: sid, turnId: "t4", userText: asciiTokens(250), assistantText: asciiTokens(250) });
+    ctrl.recordCommittedTurn({
+      sessionId: sid,
+      turnId: "t1",
+      userText: asciiTokens(50),
+      assistantText: asciiTokens(50),
+    });
+    ctrl.recordCommittedTurn({
+      sessionId: sid,
+      turnId: "t2",
+      userText: asciiTokens(50),
+      assistantText: asciiTokens(50),
+    });
+    ctrl.recordCommittedTurn({
+      sessionId: sid,
+      turnId: "t3",
+      userText: asciiTokens(250),
+      assistantText: asciiTokens(250),
+    });
+    ctrl.recordCommittedTurn({
+      sessionId: sid,
+      turnId: "t4",
+      userText: asciiTokens(250),
+      assistantText: asciiTokens(250),
+    });
 
     const evalRes = ctrl.evaluate(sid);
     expect(evalRes.shouldFlip).toBe(false);
@@ -132,12 +149,22 @@ describe("EpochFlipController (V2.2 前台 Epoch 整块翻页与 Cost Gate)", ()
 
     // 接下来第 5、6 轮：
     // t5 落账 -> 债务 2000 - 200 = 1800（窗口共 3 轮：t3,t4,t5）
-    ctrl.recordCommittedTurn({ sessionId: sid, turnId: "t5", userText: asciiTokens(50), assistantText: asciiTokens(50) });
+    ctrl.recordCommittedTurn({
+      sessionId: sid,
+      turnId: "t5",
+      userText: asciiTokens(50),
+      assistantText: asciiTokens(50),
+    });
     expect(ctrl.getSessionSnapshot(sid).unpaidCacheDebt).toBe(1800);
 
     // t6 落账 -> 债务 1800 - 200 = 1600（窗口共 4 轮：t3,t4,t5,t6）
     // 此时 evict=200, keep=200 => G_save=3200 <= C_rewrite(2000) + debt(1600) = 3600 -> 被未偿债务拦截！
-    ctrl.recordCommittedTurn({ sessionId: sid, turnId: "t6", userText: asciiTokens(50), assistantText: asciiTokens(50) });
+    ctrl.recordCommittedTurn({
+      sessionId: sid,
+      turnId: "t6",
+      userText: asciiTokens(50),
+      assistantText: asciiTokens(50),
+    });
     expect(ctrl.getSessionSnapshot(sid).unpaidCacheDebt).toBe(1600);
     const evalAtT6 = ctrl.evaluate(sid);
     expect(evalAtT6.shouldFlip).toBe(false);
@@ -146,7 +173,12 @@ describe("EpochFlipController (V2.2 前台 Epoch 整块翻页与 Cost Gate)", ()
 
     // t7 落账 -> 债务 1600 - 200 = 1400（窗口共 5 轮：t3..t7）
     // 此时 evict=300, keep=200 => G_save=4800 > C_rewrite(2000) + debt(1400) = 3400 -> 偿还后放行！
-    ctrl.recordCommittedTurn({ sessionId: sid, turnId: "t7", userText: asciiTokens(50), assistantText: asciiTokens(50) });
+    ctrl.recordCommittedTurn({
+      sessionId: sid,
+      turnId: "t7",
+      userText: asciiTokens(50),
+      assistantText: asciiTokens(50),
+    });
     expect(ctrl.getSessionSnapshot(sid).unpaidCacheDebt).toBe(1400);
     const evalAtT7 = ctrl.evaluate(sid);
     expect(evalAtT7.shouldFlip).toBe(true);
@@ -280,7 +312,13 @@ describe("EpochFlipController (V2.2 前台 Epoch 整块翻页与 Cost Gate)", ()
     const resFalse = await ctrl.runFlipTransaction(sid, async () => false);
     expect(resFalse.triggered).toBe(true);
     expect(resFalse.aborted).toBe(true);
-    expect(ctrl.getCommittedTurns(sid).map((t) => t.turnId)).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+    expect(ctrl.getCommittedTurns(sid).map((t) => t.turnId)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+    ]);
     expect(ctrl.getSessionSnapshot(sid).unpaidCacheDebt).toBe(0);
     expect(ctrl.getSessionSnapshot(sid).inFlightFlip).toBeUndefined();
     expect(ctrl.getSessionSnapshot(sid).failedFlipCount).toBe(1);
@@ -291,7 +329,13 @@ describe("EpochFlipController (V2.2 前台 Epoch 整块翻页与 Cost Gate)", ()
         throw new Error("Simulated fork timeout");
       }),
     ).rejects.toThrow("Simulated fork timeout");
-    expect(ctrl.getCommittedTurns(sid).map((t) => t.turnId)).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+    expect(ctrl.getCommittedTurns(sid).map((t) => t.turnId)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+    ]);
     expect(ctrl.getSessionSnapshot(sid).unpaidCacheDebt).toBe(0);
     expect(ctrl.getSessionSnapshot(sid).inFlightFlip).toBeUndefined();
     expect(ctrl.getSessionSnapshot(sid).failedFlipCount).toBe(2);

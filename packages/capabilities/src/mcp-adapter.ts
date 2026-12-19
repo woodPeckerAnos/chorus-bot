@@ -54,7 +54,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function processEnvironment(): Record<string, string> {
   return Object.fromEntries(
-    Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ),
   );
 }
 
@@ -95,7 +97,10 @@ export function mcpTransport(spec: CapabilityManifestItem): McpTransportConfig {
   return spec.transport;
 }
 
-export function toolSchemas(value: unknown, allowedTools: ReadonlySet<string>): readonly ToolJsonSchema[] {
+export function toolSchemas(
+  value: unknown,
+  allowedTools: ReadonlySet<string>,
+): readonly ToolJsonSchema[] {
   if (!isRecord(value) || !Array.isArray(value["tools"])) {
     throw new Error("MCP listTools returned an invalid result");
   }
@@ -110,11 +115,13 @@ export function toolSchemas(value: unknown, allowedTools: ReadonlySet<string>): 
     const inputSchema = isRecord(candidate["inputSchema"])
       ? structuredClone(candidate["inputSchema"])
       : { type: "object" };
-    return [{
-      name: candidate["name"],
-      description: typeof candidate["description"] === "string" ? candidate["description"] : "",
-      inputSchema,
-    }];
+    return [
+      {
+        name: candidate["name"],
+        description: typeof candidate["description"] === "string" ? candidate["description"] : "",
+        inputSchema,
+      },
+    ];
   });
 }
 
@@ -204,11 +211,9 @@ export class McpAdapter implements CapabilityExecutor {
     }
 
     const result = await this.#withClient(transport, input.signal, (client) =>
-      client.callTool(
-        { name: input.toolName, arguments: structuredClone(input.args) },
-        undefined,
-        { signal: input.signal },
-      ),
+      client.callTool({ name: input.toolName, arguments: structuredClone(input.args) }, undefined, {
+        signal: input.signal,
+      }),
     );
     const rawPayload = resultPayload(result);
     const summary = resultSummary(rawPayload);

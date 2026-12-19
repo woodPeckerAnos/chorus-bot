@@ -177,25 +177,23 @@ describe("CapabilityManifestItemSchema", () => {
       { projectionRule: { targetSlot: "verified_facts", maxSummaryChars: 0 } },
       { projectionRule: { targetSlot: "verified_facts", maxFactsRetained: 1.5 } },
     ]) {
-      expect(
-        CapabilityManifestItemSchema.safeParse({ ...validManifest, ...invalid }).success,
-      ).toBe(false);
+      expect(CapabilityManifestItemSchema.safeParse({ ...validManifest, ...invalid }).success).toBe(
+        false,
+      );
     }
   });
 });
 
 describe("resolveProbeTimeoutMs", () => {
-  const manifestFor = (
-    transport: Record<string, unknown>,
-    probeTimeoutMs?: number,
-  ) => CapabilityManifestItemSchema.parse({
-    ...validManifest,
-    transport,
-    executionPolicy: {
-      timeoutMs: 2_000,
-      ...(probeTimeoutMs === undefined ? {} : { probeTimeoutMs }),
-    },
-  });
+  const manifestFor = (transport: Record<string, unknown>, probeTimeoutMs?: number) =>
+    CapabilityManifestItemSchema.parse({
+      ...validManifest,
+      transport,
+      executionPolicy: {
+        timeoutMs: 2_000,
+        ...(probeTimeoutMs === undefined ? {} : { probeTimeoutMs }),
+      },
+    });
 
   it("按传输类型分档：远程 HTTP 8000ms，stdio 12000ms", () => {
     expect(DEFAULT_HTTP_PROBE_TIMEOUT_MS).toBe(8_000);

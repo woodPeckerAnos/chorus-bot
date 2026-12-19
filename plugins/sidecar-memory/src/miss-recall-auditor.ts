@@ -98,9 +98,10 @@ export class MissRecallAuditor {
     this.#now = options.now ?? (() => new Date());
     this.#minCosineFloor = options.minCosineFloor ?? DEFAULT_MISS_AUDIT_MIN_COSINE_FLOOR;
     this.#cosineMargin = options.cosineMargin ?? DEFAULT_MISS_AUDIT_COSINE_MARGIN;
-    this.#maxAuditsPerTurn = Math.max(1, Math.floor(
-      options.maxAuditsPerTurn ?? DEFAULT_MISS_AUDIT_MAX_PER_TURN,
-    ));
+    this.#maxAuditsPerTurn = Math.max(
+      1,
+      Math.floor(options.maxAuditsPerTurn ?? DEFAULT_MISS_AUDIT_MAX_PER_TURN),
+    );
     this.#literalScoreFloor = options.literalScoreFloor ?? DEFAULT_MISS_AUDIT_LITERAL_FLOOR;
     this.#literalTop1Ratio = options.literalTop1Ratio ?? DEFAULT_MISS_AUDIT_LITERAL_RATIO;
   }
@@ -117,7 +118,8 @@ export class MissRecallAuditor {
     readonly signal?: AbortSignal;
   }): Promise<readonly RecalledMemoryNode[]> {
     if (input.detectedSeq <= 1) return [];
-    const triggered = input.forceCheck === true || isCorrectionOrReminderUtterance(input.ownUtterance);
+    const triggered =
+      input.forceCheck === true || isCorrectionOrReminderUtterance(input.ownUtterance);
     if (!triggered) return [];
 
     const recallResult = await this.#coldStore.recall({
@@ -133,34 +135,37 @@ export class MissRecallAuditor {
     const recalledThisTurn = new Set(input.recalledNodeIdsInTurn);
 
     // 1. 排除已在当前画布引用或本轮已由显式 memory_recall 召回的节点。
-    const eligible = recallResult.nodes.filter((node) =>
-      !canvasRefs.has(node.nodeId) && !recalledThisTurn.has(node.nodeId),
+    const eligible = recallResult.nodes.filter(
+      (node) => !canvasRefs.has(node.nodeId) && !recalledThisTurn.has(node.nodeId),
     );
     if (eligible.length === 0) return [];
 
-    const missed = recallResult.mode === "hybrid_online"
-      ? this.#filterHybridCandidates(eligible)
-      : this.#filterLiteralFallbackCandidates(eligible);
+    const missed =
+      recallResult.mode === "hybrid_online"
+        ? this.#filterHybridCandidates(eligible)
+        : this.#filterLiteralFallbackCandidates(eligible);
     if (missed.length === 0) return [];
 
     const createdAt = this.#now().toISOString();
     this.#db.transaction(() => {
       for (const node of missed) {
-        this.#db.prepare(`
+        this.#db
+          .prepare(`
           INSERT INTO miss_recall_audits (
             audit_id, session_id, turn_id, detected_seq, user_correction_text,
             missed_node_id, retrieval_score, surfaced_to_canvas_agent, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-        `).run(
-          `audit_${randomUUID()}`,
-          input.sessionId,
-          input.turnId,
-          input.detectedSeq,
-          input.ownUtterance,
-          node.nodeId,
-          node.rawCosine ?? node.score,
-          createdAt,
-        );
+        `)
+          .run(
+            `audit_${randomUUID()}`,
+            input.sessionId,
+            input.turnId,
+            input.detectedSeq,
+            input.ownUtterance,
+            node.nodeId,
+            node.rawCosine ?? node.score,
+            createdAt,
+          );
       }
     });
 
@@ -174,8 +179,9 @@ export class MissRecallAuditor {
    */
   #filterHybridCandidates(eligible: readonly RecalledMemoryNode[]): readonly RecalledMemoryNode[] {
     const withCosine = eligible
-      .filter((node): node is RecalledMemoryNode & { readonly rawCosine: number } =>
-        typeof node.rawCosine === "number" && Number.isFinite(node.rawCosine),
+      .filter(
+        (node): node is RecalledMemoryNode & { readonly rawCosine: number } =>
+          typeof node.rawCosine === "number" && Number.isFinite(node.rawCosine),
       )
       .sort((left, right) => right.rawCosine - left.rawCosine);
 
@@ -186,9 +192,10 @@ export class MissRecallAuditor {
 
     const top1Cosine = top1.rawCosine;
     return withCosine
-      .filter((node) =>
-        node.rawCosine >= this.#minCosineFloor - FLOAT_EPSILON
-        && (top1Cosine - node.rawCosine) <= this.#cosineMargin + FLOAT_EPSILON,
+      .filter(
+        (node) =>
+          node.rawCosine >= this.#minCosineFloor - FLOAT_EPSILON &&
+          top1Cosine - node.rawCosine <= this.#cosineMargin + FLOAT_EPSILON,
       )
       .slice(0, this.#maxAuditsPerTurn);
   }
@@ -197,7 +204,9 @@ export class MissRecallAuditor {
    * `literal_fallback` 离线/无 Key 降级路径过滤：
    * 保留确定性字面分地板，并叠加相对 Top-1 分值比值过滤与单轮上限，确保 Mock/离线单测稳定无误报。
    */
-  #filterLiteralFallbackCandidates(eligible: readonly RecalledMemoryNode[]): readonly RecalledMemoryNode[] {
+  #filterLiteralFallbackCandidates(
+    eligible: readonly RecalledMemoryNode[],
+  ): readonly RecalledMemoryNode[] {
     const aboveFloor = [...eligible]
       .filter((node) => node.score >= this.#literalScoreFloor - FLOAT_EPSILON)
       .sort((left, right) => right.score - left.score);
@@ -212,23 +221,29 @@ export class MissRecallAuditor {
   }
 
   public listAudits(sessionId: string): readonly MissRecallAuditRecord[] {
-    const rows = this.#db.prepare(`
+    const rows = this.#db
+      .prepare(`
       SELECT audit_id, session_id, turn_id, detected_seq, user_correction_text,
              missed_node_id, retrieval_score, surfaced_to_canvas_agent, created_at
       FROM miss_recall_audits
       WHERE session_id = ?
       ORDER BY detected_seq DESC, rowid DESC
-    `).all(sessionId) as unknown as readonly AuditRow[];
-    return Object.freeze(rows.map((row) => Object.freeze({
-      auditId: row.audit_id,
-      sessionId: row.session_id,
-      turnId: row.turn_id,
-      detectedSeq: Number(row.detected_seq),
-      userCorrectionText: row.user_correction_text,
-      missedNodeId: row.missed_node_id,
-      retrievalScore: Number(row.retrieval_score),
-      surfacedToCanvasAgent: row.surfaced_to_canvas_agent === 1,
-      createdAt: row.created_at,
-    })));
+    `)
+      .all(sessionId) as unknown as readonly AuditRow[];
+    return Object.freeze(
+      rows.map((row) =>
+        Object.freeze({
+          auditId: row.audit_id,
+          sessionId: row.session_id,
+          turnId: row.turn_id,
+          detectedSeq: Number(row.detected_seq),
+          userCorrectionText: row.user_correction_text,
+          missedNodeId: row.missed_node_id,
+          retrievalScore: Number(row.retrieval_score),
+          surfacedToCanvasAgent: row.surfaced_to_canvas_agent === 1,
+          createdAt: row.created_at,
+        }),
+      ),
+    );
   }
 }

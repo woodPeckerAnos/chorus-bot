@@ -147,10 +147,7 @@ export type MemoryRecallPayload = z.infer<typeof MemoryRecallPayloadSchema>;
  * - `"sidecar_async"`：V2.1.3a 既有异构小模型异步旁路整理；
  * - `"talker_cache_safe_fork"`：V2.2 同模型 Cache-Safe Fork 全局整理（复用主 Talker 热前缀）。
  */
-export const ConsolidationStrategySchema = z.enum([
-  "sidecar_async",
-  "talker_cache_safe_fork",
-]);
+export const ConsolidationStrategySchema = z.enum(["sidecar_async", "talker_cache_safe_fork"]);
 export type ConsolidationStrategy = z.infer<typeof ConsolidationStrategySchema>;
 
 /**
@@ -159,14 +156,14 @@ export type ConsolidationStrategy = z.infer<typeof ConsolidationStrategySchema>;
  */
 function isCjkOrFullwidthCodePoint(cp: number): boolean {
   return (
-    (cp >= 0x3000 && cp <= 0x303f)
-    || (cp >= 0x3040 && cp <= 0x30ff)
-    || (cp >= 0x3400 && cp <= 0x4dbf)
-    || (cp >= 0x4e00 && cp <= 0x9fff)
-    || (cp >= 0xf900 && cp <= 0xfaff)
-    || (cp >= 0xfe30 && cp <= 0xfe4f)
-    || (cp >= 0xff00 && cp <= 0xffef)
-    || (cp >= 0x20000 && cp <= 0x2fa1f)
+    (cp >= 0x3000 && cp <= 0x303f) ||
+    (cp >= 0x3040 && cp <= 0x30ff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe4f) ||
+    (cp >= 0xff00 && cp <= 0xffef) ||
+    (cp >= 0x20000 && cp <= 0x2fa1f)
   );
 }
 

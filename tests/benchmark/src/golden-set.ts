@@ -3,9 +3,15 @@ import { fileURLToPath } from "node:url";
 import { parseGoldenJsonl, type BenchmarkScenario } from "./schema.js";
 import { applyReviewOverrides, parseReviewedJsonl, type ReviewOverride } from "./review.js";
 
-export const DEFAULT_GOLDEN_PATH = fileURLToPath(new URL("../golden/golden.jsonl", import.meta.url));
-export const DEFAULT_REVIEWED_PATH = fileURLToPath(new URL("../golden/reviewed.jsonl", import.meta.url));
-export const DEFAULT_REVIEW_SHEET_PATH = fileURLToPath(new URL("../golden/review-sheet.csv", import.meta.url));
+export const DEFAULT_GOLDEN_PATH = fileURLToPath(
+  new URL("../golden/golden.jsonl", import.meta.url),
+);
+export const DEFAULT_REVIEWED_PATH = fileURLToPath(
+  new URL("../golden/reviewed.jsonl", import.meta.url),
+);
+export const DEFAULT_REVIEW_SHEET_PATH = fileURLToPath(
+  new URL("../golden/review-sheet.csv", import.meta.url),
+);
 
 export interface GoldenSet {
   readonly scenarios: readonly BenchmarkScenario[];

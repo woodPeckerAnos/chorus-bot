@@ -15,7 +15,15 @@ const POSTURE_STYLE: Record<
   HOLD: { className: "border-gold-border bg-gold-bg text-gold-text", Icon: Hourglass },
 };
 
-function MetricPill({ label, value, warn }: { label: string; value: number | null; warn?: boolean }) {
+function MetricPill({
+  label,
+  value,
+  warn,
+}: {
+  label: string;
+  value: number | null;
+  warn?: boolean;
+}) {
   if (value === null) return null;
   return (
     <span
@@ -68,15 +76,15 @@ export function MicroLabels({ turnId }: { turnId: string | undefined }) {
             value={telemetry.prefetchMs}
             warn={telemetry.prefetchTimedOut}
           />
-          {telemetry.holdWaitMs > 0 && (
-            <MetricPill label="HOLD" value={telemetry.holdWaitMs} />
-          )}
+          {telemetry.holdWaitMs > 0 && <MetricPill label="HOLD" value={telemetry.holdWaitMs} />}
           {telemetry.step0FallbackUsed && (
             <span
               title={
                 step0Error === undefined
                   ? "Step 0 fell back to the deterministic DIRECT decision"
-                  : [step0Error.message, step0Error.detail].filter((part) => part !== undefined).join("\n")
+                  : [step0Error.message, step0Error.detail]
+                      .filter((part) => part !== undefined)
+                      .join("\n")
               }
               className="rounded-full border border-gold-border bg-gold-bg px-[10px] py-[4px] leading-[1.2] text-gold-text"
             >

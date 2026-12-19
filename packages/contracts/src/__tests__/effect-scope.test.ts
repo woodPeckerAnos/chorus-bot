@@ -1,10 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  EffectScope,
-  type DisposeErrorEntry,
-  type ScopeTimers,
-} from "../effect-scope.js";
+import { EffectScope, type DisposeErrorEntry, type ScopeTimers } from "../effect-scope.js";
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => {

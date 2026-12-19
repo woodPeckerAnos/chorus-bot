@@ -1,9 +1,7 @@
 import type { MindState, SparkItem, StanceFrame } from "@chorus-bot/contracts";
 import type { SpeechScheduler } from "../speech-gate.js";
 
-export function makeMindState(
-  overrides: Partial<MindState> = {},
-): MindState {
+export function makeMindState(overrides: Partial<MindState> = {}): MindState {
   return {
     sessionId: "session-1",
     stateVersion: 1,
@@ -19,9 +17,7 @@ export function makeMindState(
   };
 }
 
-export function makeStance(
-  overrides: Partial<StanceFrame> = {},
-): StanceFrame {
+export function makeStance(overrides: Partial<StanceFrame> = {}): StanceFrame {
   return {
     turnId: "turn-1",
     stateVersion: 1,
@@ -67,9 +63,7 @@ export class FakeScheduler implements SpeechScheduler {
   }
 
   public runNext(): void {
-    const first = this.callbacks.entries().next().value as
-      | [number, ScheduledCallback]
-      | undefined;
+    const first = this.callbacks.entries().next().value as [number, ScheduledCallback] | undefined;
     if (first === undefined) {
       return;
     }

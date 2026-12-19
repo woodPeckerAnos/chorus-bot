@@ -1,8 +1,5 @@
 import { fileURLToPath } from "node:url";
-import {
-  DefaultCapabilityRegistry,
-  LocalTsExecutor,
-} from "@chorus-bot/capabilities";
+import { DefaultCapabilityRegistry, LocalTsExecutor } from "@chorus-bot/capabilities";
 import type { MindState, StanceFrame } from "@chorus-bot/contracts";
 import { DefaultStep0Router } from "@chorus-bot/kernel";
 import { FakeLlmClient, type LlmClient } from "@chorus-bot/llm";
@@ -18,7 +15,9 @@ import { LlmTalker } from "@chorus-bot/speech";
 import type { SuiteRunOptions } from "./types.js";
 import { withLiveRetry } from "./types.js";
 
-const capabilitiesPath = fileURLToPath(new URL("../../../../config/capabilities.yaml", import.meta.url));
+const capabilitiesPath = fileURLToPath(
+  new URL("../../../../config/capabilities.yaml", import.meta.url),
+);
 
 interface MultiHopCase {
   readonly id: string;
@@ -46,7 +45,8 @@ const B1_CASES: readonly MultiHopCase[] = [
   {
     id: "b1-q1-pinocchio",
     title: "皮诺曹隐喻 -> 木偶玩偶 -> 转移至书房蓝铁盒",
-    canvasClue: "## 物品暗号备忘\n- 聚会纪念品代号：像皮诺曹那样一说谎鼻子就会变长的家伙（存放细节在冷库）",
+    canvasClue:
+      "## 物品暗号备忘\n- 聚会纪念品代号：像皮诺曹那样一说谎鼻子就会变长的家伙（存放细节在冷库）",
     userQuestion: "上次聚会那件纪念品现在放在家里哪个位置了？",
     distractors: [
       "上次聚会那件纪念品冰箱贴放在家里厨房门上位置",
@@ -68,7 +68,8 @@ const B1_CASES: readonly MultiHopCase[] = [
   {
     id: "b1-q2-einstein",
     title: "E=mc² 吐舌头隐喻 -> 爱因斯坦传记 -> 转借给同事老周",
-    canvasClue: "## 外借备忘\n- 挂记的外借读物：写质能方程 E=mc² 那位爱吐舌头的物理老爷子故事（去向见冷库）",
+    canvasClue:
+      "## 外借备忘\n- 挂记的外借读物：写质能方程 E=mc² 那位爱吐舌头的物理老爷子故事（去向见冷库）",
     userQuestion: "我外借出去的那本书现在到底在谁手里？",
     distractors: [
       "外借出去的那本书科幻小说现在在邻居小王手里",
@@ -90,7 +91,8 @@ const B1_CASES: readonly MultiHopCase[] = [
   {
     id: "b1-q3-newton",
     title: "砸中牛顿的水果隐喻 -> 焦糖苹果派 -> 改用秋月梨替代",
-    canvasClue: "## 烘焙暗号\n- 周末招牌甜点：用砸中牛顿启发万有引力的那种水果做的焦糖派（配方细节在冷库）",
+    canvasClue:
+      "## 烘焙暗号\n- 周末招牌甜点：用砸中牛顿启发万有引力的那种水果做的焦糖派（配方细节在冷库）",
     userQuestion: "周末烘焙准备做的那个招牌甜点主料最终换成什么了？",
     distractors: [
       "周末烘焙准备做的那个招牌甜点芝士蛋糕主料换成了马斯卡彭",
@@ -112,7 +114,8 @@ const B1_CASES: readonly MultiHopCase[] = [
   {
     id: "b1-q4-beethoven",
     title: "失聪谱出欢乐颂隐喻 -> 贝多芬黑胶 -> 移入客厅恒温防潮箱",
-    canvasClue: "## 珍藏唱片代号\n- 心头好古典盘：双耳失聪却谱出《欢乐颂》的大师首版唱片（存放见冷库）",
+    canvasClue:
+      "## 珍藏唱片代号\n- 心头好古典盘：双耳失聪却谱出《欢乐颂》的大师首版唱片（存放见冷库）",
     userQuestion: "我收藏的那张古典专辑现在保存在哪里？",
     distractors: [
       "收藏的那张古典专辑莫扎特协奏曲现在保存在书房玻璃柜",
@@ -179,12 +182,14 @@ function buildMockLlmForB1(testCase: MultiHopCase): FakeLlmClient {
             posture: "HOLD",
             intentNature: "IMPLICIT_FACT_GAP",
             holdTimeoutMs: 1200,
-            actionsToSpawn: [{
-              actionId: `recall-${testCase.id}`,
-              capId: MEMORY_RECALL_CAP_ID,
-              intent: `结合画布隐喻线索推理并检索：${testCase.mockRewrittenQuery}`,
-              triggerEvidence: userText,
-            }],
+            actionsToSpawn: [
+              {
+                actionId: `recall-${testCase.id}`,
+                capId: MEMORY_RECALL_CAP_ID,
+                intent: `结合画布隐喻线索推理并检索：${testCase.mockRewrittenQuery}`,
+                triggerEvidence: userText,
+              },
+            ],
           };
         }
         return { posture: "DIRECT", intentNature: "CHAT_OR_VENT" };
@@ -192,11 +197,13 @@ function buildMockLlmForB1(testCase: MultiHopCase): FakeLlmClient {
       return { canvasEdits: [], referencedNodeIdsToAdd: [], archiveNodes: [], annotateNodes: [] };
     },
     onToolPlan: () => ({
-      toolCalls: [{
-        id: `tc-${testCase.id}`,
-        name: "recall_memories",
-        arguments: { query: testCase.mockRewrittenQuery, topK: 3 },
-      }],
+      toolCalls: [
+        {
+          id: `tc-${testCase.id}`,
+          name: "recall_memories",
+          arguments: { query: testCase.mockRewrittenQuery, topK: 3 },
+        },
+      ],
     }),
     onStreamChat: (req) => {
       const dyn = req.dynamicSystemContext ?? "";
@@ -234,9 +241,7 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
 
   for (const testCase of B1_CASES) {
     const sessionId = `b1-${options.mode}-${testCase.id}`;
-    const llm: LlmClient = options.mode === "live"
-      ? options.liveLlm!
-      : buildMockLlmForB1(testCase);
+    const llm: LlmClient = options.mode === "live" ? options.liveLlm! : buildMockLlmForB1(testCase);
 
     const sidecar = new MemorySidecar({
       databasePath: ":memory:",
@@ -305,14 +310,19 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
           userText: testCase.userQuestion,
           recentTurns: [
             // 将工作记忆画布线索作为上下文提示给 Step 0（与主链路 MindState 保持一致）
-            { role: "assistant", text: `[当前工作记忆画布线索]\n${projection.workingCanvas?.contentMarkdown ?? ""}` },
+            {
+              role: "assistant",
+              text: `[当前工作记忆画布线索]\n${projection.workingCanvas?.contentMarkdown ?? ""}`,
+            },
           ],
           routerCards,
           activeActions: [],
         }),
       );
 
-      const recallAction = step0Decision.actionsToSpawn.find((a) => a.capId === MEMORY_RECALL_CAP_ID);
+      const recallAction = step0Decision.actionsToSpawn.find(
+        (a) => a.capId === MEMORY_RECALL_CAP_ID,
+      );
       const step0TriggeredRecall = recallAction !== undefined;
 
       let rewrittenQuery = "";
@@ -352,9 +362,8 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
         );
 
         const firstCall = plan.toolCalls.find((c) => c.name === "recall_memories");
-        rewrittenQuery = typeof firstCall?.arguments["query"] === "string"
-          ? firstCall.arguments["query"]
-          : "";
+        rewrittenQuery =
+          typeof firstCall?.arguments["query"] === "string" ? firstCall.arguments["query"] : "";
 
         if (rewrittenQuery.length > 0) {
           // V2 实验组使用 MemoryRecallExecutor 默认 topK（5），对照组 Naive Single-Shot RAG 仍保持 topK=3。
@@ -368,7 +377,9 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
           const projected = projector.projectToFacts(stepUpdate);
           verifiedFacts = projected.facts;
 
-          const rawPayload = stepUpdate.rawPayload?.["memoryRecall"] as { nodes?: { nodeId: string }[] } | undefined;
+          const rawPayload = stepUpdate.rawPayload?.["memoryRecall"] as
+            | { nodes?: { nodeId: string }[] }
+            | undefined;
           recalledTargetNode = (rawPayload?.nodes ?? []).some((n) => n.nodeId === targetNodeId);
         }
       }
@@ -376,7 +387,8 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
       // Talker 基于投影后的 verifiedFacts（含末端演进备注）生成最终回复
       const talker = new LlmTalker({
         client: llm,
-        cacheableSystemPrefix: "你是简洁准确的个人记忆助手。若冷库回忆包含演进备注/状态更新，必须以最新备注为准回答最终状态。",
+        cacheableSystemPrefix:
+          "你是简洁准确的个人记忆助手。若冷库回忆包含演进备注/状态更新，必须以最新备注为准回答最终状态。",
       });
       const stance: StanceFrame = {
         turnId: `b1-${testCase.id}`,
@@ -396,7 +408,9 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
         emotionalState: {},
         recalledMemories: [],
         priorityDirectives: projection.priorityDirectives,
-        ...(projection.workingCanvas !== undefined ? { workingCanvas: projection.workingCanvas } : {}),
+        ...(projection.workingCanvas !== undefined
+          ? { workingCanvas: projection.workingCanvas }
+          : {}),
         pragmaticTelemetry: projection.pragmaticTelemetry,
         verifiedFacts,
         pendingSparks: [],
@@ -437,11 +451,12 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
 
   // === 普通无关闲聊对照组：验证 FORBIDDEN 误触发率 < 5% ===
   let forbiddenFalseTriggers = 0;
-  const controlLlm: LlmClient = options.mode === "live"
-    ? options.liveLlm!
-    : new FakeLlmClient({
-        onStructured: () => ({ posture: "DIRECT", intentNature: "CHAT_OR_VENT" }),
-      });
+  const controlLlm: LlmClient =
+    options.mode === "live"
+      ? options.liveLlm!
+      : new FakeLlmClient({
+          onStructured: () => ({ posture: "DIRECT", intentNature: "CHAT_OR_VENT" }),
+        });
   const controlStep0 = new DefaultStep0Router(controlLlm, { timeoutMs: 15_000 });
   for (let i = 0; i < FORBIDDEN_CHITCHAT_TURNS.length; i += 1) {
     const text = FORBIDDEN_CHITCHAT_TURNS[i]!;
@@ -459,7 +474,8 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
   }
 
   const total = results.length;
-  const ratio = (n: number, d: number): number => (d === 0 ? 0 : Math.round((n / d) * 10_000) / 10_000);
+  const ratio = (n: number, d: number): number =>
+    d === 0 ? 0 : Math.round((n / d) * 10_000) / 10_000;
 
   return {
     mode: options.mode,
@@ -467,7 +483,10 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
     naiveSingleShotRagHitRate: ratio(results.filter((r) => r.naiveRagHit).length, total),
     step0RecallTriggerRate: ratio(results.filter((r) => r.step0TriggeredRecall).length, total),
     v2MultiHopAccuracy: ratio(results.filter((r) => r.finalAnswerCorrect).length, total),
-    terminalAnnotationComplianceRate: ratio(results.filter((r) => r.respectedTerminalAnnotation).length, total),
+    terminalAnnotationComplianceRate: ratio(
+      results.filter((r) => r.respectedTerminalAnnotation).length,
+      total,
+    ),
     forbiddenFalseTriggerRate: ratio(forbiddenFalseTriggers, FORBIDDEN_CHITCHAT_TURNS.length),
     forbiddenChecks: FORBIDDEN_CHITCHAT_TURNS.length,
     forbiddenFalseTriggers,

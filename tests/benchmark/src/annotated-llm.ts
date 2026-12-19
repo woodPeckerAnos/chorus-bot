@@ -1,6 +1,11 @@
 import { MindStateSchema, type MindState } from "@chorus-bot/contracts";
 import { tryFastPreFilter, type Step0Decision } from "@chorus-bot/kernel";
-import type { LlmClient, StreamChatRequest, ToolPlanRequest, ToolPlanResponse } from "@chorus-bot/llm";
+import type {
+  LlmClient,
+  StreamChatRequest,
+  ToolPlanRequest,
+  ToolPlanResponse,
+} from "@chorus-bot/llm";
 import { preprocessForMemory } from "@chorus-bot/plugin-memory";
 import type { ReplayItem } from "./timeline.js";
 import { logicalTurnText } from "./timeline.js";
@@ -42,7 +47,8 @@ export class AnnotatedLlmClient implements LlmClient {
     for (const item of handles) {
       const expectation = item.expectation;
       const message = item.messages.at(-1);
-      if (expectation === undefined || message === undefined) throw new Error("HANDLE 缺少标签或消息");
+      if (expectation === undefined || message === undefined)
+        throw new Error("HANDLE 缺少标签或消息");
       const actionId = `${message.id}:action`;
       const capId = expectation.capabilityIds?.[0];
       if (expectation.tool === "REQUIRED" && capId === undefined) {
@@ -52,7 +58,10 @@ export class AnnotatedLlmClient implements LlmClient {
       const ownUtterance = preprocessForMemory(userText).ownUtterance;
       const remember = expectation.remember !== false;
       const known = this.#rememberByUserText.get(ownUtterance);
-      this.#rememberByUserText.set(ownUtterance, known === undefined ? remember : known || remember);
+      this.#rememberByUserText.set(
+        ownUtterance,
+        known === undefined ? remember : known || remember,
+      );
 
       // 快筛是生产 Router 的确定性前置层，不是一次模型调用；标注桩必须消费
       // 同样的逻辑边界，不能把被短路的标签留在 FIFO 中伪装成模型输出。
@@ -68,7 +77,8 @@ export class AnnotatedLlmClient implements LlmClient {
         continue;
       }
       this.#expectedTexts.push(userText);
-      const profile = expectation.workerProfile ?? (capId === "creative_image_gen" ? "LONG" : "MEDIUM");
+      const profile =
+        expectation.workerProfile ?? (capId === "creative_image_gen" ? "LONG" : "MEDIUM");
       const intent = `${message.id}: ${expectation.note ?? userText.slice(0, 120)}`;
       const expectedCancel = expectation.expectedCancel === true;
       const cancelledIds = expectedCancel ? activeActions.map((action) => action.actionId) : [];
@@ -77,17 +87,21 @@ export class AnnotatedLlmClient implements LlmClient {
         this.#profilesByUserText.set(userText, profile);
       }
       // 真值表行 1/3：叫停/前台打断是 PURE_CANCEL；行 2：改口重做保留新动作。
-      const intentNature = expectation.tool === "REQUIRED"
-        ? "EXPLICIT_TOOL_REQUEST"
-        : expectedCancel || expectation.expectedInterrupt === true ? "PURE_CANCEL" : "CHAT_OR_VENT";
+      const intentNature =
+        expectation.tool === "REQUIRED"
+          ? "EXPLICIT_TOOL_REQUEST"
+          : expectedCancel || expectation.expectedInterrupt === true
+            ? "PURE_CANCEL"
+            : "CHAT_OR_VENT";
       this.#decisions.push({
         intentNature,
         posture: expectation.posture ?? "DIRECT",
         interruptCurrentSpeech: expectation.expectedInterrupt === true || cancelledIds.length > 0,
         holdTimeoutMs: expectation.posture === "HOLD" ? 1800 : 0,
-        actionsToSpawn: expectation.tool === "REQUIRED" && capId !== undefined
-          ? [{ actionId, capId, intent, triggerEvidence: userText }]
-          : [],
+        actionsToSpawn:
+          expectation.tool === "REQUIRED" && capId !== undefined
+            ? [{ actionId, capId, intent, triggerEvidence: userText }]
+            : [],
         actionsToCancel: cancelledIds,
         missingCapabilities: [],
         ...(expectation.note === undefined ? {} : { suggestedAngle: expectation.note }),
@@ -110,23 +124,28 @@ export class AnnotatedLlmClient implements LlmClient {
       const userText = readMemoryUserText(request.messages);
       const ownUtterance = preprocessForMemory(userText).ownUtterance;
       await sleep(0, request.signal);
-      const remember = ownUtterance.length > 0 && (this.#rememberByUserText.get(ownUtterance) ?? false);
-      return request.schema.parse(remember
-        ? {
-            canvasEdits: [{ op: "append", newText: `- ${ownUtterance.slice(0, 120)}` }],
-            referencedNodeIdsToAdd: [],
-            archiveNodes: [{
-              content: `用户：${ownUtterance}`.slice(0, 480),
-              evidenceQuote: ownUtterance,
-            }],
-            annotateNodes: [],
-          }
-        : {
-            canvasEdits: [],
-            referencedNodeIdsToAdd: [],
-            archiveNodes: [],
-            annotateNodes: [],
-          });
+      const remember =
+        ownUtterance.length > 0 && (this.#rememberByUserText.get(ownUtterance) ?? false);
+      return request.schema.parse(
+        remember
+          ? {
+              canvasEdits: [{ op: "append", newText: `- ${ownUtterance.slice(0, 120)}` }],
+              referencedNodeIdsToAdd: [],
+              archiveNodes: [
+                {
+                  content: `用户：${ownUtterance}`.slice(0, 480),
+                  evidenceQuote: ownUtterance,
+                },
+              ],
+              annotateNodes: [],
+            }
+          : {
+              canvasEdits: [],
+              referencedNodeIdsToAdd: [],
+              archiveNodes: [],
+              annotateNodes: [],
+            },
+      );
     }
     if (request.schemaName === "chorus_canvas_compaction") {
       await sleep(0, request.signal);
@@ -141,7 +160,9 @@ export class AnnotatedLlmClient implements LlmClient {
     const expected = this.#expectedTexts.shift();
     if (expected !== undefined && userText !== expected) {
       // 把决策放回队列无意义：直接失败能暴露聚合/顺序实现错误。
-      throw new Error(`Step 0 输入顺序不匹配：期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(userText)}`);
+      throw new Error(
+        `Step 0 输入顺序不匹配：期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(userText)}`,
+      );
     }
     await sleep(0, request.signal);
     return request.schema.parse(decision);
@@ -149,21 +170,25 @@ export class AnnotatedLlmClient implements LlmClient {
 
   public readonly planToolCalls: LlmClient["planToolCalls"] = async (request) => {
     const intent = request.messages.at(-1)?.content ?? "";
-    const historicalText = request.messages.slice(0, -1).reverse().find((message) =>
-      this.#profilesByUserText.has(message.content)
-    )?.content;
-    const profile = this.#profilesByIntent.get(intent)
-      ?? (historicalText === undefined ? undefined : this.#profilesByUserText.get(historicalText))
-      ?? "MEDIUM";
+    const historicalText = request.messages
+      .slice(0, -1)
+      .reverse()
+      .find((message) => this.#profilesByUserText.has(message.content))?.content;
+    const profile =
+      this.#profilesByIntent.get(intent) ??
+      (historicalText === undefined ? undefined : this.#profilesByUserText.get(historicalText)) ??
+      "MEDIUM";
     const tool = request.tools[0];
     if (tool === undefined) return { toolCalls: [], finalSummary: "没有可调用的已登记工具。" };
     await sleep(0, request.signal);
     return {
-      toolCalls: [{
-        id: `controlled-${profile}`,
-        name: tool.name,
-        arguments: { delayMs: WORKER_DELAY_MS[profile], benchmarkProfile: profile },
-      }],
+      toolCalls: [
+        {
+          id: `controlled-${profile}`,
+          name: tool.name,
+          arguments: { delayMs: WORKER_DELAY_MS[profile], benchmarkProfile: profile },
+        },
+      ],
     };
   };
 
@@ -176,16 +201,22 @@ export class AnnotatedLlmClient implements LlmClient {
       const interrupted = /interrupt=true/u.test(context);
       const mindState = readMindState(context);
       const latestUserText = request.messages.at(-1)?.content ?? "";
-      const spark = mindState?.pendingSparks.find((item) => !client.#spokenSparks.has(item.sparkId));
+      const spark = mindState?.pendingSparks.find(
+        (item) => !client.#spokenSparks.has(item.sparkId),
+      );
       // 事实 summary 可能只是模板、差异只在槽位值里；必须先按 MindState 水合再判断是否播报过，
       // 否则第二次检索会被当成“已经说过”，回放里就看不到完成补发。
       const slots = mindState?.passthroughSlots ?? {};
       const facts = (mindState?.verifiedFacts ?? []).map((item) => hydrateSlots(item, slots));
-      const fact = facts.find((item) => !item.includes("执行失败") && !client.#spokenFacts.has(item));
-      const failure = facts.find((item) => item.includes("执行失败") && !client.#spokenFacts.has(item));
+      const fact = facts.find(
+        (item) => !item.includes("执行失败") && !client.#spokenFacts.has(item),
+      );
+      const failure = facts.find(
+        (item) => item.includes("执行失败") && !client.#spokenFacts.has(item),
+      );
       const turnId = /turnId=([^;\s]+)/u.exec(context)?.[1] ?? "";
-      const isSparkTurn = turnId.startsWith("spark:")
-        || (spark !== undefined && latestUserText === spark.summary);
+      const isSparkTurn =
+        turnId.startsWith("spark:") || (spark !== undefined && latestUserText === spark.summary);
       const acknowledgements = ["好，我按这个来。", "嗯，收到。", "行，就按你说的。"] as const;
       let text: string;
       if (posture === "BRIDGE") {
@@ -207,11 +238,13 @@ export class AnnotatedLlmClient implements LlmClient {
         text = "刚才那项没拿到可确认的结果，先不硬编。";
         client.#spokenFacts.add(failure);
       } else if (/^[？?！!哈\s]+$/u.test(latestUserText)) {
-        text = latestUserText.includes("？") || latestUserText.includes("?")
-          ? "我在，你想接着问哪一部分？"
-          : "哈哈，确实。";
+        text =
+          latestUserText.includes("？") || latestUserText.includes("?")
+            ? "我在，你想接着问哪一部分？"
+            : "哈哈，确实。";
       } else {
-        text = acknowledgements[latestUserText.length % acknowledgements.length] ?? "好，我按这个来。";
+        text =
+          acknowledgements[latestUserText.length % acknowledgements.length] ?? "好，我按这个来。";
       }
       // 按标点分片、约 30ms/字流式输出：既让 OutputGuard 在句界逐段放行（TTFT 才有意义），
       // 也让“Bot 还没说完就被插话”的 abort/截断对账路径真正被走到。
@@ -251,8 +284,9 @@ export class PlannerOverrideClient implements LlmClient {
 }
 
 function hydrateSlots(text: string, slots: Readonly<Record<string, string>>): string {
-  return text.replace(/\{\{slot_([\w.]+)\}\}/gu, (match, name: string) =>
-    slots[name] ?? slots[`slot_${name}`] ?? match
+  return text.replace(
+    /\{\{slot_([\w.]+)\}\}/gu,
+    (match, name: string) => slots[name] ?? slots[`slot_${name}`] ?? match,
   );
 }
 
@@ -322,9 +356,13 @@ function sleep(delayMs: number, signal?: AbortSignal): Promise<void> {
   if (delayMs === 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const timer = setTimeout(resolve, delayMs);
-    signal?.addEventListener("abort", () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    }, { once: true });
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      },
+      { once: true },
+    );
   });
 }

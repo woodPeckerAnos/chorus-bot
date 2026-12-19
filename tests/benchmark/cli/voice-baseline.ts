@@ -45,10 +45,12 @@ function parseArgs(argv: readonly string[]): {
       format = next;
       i += 1;
     } else if (arg === "--help" || arg === "-h") {
-      console.log([
-        "用法：pnpm bench:voice -- --db <chorus.db> [--cues <cues.json>] [--session <id>] [--out-dir <dir>] [--format both|json|markdown]",
-        "或：  pnpm bench:voice -- --events <events.json> [--cues <cues.json>] [--out-dir <dir>]",
-      ].join("\n"));
+      console.log(
+        [
+          "用法：pnpm bench:voice -- --db <chorus.db> [--cues <cues.json>] [--session <id>] [--out-dir <dir>] [--format both|json|markdown]",
+          "或：  pnpm bench:voice -- --events <events.json> [--cues <cues.json>] [--out-dir <dir>]",
+        ].join("\n"),
+      );
       process.exit(0);
     }
   }

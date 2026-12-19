@@ -14,8 +14,7 @@ export interface DefaultResultProjectorOptions {
   readonly createSparkId?: (update: WorkerStepUpdate) => string;
 }
 
-const hasOwn = (value: object, key: PropertyKey): boolean =>
-  Object.prototype.hasOwnProperty.call(value, key);
+const hasOwn = (value: object, key: PropertyKey): boolean => Object.hasOwn(value, key);
 
 function readPath(payload: Readonly<Record<string, unknown>>, path: string): unknown {
   // 精确键优先，因而 payload 同时含有 "a.b" 字面键和 a.b 嵌套值时，结果
@@ -25,10 +24,13 @@ function readPath(payload: Readonly<Record<string, unknown>>, path: string): unk
   }
 
   const segments = path
-    .replaceAll(/\[\s*(?:"([^"]+)"|'([^']+)'|(\d+))\s*\]/g, (_match, double: string, single: string, index: string) => {
-      const segment = double ?? single ?? index;
-      return `.${segment}`;
-    })
+    .replaceAll(
+      /\[\s*(?:"([^"]+)"|'([^']+)'|(\d+))\s*\]/g,
+      (_match, double: string, single: string, index: string) => {
+        const segment = double ?? single ?? index;
+        return `.${segment}`;
+      },
+    )
     .split(".")
     .filter((segment) => segment.length > 0);
 
@@ -80,7 +82,11 @@ function stableJson(value: unknown): string | undefined {
       const result: Record<string, unknown> = {};
       for (const key of Object.keys(source).sort()) {
         const normalized = normalize(source[key]);
-        if (normalized !== undefined && typeof normalized !== "function" && typeof normalized !== "symbol") {
+        if (
+          normalized !== undefined &&
+          typeof normalized !== "function" &&
+          typeof normalized !== "symbol"
+        ) {
           Object.defineProperty(result, key, {
             value: normalized,
             enumerable: true,
@@ -133,7 +139,8 @@ export function limitSummary(summary: string, maxSummaryTokens: number): string 
 /** 硬字符截断的固定后缀；前端与测试都据此识别“内容未完整”。 */
 export const TRUNCATION_SUFFIX = "…（已截断）";
 
-const DATA_URL_SOURCE = "data:[a-zA-Z0-9][\\w.+-]*\\/[\\w.+-]+;base64,[A-Za-z0-9+/=]+(?:\\s+[A-Za-z0-9+/=]+)*";
+const DATA_URL_SOURCE =
+  "data:[a-zA-Z0-9][\\w.+-]*\\/[\\w.+-]+;base64,[A-Za-z0-9+/=]+(?:\\s+[A-Za-z0-9+/=]+)*";
 const LONG_BASE64_SOURCE = "(?:[A-Za-z0-9+/]{4}){64,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?";
 const HTML_BLOCK_SOURCE = "<(script|style)\\b[^>]*>[\\s\\S]*?<\\/\\1>";
 const HTML_TAG_SOURCE = "<\\/?[a-zA-Z][^>]{0,400}>";
@@ -183,9 +190,7 @@ function copyRule(rule: ProjectionRule): ProjectionRule {
   };
 }
 
-function isProjectionRule(
-  value: CapabilityManifestItem | ProjectionRule,
-): value is ProjectionRule {
+function isProjectionRule(value: CapabilityManifestItem | ProjectionRule): value is ProjectionRule {
   return !("projectionRule" in value);
 }
 
@@ -200,7 +205,8 @@ export class DefaultResultProjector implements ResultProjector {
   ) {
     this.#rule = copyRule(isProjectionRule(specOrRule) ? specOrRule : specOrRule.projectionRule);
     this.#now = options.now ?? (() => new Date());
-    this.#createSparkId = options.createSparkId ?? ((update) => `${update.capId}:${update.actionId}`);
+    this.#createSparkId =
+      options.createSparkId ?? ((update) => `${update.capId}:${update.actionId}`);
   }
 
   /** 清洗 → token 预算 → 硬字符上限；投影出的每条线索都必须是精简可读文本。 */
@@ -260,14 +266,14 @@ export class DefaultResultProjector implements ResultProjector {
     }
 
     const embeddedArtifactUrl = update.rawPayload?.["artifactUrl"];
-    const candidate = artifactUrl
-      ?? (this.#rule.storeArtifact && typeof embeddedArtifactUrl === "string"
+    const candidate =
+      artifactUrl ??
+      (this.#rule.storeArtifact && typeof embeddedArtifactUrl === "string"
         ? embeddedArtifactUrl
         : undefined);
     // 只有通过协议白名单的短链接才进入 Spark；其余一律不带 artifactUrl。
-    const resolvedArtifactUrl = candidate !== undefined && isAllowedArtifactUrl(candidate)
-      ? candidate
-      : undefined;
+    const resolvedArtifactUrl =
+      candidate !== undefined && isAllowedArtifactUrl(candidate) ? candidate : undefined;
 
     return {
       sparkId: this.#createSparkId(update),

@@ -5,10 +5,7 @@ import path from "node:path";
 import type { MindState } from "@chorus-bot/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  ConcurrencyError,
-  createInitialMindState,
-} from "../memory-state-store.js";
+import { ConcurrencyError, createInitialMindState } from "../memory-state-store.js";
 import { openChorusDatabase } from "../sqlite-database.js";
 import { SqliteMindStateStore } from "../sqlite-state-store.js";
 import { mindState } from "./fixtures.js";
@@ -54,8 +51,9 @@ describe("SqliteMindStateStore", () => {
     });
     expect(Date.parse(state.updatedAt)).not.toBeNaN();
     // 读取不存在的会话不能留下占位行，否则版本号会凭空从 1 开始。
-    expect(database.prepare("SELECT COUNT(*) AS count FROM mind_states").get())
-      .toMatchObject({ count: 0 });
+    expect(database.prepare("SELECT COUNT(*) AS count FROM mind_states").get()).toMatchObject({
+      count: 0,
+    });
 
     database.close();
   });
@@ -63,14 +61,22 @@ describe("SqliteMindStateStore", () => {
   it("stamps stateVersion and updatedAt on every successful update", async () => {
     const current = open();
 
-    const first = await current.update("session-1", (state) => ({
-      ...state,
-      verifiedFacts: [...state.verifiedFacts, "verified"],
-    }), 0);
-    const second = await current.update("session-1", (state) => ({
-      ...state,
-      verifiedFacts: [...state.verifiedFacts, "also verified"],
-    }), 1);
+    const first = await current.update(
+      "session-1",
+      (state) => ({
+        ...state,
+        verifiedFacts: [...state.verifiedFacts, "verified"],
+      }),
+      0,
+    );
+    const second = await current.update(
+      "session-1",
+      (state) => ({
+        ...state,
+        verifiedFacts: [...state.verifiedFacts, "also verified"],
+      }),
+      1,
+    );
 
     expect(first).toMatchObject({
       sessionId: "session-1",
@@ -120,22 +126,27 @@ describe("SqliteMindStateStore", () => {
       store = current;
       const before = await current.get("session-1");
 
-      await expect(current.update("session-1", () => {
-        throw new Error("updater failed");
-      })).rejects.toThrow("updater failed");
+      await expect(
+        current.update("session-1", () => {
+          throw new Error("updater failed");
+        }),
+      ).rejects.toThrow("updater failed");
 
       expect(await current.get("session-1")).toEqual(before);
-      expect(database.prepare("SELECT COUNT(*) AS count FROM mind_states").get())
-        .toMatchObject({ count: 0 });
+      expect(database.prepare("SELECT COUNT(*) AS count FROM mind_states").get()).toMatchObject({
+        count: 0,
+      });
 
       // 已提交的状态同样不能被失败的后续更新污染。
       const committed = await current.update("session-1", (state) => ({
         ...state,
         verifiedFacts: ["committed"],
       }));
-      await expect(current.update("session-1", () => {
-        throw new Error("updater failed again");
-      })).rejects.toThrow("updater failed again");
+      await expect(
+        current.update("session-1", () => {
+          throw new Error("updater failed again");
+        }),
+      ).rejects.toThrow("updater failed again");
 
       expect(await current.get("session-1")).toEqual(committed);
       expect(committed.stateVersion).toBe(1);
@@ -172,18 +183,24 @@ describe("SqliteMindStateStore", () => {
     const committed = await first.update("session-1", () => ({
       ...template,
       verifiedFacts: ["persisted"],
-      pendingSparks: [{
-        sparkId: "spark-1",
-        capId: "cap-1",
-        summary: "summary",
-        urgency: "INTERRUPT" as const,
-        createdAt: "2026-01-01T00:00:00.000Z",
-      }],
+      pendingSparks: [
+        {
+          sparkId: "spark-1",
+          capId: "cap-1",
+          summary: "summary",
+          urgency: "INTERRUPT" as const,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
     }));
-    const again = await first.update("session-1", (state) => ({
-      ...state,
-      recalledMemories: ["memory"],
-    }), committed.stateVersion);
+    const again = await first.update(
+      "session-1",
+      (state) => ({
+        ...state,
+        recalledMemories: ["memory"],
+      }),
+      committed.stateVersion,
+    );
     first.close();
     store = undefined;
 
@@ -212,7 +229,8 @@ describe("SqliteMindStateStore", () => {
     // 同一个事务里把版本号顶掉，模拟另一个写者抢先提交：随后带
     // state_version = 1 栅栏的 UPDATE 必须一行都改不到。
     const result = current.update("session-1", (state) => {
-      database.prepare("UPDATE mind_states SET state_version = 99 WHERE session_id = ?")
+      database
+        .prepare("UPDATE mind_states SET state_version = 99 WHERE session_id = ?")
         .run("session-1");
       return { ...state, verifiedFacts: ["must not commit"] };
     });
@@ -240,7 +258,7 @@ describe("SqliteMindStateStore", () => {
       VALUES (?, ?, ?, ?)
     `);
 
-    insert.run("broken", 0, "{\"sessionId\":\"broken\"}", "2026-01-01T00:00:00.000Z");
+    insert.run("broken", 0, '{"sessionId":"broken"}', "2026-01-01T00:00:00.000Z");
     await expect(current.get("broken")).rejects.toThrow();
 
     // 行键与快照里的 sessionId 对不上时同样必须报错，而不是读出一份错位状态。
@@ -250,9 +268,7 @@ describe("SqliteMindStateStore", () => {
       JSON.stringify({ ...mindState("other-session"), stateVersion: 1 }),
       "2026-01-01T00:00:00.000Z",
     );
-    await expect(current.get("mismatch")).rejects.toThrow(
-      "does not match row session",
-    );
+    await expect(current.get("mismatch")).rejects.toThrow("does not match row session");
 
     database.close();
   });

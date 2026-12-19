@@ -87,7 +87,7 @@ export class ModelRouter implements LlmClient {
   public getClient(profile: ModelProfile): LlmClient {
     const entry = this.profiles.get(profile);
     if (entry === undefined) {
-      throw new LlmError(`No LLM configuration registered for profile \"${profile}\".`);
+      throw new LlmError(`No LLM configuration registered for profile "${profile}".`);
     }
     if (entry.client !== undefined) {
       return entry.client;
@@ -96,7 +96,7 @@ export class ModelRouter implements LlmClient {
     const factory = this.providers.get(entry.configuration.provider);
     if (factory === undefined) {
       throw new LlmError(
-        `No provider \"${entry.configuration.provider}\" registered for profile \"${profile}\".`,
+        `No provider "${entry.configuration.provider}" registered for profile "${profile}".`,
       );
     }
     const profileObserver = entry.configuration.onRawRequestPayload;
@@ -148,15 +148,15 @@ export class ModelRouter implements LlmClient {
       return false;
     }
     if (entry.client !== undefined) {
-      return entry.client.isEmbeddingConfigured?.() ?? (entry.client.embed !== undefined);
+      return entry.client.isEmbeddingConfigured?.() ?? entry.client.embed !== undefined;
     }
     if (!this.providers.has(entry.configuration.provider)) {
       return false;
     }
     return (
-      entry.configuration.model.trim().length > 0
-      && entry.configuration.apiKey !== undefined
-      && entry.configuration.apiKey.trim().length > 0
+      entry.configuration.model.trim().length > 0 &&
+      entry.configuration.apiKey !== undefined &&
+      entry.configuration.apiKey.trim().length > 0
     );
   }
 

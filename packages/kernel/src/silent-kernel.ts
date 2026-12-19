@@ -20,12 +20,9 @@ export const Step0DecisionSchema = z.object({
   /** 本轮前台发言姿态：只决定怎么开口，不表达取消或打断（见 PREEMPT_SEMANTICS）。 */
   posture: PostureSchema,
   /** 意图性质，供确定性清洗层做硬约束：闲聊/纯叫停不得新规划动作。旧黄金标签可省略。 */
-  intentNature: z.enum([
-    "CHAT_OR_VENT",
-    "PURE_CANCEL",
-    "EXPLICIT_TOOL_REQUEST",
-    "IMPLICIT_FACT_GAP",
-  ]).default("CHAT_OR_VENT"),
+  intentNature: z
+    .enum(["CHAT_OR_VENT", "PURE_CANCEL", "EXPLICIT_TOOL_REQUEST", "IMPLICIT_FACT_GAP"])
+    .default("CHAT_OR_VENT"),
   /**
    * 前台发声打断信号，与 posture 正交：是否立即熔断当前活跃表达流。
    * 取消活跃任务（actionsToCancel 非空）时必须为 true，见 docs/PREEMPT_SEMANTICS.md。
@@ -49,7 +46,11 @@ export interface Step0Router {
   decide(params: {
     readonly userText: string;
     readonly recentTurns: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
-    readonly activeActions: readonly { readonly actionId: string; readonly capId: string; readonly intent: string }[];
+    readonly activeActions: readonly {
+      readonly actionId: string;
+      readonly capId: string;
+      readonly intent: string;
+    }[];
     readonly routerCards: readonly Tier1RouterCard[];
     /**
      * 已登记但当前不可用的能力（探活降级 / 缺密钥 / 已禁用）。

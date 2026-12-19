@@ -93,18 +93,25 @@ describe("OpenAICompatibleClient", () => {
         ],
       }),
     );
-    const client = new OpenAICompatibleClient({ model: "test-model", fetch: fetchMock as typeof fetch });
+    const client = new OpenAICompatibleClient({
+      model: "test-model",
+      fetch: fetchMock as typeof fetch,
+    });
 
-    await expect(client.generateStructured({
-      profile: "step0_fast",
-      systemPrompt: "Extract a city",
-      messages: [],
-      schema: z.object({ city: z.string() }),
-      schemaName: "City",
-    })).rejects.toBeInstanceOf(StructuredOutputError);
+    await expect(
+      client.generateStructured({
+        profile: "step0_fast",
+        systemPrompt: "Extract a city",
+        messages: [],
+        schema: z.object({ city: z.string() }),
+        schemaName: "City",
+      }),
+    ).rejects.toBeInstanceOf(StructuredOutputError);
     expect(fetchMock).toHaveBeenCalledOnce();
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(JSON.parse(init.body as string)).toMatchObject({ response_format: { type: "json_object" } });
+    expect(JSON.parse(init.body as string)).toMatchObject({
+      response_format: { type: "json_object" },
+    });
   });
 
   it("maps tool definitions and parses non-streaming tool calls", async () => {
@@ -127,7 +134,10 @@ describe("OpenAICompatibleClient", () => {
         ],
       }),
     );
-    const client = new OpenAICompatibleClient({ model: "planner", fetch: fetchMock as typeof fetch });
+    const client = new OpenAICompatibleClient({
+      model: "planner",
+      fetch: fetchMock as typeof fetch,
+    });
     const response = await client.planToolCalls({
       profile: "slow_planner",
       systemPrompt: "Plan tools",
@@ -142,9 +152,7 @@ describe("OpenAICompatibleClient", () => {
     });
     expect(response).toEqual({
       finalSummary: "Checking weather",
-      toolCalls: [
-        { id: "call-weather", name: "weather", arguments: { city: "Paris", days: 2 } },
-      ],
+      toolCalls: [{ id: "call-weather", name: "weather", arguments: { city: "Paris", days: 2 } }],
     });
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     const body = JSON.parse(init.body as string) as {
@@ -166,9 +174,17 @@ describe("OpenAICompatibleClient", () => {
     ].join("");
     const bytes = encoder.encode(wire);
     // 非协议边界切分，覆盖跨 chunk 的 JSON、CRLF 和 SSE 空行。
-    const chunks = [bytes.slice(0, 17), bytes.slice(17, 83), bytes.slice(83, 181), bytes.slice(181)];
+    const chunks = [
+      bytes.slice(0, 17),
+      bytes.slice(17, 83),
+      bytes.slice(83, 181),
+      bytes.slice(181),
+    ];
     const fetchMock = vi.fn(async () => streamResponse(chunks));
-    const client = new OpenAICompatibleClient({ model: "streamer", fetch: fetchMock as typeof fetch });
+    const client = new OpenAICompatibleClient({
+      model: "streamer",
+      fetch: fetchMock as typeof fetch,
+    });
     const events: LlmCompletionStreamEvent[] = [];
     for await (const event of client.streamCompletion(streamRequest)) {
       events.push(event);
@@ -217,7 +233,10 @@ describe("OpenAICompatibleClient", () => {
         ),
       ]),
     );
-    const client = new OpenAICompatibleClient({ model: "streamer", fetch: fetchMock as typeof fetch });
+    const client = new OpenAICompatibleClient({
+      model: "streamer",
+      fetch: fetchMock as typeof fetch,
+    });
     const chunks: string[] = [];
     for await (const chunk of client.streamChat(streamRequest)) {
       chunks.push(chunk);
@@ -241,9 +260,9 @@ describe("OpenAICompatibleClient", () => {
       fetch: (async () => new Response(body)) as typeof fetch,
     });
     const controller = new AbortController();
-    const iterator = client.streamChat({ ...streamRequest, signal: controller.signal })[
-      Symbol.asyncIterator
-    ]();
+    const iterator = client
+      .streamChat({ ...streamRequest, signal: controller.signal })
+      [Symbol.asyncIterator]();
     expect(await iterator.next()).toEqual({ done: false, value: "first" });
     const pending = iterator.next();
     controller.abort(new Error("stop streaming"));
@@ -254,10 +273,16 @@ describe("OpenAICompatibleClient", () => {
   it("includes HTTP status and response body in provider errors", async () => {
     const client = new OpenAICompatibleClient({
       model: "broken",
-      fetch: (async () => new Response("upstream detail", { status: 429, statusText: "Too Many" })) as typeof fetch,
+      fetch: (async () =>
+        new Response("upstream detail", { status: 429, statusText: "Too Many" })) as typeof fetch,
     });
     await expect(
-      client.planToolCalls({ profile: "slow_planner", systemPrompt: "plan", messages: [], tools: [] }),
+      client.planToolCalls({
+        profile: "slow_planner",
+        systemPrompt: "plan",
+        messages: [],
+        tools: [],
+      }),
     ).rejects.toMatchObject({ status: 429, responseBody: "upstream detail" });
   });
 

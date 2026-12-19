@@ -29,9 +29,12 @@ describe("artifactUrlsForEvent", () => {
 
   it("显式空数组不回退；无图 Spark 不产生多余项", () => {
     expect(
-      artifactUrlsForEvent({ artifactUrls: [], consumedSparkIds: ["spark-1"] }, {
-        "spark-1": "/api/artifacts/a1",
-      }),
+      artifactUrlsForEvent(
+        { artifactUrls: [], consumedSparkIds: ["spark-1"] },
+        {
+          "spark-1": "/api/artifacts/a1",
+        },
+      ),
     ).toEqual([]);
     expect(artifactUrlsForEvent({ consumedSparkIds: ["spark-1"] }, {})).toEqual([]);
   });

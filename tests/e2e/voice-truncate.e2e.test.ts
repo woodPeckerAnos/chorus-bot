@@ -9,9 +9,11 @@ describe("语音截断事后对账", () => {
       idlePushThresholdMs: 3000,
       // pushChunk 表示已交给 TTS，actualText 模拟真正出声仍有缓冲；打断时
       // 只有前 15 字已经播放，因此记忆绝不能按 TTS 队列或 Talker 草稿对账。
-      actualText: (_utteranceId, pushedText, interrupted) => interrupted ? pushedText.slice(0, 15) : pushedText,
+      actualText: (_utteranceId, pushedText, interrupted) =>
+        interrupted ? pushedText.slice(0, 15) : pushedText,
     });
-    const fullDraft = "这是一个用于验证语音打断后只对账真实播出内容的长句子。第二句包含未播出的私有草稿，不应进入记忆。第三句继续。";
+    const fullDraft =
+      "这是一个用于验证语音打断后只对账真实播出内容的长句子。第二句包含未播出的私有草稿，不应进入记忆。第三句继续。";
     const harness = await createHarness({
       gateway,
       decisions: [decision("DIRECT")],
@@ -60,7 +62,9 @@ describe("语音截断事后对账", () => {
         actualSpokenText: expected,
         wasInterrupted: true,
       });
-      expect(events.some((event) => event.type === "BOT_SPOKE" && event.actualSpokenText === fullDraft)).toBe(false);
+      expect(
+        events.some((event) => event.type === "BOT_SPOKE" && event.actualSpokenText === fullDraft),
+      ).toBe(false);
       expect(harness.errors).toEqual([]);
     } finally {
       await harness.dispose();

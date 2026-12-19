@@ -10,38 +10,17 @@ import {
   type LlmClient,
   type ModelProfile,
 } from "@chorus-bot/llm";
-import {
-  CostLedger,
-  CostTrackingLlmClient,
-  loadPricingTable,
-} from "./cost-ledger.js";
-import {
-  evaluateQaRecords,
-  runDualJudgeCrossCheck,
-} from "./evaluator.js";
-import {
-  ingestLocomoConversation,
-  resolveConversationCacheDbPath,
-} from "./ingestion-adapter.js";
-import {
-  loadLocomoDataset,
-  LocomoDatasetNotFoundError,
-  selectConversations,
-} from "./loader.js";
+import { CostLedger, CostTrackingLlmClient, loadPricingTable } from "./cost-ledger.js";
+import { evaluateQaRecords, runDualJudgeCrossCheck } from "./evaluator.js";
+import { ingestLocomoConversation, resolveConversationCacheDbPath } from "./ingestion-adapter.js";
+import { loadLocomoDataset, LocomoDatasetNotFoundError, selectConversations } from "./loader.js";
 import {
   buildReportFromArtifacts,
   formatLocomoReportMarkdown,
   writeLocomoReportBundle,
 } from "./reporter.js";
-import {
-  DEFAULT_RUN_A_TOP_K,
-  runConversationExperiment,
-} from "./runners.js";
-import type {
-  BenchmarkRunId,
-  ConsolidateMode,
-  ConversationRunArtifact,
-} from "./types.js";
+import { DEFAULT_RUN_A_TOP_K, runConversationExperiment } from "./runners.js";
+import type { BenchmarkRunId, ConsolidateMode, ConversationRunArtifact } from "./types.js";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const defaultCacheRoot = path.resolve(repoRoot, "tests/benchmark/locomo/.cache");
@@ -86,25 +65,27 @@ export function parseLocomoCliArgs(argv: readonly string[]): LocomoCliArgs {
     const next = argv[i + 1];
 
     if (arg === "--help" || arg === "-h") {
-      console.log([
-        "用法：pnpm bench:locomo -- [options]",
-        "",
-        "核心参数：",
-        "  --data <path>                 LoCoMo 数据集路径（默认 data/locomo10.json 或 LOCOMO_DATA_PATH）",
-        "  --runs 0,A,B                  要运行的对照组（默认 0,A,B）",
-        "  --conversations <N|ids>       前 N 段对话（如 2 跑 Pilot）或逗号分隔 sample_id 列表",
-        "  --sample-ids <ids>            逗号分隔的精确 sample_id 白名单（例如 conv-42,conv-47）",
-        "  --consolidate session|turn|epoch_fork  画布整理粒度：session（默认）、turn（every_n_turns）或 epoch_fork（V2.2 整段 Epoch 同模型整理）",
-        "  --resume                      启用 SQLite 建库与每对话 QA 产物断点续跑",
-        "  --dual-judge                  启用异构第二裁判对分层抽样 200 题交叉盲评（需配置 LOCOMO_SECONDARY_JUDGE_*）",
-        "  --out <dir>                   报告与原始工件输出目录",
-        "  --run-tag <tag>               本次实验标签（同时用于 SQLite 缓存隔离目录）",
-        "  --pricing <path>              自定义模型每百万 Token 单价 JSON",
-        "  --top-k <N>                   冷库检索 Top-K（Run A 与 Run B 均默认 8）",
-        "  --temperature <num>           QA 生成温度（默认 0）",
-        "  --concurrency <N>             单对话内 QA 并发度（默认 4）",
-        "  --skip-judge                  仅跑 QA 与 Token F1，跳过 LLM-as-a-Judge",
-      ].join("\n"));
+      console.log(
+        [
+          "用法：pnpm bench:locomo -- [options]",
+          "",
+          "核心参数：",
+          "  --data <path>                 LoCoMo 数据集路径（默认 data/locomo10.json 或 LOCOMO_DATA_PATH）",
+          "  --runs 0,A,B                  要运行的对照组（默认 0,A,B）",
+          "  --conversations <N|ids>       前 N 段对话（如 2 跑 Pilot）或逗号分隔 sample_id 列表",
+          "  --sample-ids <ids>            逗号分隔的精确 sample_id 白名单（例如 conv-42,conv-47）",
+          "  --consolidate session|turn|epoch_fork  画布整理粒度：session（默认）、turn（every_n_turns）或 epoch_fork（V2.2 整段 Epoch 同模型整理）",
+          "  --resume                      启用 SQLite 建库与每对话 QA 产物断点续跑",
+          "  --dual-judge                  启用异构第二裁判对分层抽样 200 题交叉盲评（需配置 LOCOMO_SECONDARY_JUDGE_*）",
+          "  --out <dir>                   报告与原始工件输出目录",
+          "  --run-tag <tag>               本次实验标签（同时用于 SQLite 缓存隔离目录）",
+          "  --pricing <path>              自定义模型每百万 Token 单价 JSON",
+          "  --top-k <N>                   冷库检索 Top-K（Run A 与 Run B 均默认 8）",
+          "  --temperature <num>           QA 生成温度（默认 0）",
+          "  --concurrency <N>             单对话内 QA 并发度（默认 4）",
+          "  --skip-judge                  仅跑 QA 与 Token F1，跳过 LLM-as-a-Judge",
+        ].join("\n"),
+      );
       process.exit(0);
     } else if (arg === "--data" && next !== undefined) {
       dataPath = next;
@@ -162,7 +143,8 @@ export function parseLocomoCliArgs(argv: readonly string[]): LocomoCliArgs {
     }
   }
 
-  const effectiveTag = runTag ?? `locomo-${consolidateMode}-${new Date().toISOString().slice(0, 10)}`;
+  const effectiveTag =
+    runTag ?? `locomo-${consolidateMode}-${new Date().toISOString().slice(0, 10)}`;
   const effectiveOutDir = outDir ?? path.join(defaultOutRoot, effectiveTag);
 
   return {
@@ -211,12 +193,13 @@ function parseSimpleModelsYaml(content: string): Record<string, Record<string, s
       const colonIdx = trimmed.indexOf(":");
       if (colonIdx <= 0) continue;
       const key = trimmed.slice(0, colonIdx).trim();
-      const rawVal = trimmed.slice(colonIdx + 1).trim().replace(/^["']|["']$/g, "");
+      const rawVal = trimmed
+        .slice(colonIdx + 1)
+        .trim()
+        .replace(/^["']|["']$/g, "");
       const num = Number(rawVal);
       profiles[currentProfile]![key] =
-        rawVal.length > 0 && Number.isFinite(num) && /^\d+(?:\.\d+)?$/.test(rawVal)
-          ? num
-          : rawVal;
+        rawVal.length > 0 && Number.isFinite(num) && /^\d+(?:\.\d+)?$/.test(rawVal) ? num : rawVal;
     }
   }
   return profiles;
@@ -239,7 +222,9 @@ async function createTrackedLiveRouter(ledger: CostLedger): Promise<{
     process.loadEnvFile(envPath);
   }
 
-  const configDirectory = path.resolve(process.env["CHORUS_CONFIG_DIR"] ?? path.resolve(repoRoot, "config"));
+  const configDirectory = path.resolve(
+    process.env["CHORUS_CONFIG_DIR"] ?? path.resolve(repoRoot, "config"),
+  );
   const modelsYamlPath = path.resolve(configDirectory, "models.yaml");
   const yamlProfiles = parseSimpleModelsYaml(readFileSync(modelsYamlPath, "utf8"));
 
@@ -261,7 +246,11 @@ async function createTrackedLiveRouter(ledger: CostLedger): Promise<{
 
   for (const profile of coreProfiles) {
     const raw = yamlProfiles[profile];
-    if (raw === undefined || typeof raw["provider"] !== "string" || typeof raw["model"] !== "string") {
+    if (
+      raw === undefined ||
+      typeof raw["provider"] !== "string" ||
+      typeof raw["model"] !== "string"
+    ) {
       throw new Error(`models.yaml 缺少有效档位 ${profile}。`);
     }
     const apiKeyEnv = typeof raw["apiKeyEnv"] === "string" ? raw["apiKeyEnv"] : undefined;
@@ -282,14 +271,16 @@ async function createTrackedLiveRouter(ledger: CostLedger): Promise<{
 
   // 注册 memory_embed 档位（优先读取 CHORUS_EMBED_MODEL，其次回退 models.yaml）。
   const yamlEmbed = yamlProfiles["memory_embed"];
-  const embedModel = process.env["CHORUS_EMBED_MODEL"]?.trim()
-    || (typeof yamlEmbed?.["model"] === "string" ? yamlEmbed["model"] : "");
+  const embedModel =
+    process.env["CHORUS_EMBED_MODEL"]?.trim() ||
+    (typeof yamlEmbed?.["model"] === "string" ? yamlEmbed["model"] : "");
   const embedApiKey = process.env["CHORUS_EMBED_API_KEY"]?.trim();
   const embedBaseUrl = process.env["CHORUS_EMBED_BASE_URL"]?.trim();
   const configuredEmbedModelName = embedModel || "none";
 
   if (embedModel.length > 0 && embedApiKey) {
-    const dimensions = typeof yamlEmbed?.["dimensions"] === "number" ? yamlEmbed["dimensions"] : undefined;
+    const dimensions =
+      typeof yamlEmbed?.["dimensions"] === "number" ? yamlEmbed["dimensions"] : undefined;
     router.registerProfile("memory_embed", {
       provider: "openai",
       model: embedModel,
@@ -307,11 +298,11 @@ async function createTrackedLiveRouter(ledger: CostLedger): Promise<{
   if (secondaryModel) {
     const secondaryProvider = process.env["LOCOMO_SECONDARY_JUDGE_PROVIDER"]?.trim() || "openai";
     const secondaryApiKey =
-      process.env["LOCOMO_SECONDARY_JUDGE_API_KEY"]?.trim()
-      || process.env["CHORUS_LLM_API_KEY"]?.trim();
+      process.env["LOCOMO_SECONDARY_JUDGE_API_KEY"]?.trim() ||
+      process.env["CHORUS_LLM_API_KEY"]?.trim();
     const secondaryBaseUrl =
-      process.env["LOCOMO_SECONDARY_JUDGE_BASE_URL"]?.trim()
-      || process.env["CHORUS_LLM_BASE_URL"]?.trim();
+      process.env["LOCOMO_SECONDARY_JUDGE_BASE_URL"]?.trim() ||
+      process.env["CHORUS_LLM_BASE_URL"]?.trim();
 
     const secRouter = new ModelRouter()
       .registerProvider("openai", openAIProvider)
@@ -360,7 +351,10 @@ async function main(): Promise<void> {
     throw error;
   }
 
-  const selectedSamples = selectConversations(dataset.samples, args.sampleIds ?? args.conversations);
+  const selectedSamples = selectConversations(
+    dataset.samples,
+    args.sampleIds ?? args.conversations,
+  );
   const pricingTable = loadPricingTable(args.pricingPath);
   const ledger = new CostLedger();
   const live = await createTrackedLiveRouter(ledger);
@@ -378,7 +372,9 @@ async function main(): Promise<void> {
         verifiedEmbedModel = probe.model.trim();
         ledger.recordEmbedModel(verifiedEmbedModel);
       }
-      console.log(`[locomo] 在线 Embedding 探活成功：model=${verifiedEmbedModel}, dim=${probe.dimensions}`);
+      console.log(
+        `[locomo] 在线 Embedding 探活成功：model=${verifiedEmbedModel}, dim=${probe.dimensions}`,
+      );
     } catch (error) {
       console.warn(
         `[locomo] 在线 Embedding 探活失败，将在检索时平滑降级字面模式：${error instanceof Error ? error.message : String(error)}`,
@@ -513,7 +509,9 @@ async function main(): Promise<void> {
     qaModel: live.qaModelName,
     embedModel: verifiedEmbedModel,
     primaryJudgeModel: live.primaryJudgeModelName,
-    ...(live.secondaryJudge !== undefined ? { secondaryJudgeModel: live.secondaryJudge.modelName } : {}),
+    ...(live.secondaryJudge !== undefined
+      ? { secondaryJudgeModel: live.secondaryJudge.modelName }
+      : {}),
     artifacts,
     pricingTable,
     ...(dualJudgeAgreement !== undefined ? { dualJudgeAgreement } : {}),
@@ -526,11 +524,13 @@ async function main(): Promise<void> {
   });
 
   console.log("\n" + formatLocomoReportMarkdown(report));
-  console.log(`\n[locomo] 工件已落盘：\n  - ${paths.reportMdPath}\n  - ${paths.reportJsonPath}\n  - ${paths.errorAutopsyPath}`);
+  console.log(
+    `\n[locomo] 工件已落盘：\n  - ${paths.reportMdPath}\n  - ${paths.reportJsonPath}\n  - ${paths.errorAutopsyPath}`,
+  );
 }
 
-const isDirectExecution = process.argv[1] !== undefined
-  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isDirectExecution =
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectExecution) {
   main().catch((error) => {

@@ -8,7 +8,14 @@ describe("Spark Queue", () => {
       decisions: [
         decision("BRIDGE", {
           intentNature: "EXPLICIT_TOOL_REQUEST",
-          actionsToSpawn: [{ actionId: "create-1", capId: "slow_create", intent: "画一幅雨夜插画", triggerEvidence: "画一幅雨夜插画" }],
+          actionsToSpawn: [
+            {
+              actionId: "create-1",
+              capId: "slow_create",
+              intent: "画一幅雨夜插画",
+              triggerEvidence: "画一幅雨夜插画",
+            },
+          ],
         }),
         decision("DIRECT"),
       ],
@@ -20,7 +27,9 @@ describe("Spark Queue", () => {
         userText: "画一幅雨夜插画。",
         modality: "text",
       });
-      await waitUntil(async () => (await harness.mindStates.get("spark-session")).pendingSparks.length === 1);
+      await waitUntil(
+        async () => (await harness.mindStates.get("spark-session")).pendingSparks.length === 1,
+      );
       await harness.sidecar.waitForCommit(1);
       expect(harness.talker.requests).toHaveLength(1);
       expect(harness.talker.requests[0]?.stance.posture).toBe("BRIDGE");
@@ -32,7 +41,9 @@ describe("Spark Queue", () => {
         modality: "text",
       });
       await harness.sidecar.waitForCommit(2);
-      await waitUntil(async () => (await harness.mindStates.get("spark-session")).pendingSparks.length === 0);
+      await waitUntil(
+        async () => (await harness.mindStates.get("spark-session")).pendingSparks.length === 0,
+      );
 
       const events = await harness.eventLog.replay("spark-session");
       const lastSpoke = events.filter((event) => event.type === "BOT_SPOKE").at(-1);

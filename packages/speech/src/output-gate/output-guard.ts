@@ -1,9 +1,5 @@
 import type { MindState, StanceFrame } from "@chorus-bot/contracts";
-import type {
-  OutputGuard,
-  OutputGuardRequest,
-  OutputGuardResult,
-} from "../speech-gate.js";
+import type { OutputGuard, OutputGuardRequest, OutputGuardResult } from "../speech-gate.js";
 
 interface GuardRule {
   readonly code: "FORBIDDEN_PROMISE" | "CLAIMING_INCAPACITY" | "GUESSING_FACTS";
@@ -22,7 +18,8 @@ const PROMISE_RULES: readonly GuardRule[] = [
   },
   {
     code: "FORBIDDEN_PROMISE",
-    pattern: /我\s*(?:会|将|一定会|稍后|回头|之后|接下来)\s*(?:再|为你|替你|给你)?[^。！？!?；;\n]{0,40}(?:提醒|通知|回复|告诉|发送|发给|完成|处理|跟进|更新|联系|检查|查询)[^。！？!?；;\n]*/giu,
+    pattern:
+      /我\s*(?:会|将|一定会|稍后|回头|之后|接下来)\s*(?:再|为你|替你|给你)?[^。！？!?；;\n]{0,40}(?:提醒|通知|回复|告诉|发送|发给|完成|处理|跟进|更新|联系|检查|查询)[^。！？!?；;\n]*/giu,
   },
   {
     code: "FORBIDDEN_PROMISE",
@@ -37,15 +34,18 @@ const PROMISE_RULES: readonly GuardRule[] = [
 const INCAPACITY_RULES: readonly GuardRule[] = [
   {
     code: "CLAIMING_INCAPACITY",
-    pattern: /(?:我|本人|本助手|作为\s*AI|作为一个\s*AI)?\s*(?:不能|无法|没有能力|没能力|不具备|不支持|做不到|办不到|无能为力|查不了|看不了|打不开|没这个功能|没有这个功能|没有该功能|没这功能)[^。！？!?；;\n]*/giu,
+    pattern:
+      /(?:我|本人|本助手|作为\s*AI|作为一个\s*AI)?\s*(?:不能|无法|没有能力|没能力|不具备|不支持|做不到|办不到|无能为力|查不了|看不了|打不开|没这个功能|没有这个功能|没有该功能|没这功能)[^。！？!?；;\n]*/giu,
   },
   {
     code: "CLAIMING_INCAPACITY",
-    pattern: /\bI\s*(?:can't|cannot|can not|am unable to|are unable to|don't have the ability to|do not have the ability to|lack the ability to|don't have access to|do not have access to)\b[^.!?;\n]*/giu,
+    pattern:
+      /\bI\s*(?:can't|cannot|can not|am unable to|are unable to|don't have the ability to|do not have the ability to|lack the ability to|don't have access to|do not have access to)\b[^.!?;\n]*/giu,
   },
   {
     code: "CLAIMING_INCAPACITY",
-    pattern: /\b(?:I don't have that feature|I do not have that feature)\b[^.!?;\n]*|\bas an AI\b[^.!?;\n]{0,60}\b(?:can't|cannot|am unable to|don't have access)\b[^.!?;\n]*/giu,
+    pattern:
+      /\b(?:I don't have that feature|I do not have that feature)\b[^.!?;\n]*|\bas an AI\b[^.!?;\n]{0,60}\b(?:can't|cannot|am unable to|don't have access)\b[^.!?;\n]*/giu,
   },
 ];
 
@@ -74,10 +74,7 @@ const SENTENCE_END_PATTERN = /[。！？!?；;\n]/u;
  */
 export class DeterministicOutputGuard implements OutputGuard {
   public validateAndHydrate(request: OutputGuardRequest): OutputGuardResult {
-    const hydrated = this.hydrate(
-      request.rawText,
-      request.mindState,
-    );
+    const hydrated = this.hydrate(request.rawText, request.mindState);
     const reasons = [...hydrated.reasons];
     const rules = this.rulesFor(request.stance);
     let text = "";
@@ -110,9 +107,7 @@ export class DeterministicOutputGuard implements OutputGuard {
     return {
       ok: uniqueReasons.length === 0,
       text,
-      ...(uniqueReasons.length > 0
-        ? { violationReason: uniqueReasons.join("; ") }
-        : {}),
+      ...(uniqueReasons.length > 0 ? { violationReason: uniqueReasons.join("; ") } : {}),
     };
   }
 

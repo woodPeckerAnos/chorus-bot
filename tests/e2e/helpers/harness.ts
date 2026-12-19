@@ -1,9 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { CognitiveSidecar } from "@chorus-bot/contracts";
-import {
-  DefaultCapabilityRegistry,
-  DefaultWorkerPool,
-} from "@chorus-bot/capabilities";
+import { DefaultCapabilityRegistry, DefaultWorkerPool } from "@chorus-bot/capabilities";
 import { SleepMockExecutor } from "@chorus-bot/capabilities/testing";
 import {
   DefaultSilentKernel,
@@ -13,16 +10,8 @@ import {
   type Step0Decision,
 } from "@chorus-bot/kernel";
 import { FakeLlmClient } from "@chorus-bot/llm";
-import {
-  DefaultSpeechGate,
-  LlmTalker,
-  type TalkerRequest,
-} from "@chorus-bot/speech";
-import {
-  MockChannelGateway,
-  MockTalker,
-  type MockTalkerHandler,
-} from "@chorus-bot/speech/testing";
+import { DefaultSpeechGate, LlmTalker, type TalkerRequest } from "@chorus-bot/speech";
+import { MockChannelGateway, MockTalker, type MockTalkerHandler } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
 
 const manifestPath = fileURLToPath(new URL("../fixtures/capabilities.yaml", import.meta.url));
@@ -39,7 +28,9 @@ export class RecordingSidecar implements CognitiveSidecar {
   public readonly prefetchInputs: string[] = [];
   private readonly waiters: Array<() => void> = [];
 
-  public async prefetch(input: Parameters<CognitiveSidecar["prefetch"]>[0]): Promise<readonly string[]> {
+  public async prefetch(
+    input: Parameters<CognitiveSidecar["prefetch"]>[0],
+  ): Promise<readonly string[]> {
     this.prefetchInputs.push(input.userText);
     return ["热记忆：用户偏好自然、简洁的回答。"];
   }
@@ -103,15 +94,16 @@ export async function createHarness(options: HarnessOptions) {
         inputSchema: { type: "object", properties: { delayMs: { type: "number" } } },
       },
     ],
-    receipt: ({ spec }) => spec.capId === "quick_search"
-      ? {
-          summary: "已确认实时价格 {{slot_price}}。",
-          rawPayload: { price: "584.20 CNY", sourceTime: "2026-12-06T16:00:00+08:00" },
-        }
-      : {
-          summary: "插画《雨夜和弦》已经完成。",
-          rawPayload: { artifactUrl: "memory://artifacts/rainy-chorus.png" },
-        },
+    receipt: ({ spec }) =>
+      spec.capId === "quick_search"
+        ? {
+            summary: "已确认实时价格 {{slot_price}}。",
+            rawPayload: { price: "584.20 CNY", sourceTime: "2026-12-06T16:00:00+08:00" },
+          }
+        : {
+            summary: "插画《雨夜和弦》已经完成。",
+            rawPayload: { artifactUrl: "memory://artifacts/rainy-chorus.png" },
+          },
   });
   registry.registerExecutor("local_ts", executor);
   const sidecar = new RecordingSidecar();
@@ -124,27 +116,29 @@ export async function createHarness(options: HarnessOptions) {
       const tool = request.tools[0];
       if (tool === undefined) throw new Error("E2E 未暴露预期工具。");
       return {
-        toolCalls: [{
-          id: `call-${request.tools.length}`,
-          name: tool.name,
-          arguments: { delayMs: options.workerDelayMs ?? 10 },
-        }],
+        toolCalls: [
+          {
+            id: `call-${request.tools.length}`,
+            name: tool.name,
+            arguments: { delayMs: options.workerDelayMs ?? 10 },
+          },
+        ],
       };
     },
     onStreamChat: () => ["确定性", "回答。"],
   });
 
-  const gateway = options.gateway ?? new MockChannelGateway({
-    modality: options.voice ? "voice" : "text",
-    idlePushThresholdMs: options.voice ? 3000 : 15_000,
-  });
+  const gateway =
+    options.gateway ??
+    new MockChannelGateway({
+      modality: options.voice ? "voice" : "text",
+      idlePushThresholdMs: options.voice ? 3000 : 15_000,
+    });
   const talker = new MockTalker([
     ...(options.talkerReplies ?? []),
     ...Array.from({ length: 20 }, () => defaultReply),
   ]);
-  const selectedTalker = options.useLlmTalker === true
-    ? new LlmTalker({ client: llm })
-    : talker;
+  const selectedTalker = options.useLlmTalker === true ? new LlmTalker({ client: llm }) : talker;
   const errors: unknown[] = [];
   let gate: DefaultSpeechGate;
   const sink: KernelEventSink = {

@@ -91,9 +91,8 @@ export class TriggerScheduler {
     if (spec.sessionId.trim().length === 0) throw new TypeError("sessionId must not be blank.");
     if (spec.source.trim().length === 0) throw new TypeError("source must not be blank.");
 
-    const intervalMs = spec.intervalMs === undefined
-      ? null
-      : finiteNumber(spec.intervalMs, 1, false);
+    const intervalMs =
+      spec.intervalMs === undefined ? null : finiteNumber(spec.intervalMs, 1, false);
     const defaultDelay = intervalMs ?? 0;
     const delayMs = finiteNumber(spec.delayMs, defaultDelay, true);
     const id = `trigger-${this.#nextId}`;
@@ -123,9 +122,11 @@ export class TriggerScheduler {
   }
 
   public listTriggers(): readonly TriggerSnapshot[] {
-    return Object.freeze([...this.#triggers.values()]
-      .sort((left, right) => left.dueAt - right.dueAt || left.id.localeCompare(right.id))
-      .map(toSnapshot));
+    return Object.freeze(
+      [...this.#triggers.values()]
+        .sort((left, right) => left.dueAt - right.dueAt || left.id.localeCompare(right.id))
+        .map(toSnapshot),
+    );
   }
 
   /** 启动自动 tick 是幂等操作；unref 避免调度器阻止 Node 进程自然退出。 */

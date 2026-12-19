@@ -16,11 +16,16 @@ export interface MemoryPreprocessResult {
 
 const COALESCED_HEADER = "用户连发多条，合并处理：";
 const QUOTE_OR_FORWARD = /^\[(?:引用(?:消息)?|转发消息)(?:[^\]\r\n]*)\]/u;
-const BOT_META_TOPIC = /(?:思考过程|思维链|推理过程|内心独白|话多|话少|啰嗦|啰唆|唠叨|废话|回复|回答|输出|提示词|提示语|prompt|token|字数|行数|篇幅|太长|过长|简短|简洁)/iu;
-const PERSONAL_FACT = /(?:我(?:是|叫|属|喜欢|偏爱|偏好|讨厌|来自|住在|常住|不吃|不喝|过敏|计划|准备|正在|生日)|我的(?:生日|家人|朋友|同事|对象|老公|老婆|住址|工作|职业|项目))/u;
-const DURABLE_INSTRUCTION = /(?:以后|今后|下次|从现在|往后|长期|持久|始终|每次|一律|默认|记住|牢记|保存下来|称呼我|叫我)/u;
-const STRONG_REPLY_RULE = /(?:必须|务必|不要|别|禁止|一律|控制在|限制在|保持在|改成|设为).{0,20}(?:回复|回答|输出|语气|格式|字数|行数|篇幅|思考过程|思维链)|(?:回复|回答|输出|语气|格式|字数|行数|篇幅|思考过程|思维链).{0,20}(?:必须|务必|不要|别|禁止|一律|控制在|限制在|保持在|改成|设为)/u;
-const DIRECT_STYLE_RULE = /(?:^|[\n。！？!?；;，,]\s*)(?:请|麻烦)?(?:省略|隐藏|关闭|开启)(?:思考过程|思维链|推理过程)|(?:请|麻烦).{0,12}(?:缩短|简化|控制|限制)(?:回复|回答|输出|篇幅|字数|行数)/u;
+const BOT_META_TOPIC =
+  /(?:思考过程|思维链|推理过程|内心独白|话多|话少|啰嗦|啰唆|唠叨|废话|回复|回答|输出|提示词|提示语|prompt|token|字数|行数|篇幅|太长|过长|简短|简洁)/iu;
+const PERSONAL_FACT =
+  /(?:我(?:是|叫|属|喜欢|偏爱|偏好|讨厌|来自|住在|常住|不吃|不喝|过敏|计划|准备|正在|生日)|我的(?:生日|家人|朋友|同事|对象|老公|老婆|住址|工作|职业|项目))/u;
+const DURABLE_INSTRUCTION =
+  /(?:以后|今后|下次|从现在|往后|长期|持久|始终|每次|一律|默认|记住|牢记|保存下来|称呼我|叫我)/u;
+const STRONG_REPLY_RULE =
+  /(?:必须|务必|不要|别|禁止|一律|控制在|限制在|保持在|改成|设为).{0,20}(?:回复|回答|输出|语气|格式|字数|行数|篇幅|思考过程|思维链)|(?:回复|回答|输出|语气|格式|字数|行数|篇幅|思考过程|思维链).{0,20}(?:必须|务必|不要|别|禁止|一律|控制在|限制在|保持在|改成|设为)/u;
+const DIRECT_STYLE_RULE =
+  /(?:^|[\n。！？!?；;，,]\s*)(?:请|麻烦)?(?:省略|隐藏|关闭|开启)(?:思考过程|思维链|推理过程)|(?:请|麻烦).{0,12}(?:缩短|简化|控制|限制)(?:回复|回答|输出|篇幅|字数|行数)/u;
 
 function effectiveCharacterCount(text: string): number {
   return (text.match(/[\p{Letter}\p{Number}]/gu) ?? []).length;
@@ -58,7 +63,8 @@ function separateLeadingQuote(text: string): { own: string; quoted: string } {
     const close = candidate.indexOf("</转发内容>");
     if (close < 0) return { own: "", quoted: candidate };
     const blockEnd = close + "</转发内容>".length;
-    const remainder = candidate.slice(blockEnd)
+    const remainder = candidate
+      .slice(blockEnd)
       .replace(/^\n（仅展开以上条目，其余未读入）(?=\n|$)/u, "");
     return { own: remainder.trim(), quoted: candidate.slice(0, blockEnd).trim() };
   }
@@ -72,18 +78,19 @@ function separateLeadingQuote(text: string): { own: string; quoted: string } {
 function isOnlyBotMetaDiscussion(text: string): boolean {
   if (!BOT_META_TOPIC.test(text) || PERSONAL_FACT.test(text)) return false;
   // 逗号也分句，避免“Bot 话多 + 我喜欢某物”被整体当成元讨论跳过。
-  const clauses = text.split(/[\n。！？!?；;，,]+/u)
+  const clauses = text
+    .split(/[\n。！？!?；;，,]+/u)
     .map((clause) => clause.trim())
     .filter((clause) => clause.length > 0);
-  return clauses.every((clause) =>
-    BOT_META_TOPIC.test(clause) || effectiveCharacterCount(clause) < 6
+  return clauses.every(
+    (clause) => BOT_META_TOPIC.test(clause) || effectiveCharacterCount(clause) < 6,
   );
 }
 
 function hasPersistentInstruction(text: string): boolean {
-  return DURABLE_INSTRUCTION.test(text)
-    || STRONG_REPLY_RULE.test(text)
-    || DIRECT_STYLE_RULE.test(text);
+  return (
+    DURABLE_INSTRUCTION.test(text) || STRONG_REPLY_RULE.test(text) || DIRECT_STYLE_RULE.test(text)
+  );
 }
 
 /** 长期记忆入口的通用清洗与低价值轮次拦截。原始文本仍由调用方另行逐字保存。 */
@@ -109,19 +116,44 @@ export function preprocessForMemory(raw: string): MemoryPreprocessResult {
  * 只忽略空白差异，不做大小写、标点或语义归一化；
  * 因此引用区、模型编造或改写后的句子都不能冒充用户原文证据。
  */
-export function verifyEvidenceAttribution(
-  evidenceQuote: string,
-  ownUtterance: string,
-): boolean {
+export function verifyEvidenceAttribution(evidenceQuote: string, ownUtterance: string): boolean {
   const evidence = evidenceQuote.replace(/\s+/gu, "");
   const source = ownUtterance.replace(/\s+/gu, "");
   return evidence.length > 0 && source.includes(evidence);
 }
 
 const STOP_WORDS = new Set([
-  "我们", "你们", "他们", "自己", "这个", "那个", "就是", "还是", "因为", "所以",
-  "已经", "可以", "没有", "什么", "怎么", "一个", "一些", "现在", "知道", "觉得",
-  "the", "and", "that", "this", "with", "have", "for", "you", "are", "was", "not",
+  "我们",
+  "你们",
+  "他们",
+  "自己",
+  "这个",
+  "那个",
+  "就是",
+  "还是",
+  "因为",
+  "所以",
+  "已经",
+  "可以",
+  "没有",
+  "什么",
+  "怎么",
+  "一个",
+  "一些",
+  "现在",
+  "知道",
+  "觉得",
+  "the",
+  "and",
+  "that",
+  "this",
+  "with",
+  "have",
+  "for",
+  "you",
+  "are",
+  "was",
+  "not",
 ]);
 
 function normalizeWhitespace(text: string): string {
@@ -141,14 +173,14 @@ export function truncateText(text: string, maximum: number): string {
  */
 function isCjkOrFullwidthCodePoint(cp: number): boolean {
   return (
-    (cp >= 0x3000 && cp <= 0x303f) // CJK 符号与标点（含全角空格、顿号、句号、书名号等）
-    || (cp >= 0x3040 && cp <= 0x30ff) // 日文假名
-    || (cp >= 0x3400 && cp <= 0x4dbf) // CJK 统一表意字符扩展 A
-    || (cp >= 0x4e00 && cp <= 0x9fff) // CJK 统一表意字符基本区
-    || (cp >= 0xf900 && cp <= 0xfaff) // CJK 兼容表意字符
-    || (cp >= 0xfe30 && cp <= 0xfe4f) // CJK 兼容形式标点
-    || (cp >= 0xff00 && cp <= 0xffef) // 全角 ASCII 与全角标点
-    || (cp >= 0x20000 && cp <= 0x2fa1f) // CJK 统一表意字符扩展 B–G 及兼容补充
+    (cp >= 0x3000 && cp <= 0x303f) || // CJK 符号与标点（含全角空格、顿号、句号、书名号等）
+    (cp >= 0x3040 && cp <= 0x30ff) || // 日文假名
+    (cp >= 0x3400 && cp <= 0x4dbf) || // CJK 统一表意字符扩展 A
+    (cp >= 0x4e00 && cp <= 0x9fff) || // CJK 统一表意字符基本区
+    (cp >= 0xf900 && cp <= 0xfaff) || // CJK 兼容表意字符
+    (cp >= 0xfe30 && cp <= 0xfe4f) || // CJK 兼容形式标点
+    (cp >= 0xff00 && cp <= 0xffef) || // 全角 ASCII 与全角标点
+    (cp >= 0x20000 && cp <= 0x2fa1f) // CJK 统一表意字符扩展 B–G 及兼容补充
   );
 }
 
@@ -209,8 +241,8 @@ export function truncateCanvasTextByTokens(text: string, maxTokens: number): str
     if (usedQuarters >= minBoundaryQuarters) {
       const nextCh = chars[i + 1];
       const isAsciiBoundary =
-        (ch === "." || ch === ";" || ch === "!" || ch === "?")
-        && (nextCh === " " || nextCh === undefined);
+        (ch === "." || ch === ";" || ch === "!" || ch === "?") &&
+        (nextCh === " " || nextCh === undefined);
       const isCjkBoundary = ch === "。" || ch === "；" || ch === "！" || ch === "？";
       if (isAsciiBoundary || isCjkBoundary) {
         lastAnyBoundaryLen = i + 1;
@@ -221,9 +253,8 @@ export function truncateCanvasTextByTokens(text: string, maxTokens: number): str
     }
   }
 
-  const chosenBoundaryLen = lastBalancedBoundaryLen > 0
-    ? lastBalancedBoundaryLen
-    : lastAnyBoundaryLen;
+  const chosenBoundaryLen =
+    lastBalancedBoundaryLen > 0 ? lastBalancedBoundaryLen : lastAnyBoundaryLen;
   if (chosenBoundaryLen > 0) {
     const cleanCut = chars.slice(0, chosenBoundaryLen).join("").trimEnd();
     if (cleanCut.length > 0 && estimateCanvasTokens(cleanCut) <= safeMax) {
@@ -255,9 +286,9 @@ export function truncateCanvasTextByTokens(text: string, maxTokens: number): str
 
   const nextAfterFallback = chars[maxEllipsisLen];
   const cutsMidWord =
-    nextAfterFallback !== undefined
-    && nextAfterFallback !== " "
-    && chars[maxEllipsisLen - 1] !== " ";
+    nextAfterFallback !== undefined &&
+    nextAfterFallback !== " " &&
+    chars[maxEllipsisLen - 1] !== " ";
   const fallbackLen = cutsMidWord && lastSpaceEndLen > 0 ? lastSpaceEndLen : maxEllipsisLen;
   const prefix = chars.slice(0, fallbackLen).join("").trimEnd();
   return prefix.length > 0 ? `${prefix}…` : "…";

@@ -21,16 +21,11 @@ function countActiveTimers(snapshot: ScopeSnapshot): number {
 }
 
 function listScopeNames(snapshot: ScopeSnapshot): string[] {
-  return [
-    snapshot.name,
-    ...snapshot.children.flatMap((child) => listScopeNames(child)),
-  ];
+  return [snapshot.name, ...snapshot.children.flatMap((child) => listScopeNames(child))];
 }
 
 function turnScopeNames(gate: DefaultSpeechGate): string[] {
-  return listScopeNames(gate.scopesSnapshot()).filter((name) =>
-    name.startsWith("turn:"),
-  );
+  return listScopeNames(gate.scopesSnapshot()).filter((name) => name.startsWith("turn:"));
 }
 
 function flushMicrotasks(): Promise<void> {
@@ -58,9 +53,7 @@ function createGate(
     onBotSpoke: async (delivery: BotSpokeDelivery): Promise<void> => {
       deliveries.push(delivery);
     },
-    ...(options.parentScope !== undefined
-      ? { parentScope: options.parentScope }
-      : {}),
+    ...(options.parentScope !== undefined ? { parentScope: options.parentScope } : {}),
   });
   return { gate, gateway, scheduler, deliveries };
 }

@@ -1,5 +1,10 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, readFileSync } from "node:fs";
+/**
+ * LoCoMo 成本账本模块入口。
+ *
+ * 导出 `CostLedger`、`CostTrackingLlmClient` 及费用估算函数，按阶段统计 token 与美元成本。
+ * 模型价目表与 token/百分位辅助位于 `./cost-ledger/pricing.ts`，并发上下文与作用域记账
+ * 位于 `./cost-ledger/scope.ts`。
+ */
 import { performance } from "node:perf_hooks";
 import type {
   EmbedRequest,
@@ -10,159 +15,27 @@ import type {
   ToolPlanRequest,
   ToolPlanResponse,
 } from "@chorus-bot/llm";
-import type {
-  CostStage,
-  ModelPricingEntry,
-  ModelPricingTable,
-  StageCostSummary,
-} from "./types.js";
+import { computePercentile, estimateTokensFromText } from "./cost-ledger/pricing.js";
+import {
+  type ActiveScopeFrame,
+  type MutableScopedTotals,
+  type ScopedStageTotals,
+  type ScopedUsageSnapshot,
+  type StageAccumulator,
+  scopeStorage,
+  stageStorage,
+} from "./cost-ledger/scope.js";
+import type { CostStage, StageCostSummary } from "./types.js";
 
-/**
- * 默认模型单价参考表（每百万 Token 美元单价）。
- * 可通过 `--pricing <pricing.json>` 覆盖或扩展，确保账单透明可审计。
- */
-export const DEFAULT_PRICING_TABLE: ModelPricingTable = Object.freeze({
-  "deepseek-flash": { inputPerMillionUsd: 0.14, outputPerMillionUsd: 0.28 },
-  "deepseek-chat": { inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.10 },
-  "deepseek-v3": { inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.10 },
-  "gpt-4o-mini": { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.60 },
-  "gpt-4o": { inputPerMillionUsd: 2.50, outputPerMillionUsd: 10.00 },
-  "text-embedding-3-small": { inputPerMillionUsd: 0.02, outputPerMillionUsd: 0 },
-  "doubao-embedding-vision-251215": { inputPerMillionUsd: 0.07, outputPerMillionUsd: 0 },
-  "doubao-embedding": { inputPerMillionUsd: 0.07, outputPerMillionUsd: 0 },
-  default: { inputPerMillionUsd: 0.20, outputPerMillionUsd: 0.60 },
-});
-
-/** 零依赖保守 Token 估算（仅在响应未返回精确 usage 时兜底使用）。 */
-export function estimateTokensFromText(text: string): number {
-  if (text.length === 0) return 0;
-  let units = 0;
-  for (const ch of text) {
-    const cp = ch.codePointAt(0) ?? 0;
-    // ASCII 约 4 字符 ≈ 1 token，非 ASCII（CJK）约 1 字符 ≈ 1 token。
-    units += cp <= 0x7f ? 1 : 4;
-  }
-  return Math.max(1, Math.ceil(units / 4));
-}
-
-export function computePercentile(values: readonly number[], percentile: number): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const rank = Math.ceil((percentile / 100) * sorted.length) - 1;
-  const clamped = Math.max(0, Math.min(sorted.length - 1, rank));
-  return Math.round((sorted[clamped] ?? 0) * 100) / 100;
-}
-
-export function loadPricingTable(pricingPath?: string): ModelPricingTable {
-  if (pricingPath === undefined || pricingPath.trim().length === 0) {
-    return DEFAULT_PRICING_TABLE;
-  }
-  if (!existsSync(pricingPath)) {
-    throw new Error(`未找到 pricing 配置文件: ${pricingPath}`);
-  }
-  const raw = JSON.parse(readFileSync(pricingPath, "utf8")) as Record<string, unknown>;
-  const merged: Record<string, ModelPricingEntry> = { ...DEFAULT_PRICING_TABLE };
-  for (const [model, entry] of Object.entries(raw)) {
-    if (
-      typeof entry === "object"
-      && entry !== null
-      && typeof (entry as Record<string, unknown>)["inputPerMillionUsd"] === "number"
-    ) {
-      const rec = entry as Record<string, unknown>;
-      merged[model] = {
-        inputPerMillionUsd: Number(rec["inputPerMillionUsd"]),
-        outputPerMillionUsd: typeof rec["outputPerMillionUsd"] === "number"
-          ? Number(rec["outputPerMillionUsd"])
-          : 0,
-      };
-    }
-  }
-  return Object.freeze(merged);
-}
-
-export function lookupModelPricing(model: string, table: ModelPricingTable): ModelPricingEntry {
-  const exact = table[model];
-  if (exact !== undefined) return exact;
-  const lower = model.toLowerCase();
-  for (const [key, entry] of Object.entries(table)) {
-    if (key !== "default" && lower.includes(key.toLowerCase())) {
-      return entry;
-    }
-  }
-  return table["default"] ?? DEFAULT_PRICING_TABLE["default"]!;
-}
-
-export function calculateUsdCost(
-  promptTokens: number,
-  completionTokens: number,
-  model: string,
-  table: ModelPricingTable,
-): number {
-  const price = lookupModelPricing(model, table);
-  return (promptTokens / 1_000_000) * price.inputPerMillionUsd
-    + (completionTokens / 1_000_000) * price.outputPerMillionUsd;
-}
-
-interface HttpCapturedUsage {
-  readonly promptTokens: number;
-  readonly cachedPromptTokens: number;
-  readonly completionTokens: number;
-  readonly totalTokens: number;
-  readonly model?: string;
-}
-
-interface StageAccumulator {
-  calls: number;
-  promptTokens: number;
-  cachedPromptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-  exactUsageCalls: number;
-  estimatedUsageCalls: number;
-  latenciesMs: number[];
-}
-
-interface ActiveStageContext {
-  readonly stage: CostStage;
-  httpUsage?: HttpCapturedUsage;
-}
-
-export interface ScopedStageTotals {
-  readonly calls: number;
-  readonly promptTokens: number;
-  readonly cachedPromptTokens: number;
-  readonly completionTokens: number;
-  readonly totalTokens: number;
-}
-
-interface MutableScopedTotals {
-  calls: number;
-  promptTokens: number;
-  cachedPromptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-  exactUsageCalls: number;
-  estimatedUsageCalls: number;
-  latenciesMs: number[];
-}
-
-/**
- * 嵌套作用域栈节点：允许外层（如单段对话单 Run）与内层（如并发执行的单道 QA）同时精确隔离记账，
- * 互不干扰，彻底杜绝并发 worker 共享全局累加器做前后差值导致的 ~N 倍虚高。
- */
-interface ActiveScopeFrame {
-  readonly ledger: CostLedger;
-  readonly stages: Map<CostStage, MutableScopedTotals>;
-  readonly parent?: ActiveScopeFrame;
-}
-
-export interface ScopedUsageSnapshot {
-  get(stage: CostStage): ScopedStageTotals;
-  summarize(): readonly StageCostSummary[];
-}
-
-const stageStorage = new AsyncLocalStorage<ActiveStageContext>();
-const scopeStorage = new AsyncLocalStorage<ActiveScopeFrame>();
+export {
+  calculateUsdCost,
+  computePercentile,
+  DEFAULT_PRICING_TABLE,
+  estimateTokensFromText,
+  loadPricingTable,
+  lookupModelPricing,
+} from "./cost-ledger/pricing.js";
+export type { ScopedStageTotals, ScopedUsageSnapshot } from "./cost-ledger/scope.js";
 
 /**
  * 全链路成本与延迟账单累加器。
@@ -211,19 +84,21 @@ export class CostLedger {
         const summaries: StageCostSummary[] = [];
         for (const [stage, acc] of frame.stages.entries()) {
           const totalLatencyMs = acc.latenciesMs.reduce((sum, v) => sum + v, 0);
-          summaries.push(Object.freeze({
-            stage,
-            calls: acc.calls,
-            promptTokens: acc.promptTokens,
-            ...(acc.cachedPromptTokens > 0 ? { cachedPromptTokens: acc.cachedPromptTokens } : {}),
-            completionTokens: acc.completionTokens,
-            totalTokens: acc.totalTokens,
-            exactUsageCalls: acc.exactUsageCalls,
-            estimatedUsageCalls: acc.estimatedUsageCalls,
-            latencyP50Ms: computePercentile(acc.latenciesMs, 50),
-            latencyP95Ms: computePercentile(acc.latenciesMs, 95),
-            totalLatencyMs: Math.round(totalLatencyMs * 100) / 100,
-          }));
+          summaries.push(
+            Object.freeze({
+              stage,
+              calls: acc.calls,
+              promptTokens: acc.promptTokens,
+              ...(acc.cachedPromptTokens > 0 ? { cachedPromptTokens: acc.cachedPromptTokens } : {}),
+              completionTokens: acc.completionTokens,
+              totalTokens: acc.totalTokens,
+              exactUsageCalls: acc.exactUsageCalls,
+              estimatedUsageCalls: acc.estimatedUsageCalls,
+              latencyP50Ms: computePercentile(acc.latenciesMs, 50),
+              latencyP95Ms: computePercentile(acc.latenciesMs, 95),
+              totalLatencyMs: Math.round(totalLatencyMs * 100) / 100,
+            }),
+          );
         }
         return Object.freeze(summaries);
       },
@@ -329,7 +204,9 @@ export class CostLedger {
    * 包装 `globalThis.fetch`：只读克隆非流式 JSON 响应，提取精确 `usage` 与 `model` 写入当前 ALS 上下文，
    * 绝不改变上游请求或响应语义。
    */
-  public createFetchInterceptor(baseFetch: typeof globalThis.fetch = globalThis.fetch): typeof globalThis.fetch {
+  public createFetchInterceptor(
+    baseFetch: typeof globalThis.fetch = globalThis.fetch,
+  ): typeof globalThis.fetch {
     const self = this;
     return async function interceptedFetch(
       input: Parameters<typeof globalThis.fetch>[0],
@@ -347,22 +224,29 @@ export class CostLedger {
           const body = (await cloned.json()) as Record<string, unknown>;
           const usage = body["usage"] as Record<string, unknown> | undefined;
           const model = typeof body["model"] === "string" ? body["model"] : undefined;
-          if (model !== undefined && (store.stage === "ingest_embed" || store.stage === "qa_recall_embed")) {
+          if (
+            model !== undefined &&
+            (store.stage === "ingest_embed" || store.stage === "qa_recall_embed")
+          ) {
             self.recordEmbedModel(model);
           }
           if (usage !== undefined && typeof usage === "object") {
             const promptTokens = Number(usage["prompt_tokens"] ?? 0);
             const completionTokens = Number(usage["completion_tokens"] ?? 0);
-            const totalTokens = Number(usage["total_tokens"] ?? (promptTokens + completionTokens));
+            const totalTokens = Number(usage["total_tokens"] ?? promptTokens + completionTokens);
             const details = usage["prompt_tokens_details"] as Record<string, unknown> | undefined;
             const rawCached = usage["prompt_cache_hit_tokens"] ?? details?.["cached_tokens"] ?? 0;
-            const cachedPromptTokens = Number.isFinite(Number(rawCached)) ? Math.max(0, Number(rawCached)) : 0;
+            const cachedPromptTokens = Number.isFinite(Number(rawCached))
+              ? Math.max(0, Number(rawCached))
+              : 0;
             if (Number.isFinite(promptTokens) && Number.isFinite(completionTokens)) {
               store.httpUsage = {
                 promptTokens,
                 cachedPromptTokens,
                 completionTokens,
-                totalTokens: Number.isFinite(totalTokens) ? totalTokens : promptTokens + completionTokens,
+                totalTokens: Number.isFinite(totalTokens)
+                  ? totalTokens
+                  : promptTokens + completionTokens,
                 ...(model !== undefined ? { model } : {}),
               };
             }
@@ -379,19 +263,21 @@ export class CostLedger {
     const summaries: StageCostSummary[] = [];
     for (const [stage, acc] of this.#stages.entries()) {
       const totalLatencyMs = acc.latenciesMs.reduce((sum, v) => sum + v, 0);
-      summaries.push(Object.freeze({
-        stage,
-        calls: acc.calls,
-        promptTokens: acc.promptTokens,
-        ...(acc.cachedPromptTokens > 0 ? { cachedPromptTokens: acc.cachedPromptTokens } : {}),
-        completionTokens: acc.completionTokens,
-        totalTokens: acc.totalTokens,
-        exactUsageCalls: acc.exactUsageCalls,
-        estimatedUsageCalls: acc.estimatedUsageCalls,
-        latencyP50Ms: computePercentile(acc.latenciesMs, 50),
-        latencyP95Ms: computePercentile(acc.latenciesMs, 95),
-        totalLatencyMs: Math.round(totalLatencyMs * 100) / 100,
-      }));
+      summaries.push(
+        Object.freeze({
+          stage,
+          calls: acc.calls,
+          promptTokens: acc.promptTokens,
+          ...(acc.cachedPromptTokens > 0 ? { cachedPromptTokens: acc.cachedPromptTokens } : {}),
+          completionTokens: acc.completionTokens,
+          totalTokens: acc.totalTokens,
+          exactUsageCalls: acc.exactUsageCalls,
+          estimatedUsageCalls: acc.estimatedUsageCalls,
+          latencyP50Ms: computePercentile(acc.latenciesMs, 50),
+          latencyP95Ms: computePercentile(acc.latenciesMs, 95),
+          totalLatencyMs: Math.round(totalLatencyMs * 100) / 100,
+        }),
+      );
     }
     return Object.freeze(summaries);
   }
@@ -465,7 +351,7 @@ export class CostTrackingLlmClient implements LlmClient {
   }
 
   public isEmbeddingConfigured(): boolean {
-    return this.#inner.isEmbeddingConfigured?.() ?? (this.#inner.embed !== undefined);
+    return this.#inner.isEmbeddingConfigured?.() ?? this.#inner.embed !== undefined;
   }
 
   public readonly generateStructured: LlmClient["generateStructured"] = async (request) => {
@@ -487,10 +373,9 @@ export class CostTrackingLlmClient implements LlmClient {
           ...(store.httpUsage.model !== undefined ? { model: store.httpUsage.model } : {}),
         });
       } else {
-        const promptText = [
-          request.systemPrompt,
-          ...request.messages.map((m) => m.content),
-        ].join("\n");
+        const promptText = [request.systemPrompt, ...request.messages.map((m) => m.content)].join(
+          "\n",
+        );
         const completionText = JSON.stringify(result);
         this.#ledger.recordCall({
           stage,
@@ -522,7 +407,9 @@ export class CostTrackingLlmClient implements LlmClient {
           ...(store.httpUsage.model !== undefined ? { model: store.httpUsage.model } : {}),
         });
       } else {
-        const promptText = [request.systemPrompt, ...request.messages.map((m) => m.content)].join("\n");
+        const promptText = [request.systemPrompt, ...request.messages.map((m) => m.content)].join(
+          "\n",
+        );
         this.#ledger.recordCall({
           stage,
           promptTokens: estimateTokensFromText(promptText),
@@ -539,11 +426,13 @@ export class CostTrackingLlmClient implements LlmClient {
     const stage = this.#ledger.currentStage ?? inferDefaultStage(request.profile);
     const t0 = performance.now();
     let collected = "";
-    let observedUsage: {
-      readonly inputTokens?: number;
-      readonly outputTokens?: number;
-      readonly cachedPromptTokens?: number;
-    } | undefined;
+    let observedUsage:
+      | {
+          readonly inputTokens?: number;
+          readonly outputTokens?: number;
+          readonly cachedPromptTokens?: number;
+        }
+      | undefined;
     const forwardedRequest: StreamChatRequest = {
       ...request,
       onUsage: (usage) => {
@@ -557,9 +446,9 @@ export class CostTrackingLlmClient implements LlmClient {
     }
     const latencyMs = performance.now() - t0;
     if (
-      observedUsage !== undefined
-      && observedUsage.inputTokens !== undefined
-      && observedUsage.outputTokens !== undefined
+      observedUsage !== undefined &&
+      observedUsage.inputTokens !== undefined &&
+      observedUsage.outputTokens !== undefined
     ) {
       this.#ledger.recordCall({
         stage,

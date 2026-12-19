@@ -1,7 +1,4 @@
-import {
-  createTurnLatencyTrace,
-  runWithTurnTrace,
-} from "@chorus-bot/contracts";
+import { createTurnLatencyTrace, runWithTurnTrace } from "@chorus-bot/contracts";
 import { describe, expect, it } from "vitest";
 import { DeterministicOutputGuard } from "../output-gate/output-guard.js";
 import { StreamingOutputGuard } from "../output-gate/streaming-output-guard.js";
@@ -43,9 +40,7 @@ describe("StreamingOutputGuard", () => {
     expect(collect(makeGuard(slots), Array.from(raw))).toBe(expected);
     for (let split = 0; split <= raw.length; split += 1) {
       const guard = makeGuard(slots);
-      expect(collect(guard, [raw.slice(0, split), raw.slice(split)])).toBe(
-        expected,
-      );
+      expect(collect(guard, [raw.slice(0, split), raw.slice(split)])).toBe(expected);
       expect(guard.violationReasons).toEqual([]);
     }
   });
@@ -71,9 +66,7 @@ describe("StreamingOutputGuard", () => {
     const nameAtLimit = "a".repeat(39);
     const atLimit = `{{slot_${nameAtLimit}}}`;
     expect(atLimit.length).toBe(48);
-    expect(collect(makeGuard({ [`slot_${nameAtLimit}`]: "成功" }), [atLimit])).toBe(
-      "成功",
-    );
+    expect(collect(makeGuard({ [`slot_${nameAtLimit}`]: "成功" }), [atLimit])).toBe("成功");
 
     const nameOverLimit = "a".repeat(40);
     const overLimit = `{{slot_${nameOverLimit}}}`;
@@ -149,10 +142,7 @@ describe("StreamingOutputGuard", () => {
 
   it("水合值中的违禁短句也只旁路记录，不删除水合正文", () => {
     const value = "我保证明天通知你。";
-    const guard = makeGuard(
-      { slot_notice: value },
-      makeStance({ posture: "BRIDGE" }),
-    );
+    const guard = makeGuard({ slot_notice: value }, makeStance({ posture: "BRIDGE" }));
     expect(guard.push("{{slot_notice}}")).toBe(value);
     expect(guard.flush()).toBe("");
     expect(guard.violationReasons).toEqual(

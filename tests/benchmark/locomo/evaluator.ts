@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
 import type { LlmClient } from "@chorus-bot/llm";
-import { CostLedger } from "./cost-ledger.js";
+import type { CostLedger } from "./cost-ledger.js";
 import { createRuntimeJsonSchema } from "./runners.js";
 import {
   LOCOMO_ALL_CATEGORIES,
@@ -152,7 +152,10 @@ export function computeRetrievalProbeMetrics(
  * 计算两个二分类裁判之间的原始一致率（Raw Agreement）与 Cohen's kappa。
  */
 export function computeCohensKappa(
-  pairs: readonly { readonly primary: "CORRECT" | "WRONG"; readonly secondary: "CORRECT" | "WRONG" }[],
+  pairs: readonly {
+    readonly primary: "CORRECT" | "WRONG";
+    readonly secondary: "CORRECT" | "WRONG";
+  }[],
 ): {
   readonly sampleSize: number;
   readonly rawAgreementRate: number;
@@ -377,12 +380,17 @@ export async function evaluateQaRecords(input: {
       cursor += 1;
       if (idx >= input.records.length) return;
       const rec = input.records[idx]!;
-      const tokenF1 = rec.categoryId !== 5 && rec.referenceAnswer !== undefined
-        ? round4(computeTokenF1(rec.modelAnswer, rec.referenceAnswer))
-        : undefined;
+      const tokenF1 =
+        rec.categoryId !== 5 && rec.referenceAnswer !== undefined
+          ? round4(computeTokenF1(rec.modelAnswer, rec.referenceAnswer))
+          : undefined;
 
       let primaryJudge = rec.primaryJudge;
-      if (!input.skipJudge && primaryJudge === undefined && input.primaryJudgeClient !== undefined) {
+      if (
+        !input.skipJudge &&
+        primaryJudge === undefined &&
+        input.primaryJudgeClient !== undefined
+      ) {
         primaryJudge = await judgeSingleRecord({
           record: rec,
           judgeClient: input.primaryJudgeClient,
@@ -400,7 +408,9 @@ export async function evaluateQaRecords(input: {
     }
   }
 
-  const workers = Array.from({ length: Math.min(concurrency, input.records.length) }, () => worker());
+  const workers = Array.from({ length: Math.min(concurrency, input.records.length) }, () =>
+    worker(),
+  );
   await Promise.all(workers);
   return Object.freeze(results);
 }
@@ -423,7 +433,11 @@ export async function runDualJudgeCrossCheck(input: {
   readonly secondaryVerdictsByKey: ReadonlyMap<string, JudgeVerdictRecord>;
 }> {
   const judged = input.records.filter((r) => r.primaryJudge !== undefined);
-  const sampled = stratifiedSampleByCategory(judged, input.sampleSize ?? 200, input.seed ?? 20261216);
+  const sampled = stratifiedSampleByCategory(
+    judged,
+    input.sampleSize ?? 200,
+    input.seed ?? 20261216,
+  );
   const concurrency = Math.max(1, Math.floor(input.concurrency ?? 6));
   const secondaryMap = new Map<string, JudgeVerdictRecord>();
 
@@ -455,7 +469,10 @@ export async function runDualJudgeCrossCheck(input: {
   }));
 
   const overall = computeCohensKappa(pairs);
-  const byCategory = {} as Record<LocomoCategoryName, { readonly count: number; readonly rawAgreementRate: number }>;
+  const byCategory = {} as Record<
+    LocomoCategoryName,
+    { readonly count: number; readonly rawAgreementRate: number }
+  >;
   for (const cat of LOCOMO_ALL_CATEGORIES) {
     const catPairs = pairs.filter((p) => p.category === cat);
     const catStats = computeCohensKappa(catPairs);

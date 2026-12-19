@@ -39,9 +39,10 @@ const SNAPSHOT_KEYS = [
 
 function testLlm(): WebLlm & { readonly dispose: () => void } {
   const fake = new FakeLlmClient({
-    onStructured: (request) => request.profile === "step0_fast"
-      ? { posture: "DIRECT", intentNature: "CHAT_OR_VENT" }
-      : { shouldRemember: false, category: "REJECTED", fact: "", evidenceQuote: "" },
+    onStructured: (request) =>
+      request.profile === "step0_fast"
+        ? { posture: "DIRECT", intentNature: "CHAT_OR_VENT" }
+        : { shouldRemember: false, category: "REJECTED", fact: "", evidenceQuote: "" },
     onStreamChat: () => ["好的。"],
   });
   return Object.assign(fake, {
@@ -130,16 +131,17 @@ describe("WebBot 作用域树", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  const createBot = async (): Promise<WebBot> => createWebBot({
-    configDirectory: directory,
-    dataDirectory,
-    llm: testLlm(),
-    env: { CHORUS_LLM_API_KEY: "sk-unit-secret-value" },
-    probeCapabilities: false,
-    watchModels: false,
-    idleTickIntervalMs: 10,
-    onError: (error) => errors.push(error),
-  });
+  const createBot = async (): Promise<WebBot> =>
+    createWebBot({
+      configDirectory: directory,
+      dataDirectory,
+      llm: testLlm(),
+      env: { CHORUS_LLM_API_KEY: "sk-unit-secret-value" },
+      probeCapabilities: false,
+      watchModels: false,
+      idleTickIntervalMs: 10,
+      onError: (error) => errors.push(error),
+    });
 
   it("GET /api/debug/scopes 返回完整作用域树，且只含元信息", async () => {
     bot = await createBot();
@@ -195,8 +197,11 @@ describe("WebBot 作用域树", () => {
 
     // 关闭前：SSE 子域与聚合窗定时器都真实挂在树上。
     const before = bot.rootScope.snapshot();
-    expect(before.children.find((child) => child.name === "sessions")?.children
-      .map((child) => child.name)).toEqual(["ingress", "sse:s1"]);
+    expect(
+      before.children
+        .find((child) => child.name === "sessions")
+        ?.children.map((child) => child.name),
+    ).toEqual(["ingress", "sse:s1"]);
     expect(labels(before)).toContain("timer:coalesce:s1");
     expect(labels(before)).toContain("interval:sse-heartbeat");
     expect(labels(before)).toContain("bus-subscribe");
@@ -232,15 +237,17 @@ describe("WebBot 作用域树", () => {
     const llm = testLlm();
     await rm(path.join(directory, "persona.md"));
 
-    await expect(createWebBot({
-      configDirectory: directory,
-      dataDirectory,
-      llm,
-      env: {},
-      probeCapabilities: false,
-      watchModels: false,
-      onError: (error) => errors.push(error),
-    })).rejects.toThrow(/persona\.md/u);
+    await expect(
+      createWebBot({
+        configDirectory: directory,
+        dataDirectory,
+        llm,
+        env: {},
+        probeCapabilities: false,
+        watchModels: false,
+        onError: (error) => errors.push(error),
+      }),
+    ).rejects.toThrow(/persona\.md/u);
     expect(llm.dispose).toHaveBeenCalledTimes(1);
     expect(unhandled).toEqual([]);
   });

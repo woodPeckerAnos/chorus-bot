@@ -163,6 +163,10 @@ pnpm typecheck
 pnpm test           # Co-located unit tests across packages/* and plugins/*
 pnpm test:e2e       # Deterministic E2E state-machine tests (HOLD fallback, interrupt/cancel, Spark, barge-in truncation)
 pnpm test:all       # Unit + E2E + benchmark smoke tests
+pnpm format         # Format JavaScript, TypeScript, CSS, JSON, and YAML with Biome
+pnpm format:check   # Check formatting without writing changes
+pnpm lint           # Run Biome's recommended lint rules + 600-line file limit
+pnpm lint:fix       # Apply safe lint fixes
 ```
 
 ### 2. Configure Models & Persona
@@ -287,6 +291,6 @@ See [`tests/benchmark/README.md`](./tests/benchmark/README.md) for the golden-se
 
 ## 🤝 Contributing & License
 
-Contributions, architecture discussions, and custom sidecar plugins are warmly welcome. Please run `pnpm check:deps && pnpm typecheck && pnpm test:all` (the same gates as CI) before opening a PR.
+Contributions, architecture discussions, and custom sidecar plugins are warmly welcome. Please run `pnpm check:deps && pnpm format:check && pnpm lint && pnpm build && pnpm typecheck && pnpm test:all` (the same gates as CI) before opening a PR.
 
 Released under the [MIT License](./LICENSE).

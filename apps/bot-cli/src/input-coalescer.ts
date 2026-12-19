@@ -99,7 +99,10 @@ export class InputCoalescer {
     const input: DispatchInput = {
       sessionId: latest.input.sessionId,
       turnId: latest.input.turnId,
-      userText: sourceTexts.map((text) => text.trim()).filter((text) => text.length > 0).join("\n"),
+      userText: sourceTexts
+        .map((text) => text.trim())
+        .filter((text) => text.length > 0)
+        .join("\n"),
       modality: latest.input.modality,
     };
     try {

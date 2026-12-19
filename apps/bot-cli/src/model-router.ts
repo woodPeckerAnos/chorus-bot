@@ -9,7 +9,12 @@ import {
 } from "@chorus-bot/llm";
 import { parse } from "yaml";
 
-const profiles: readonly ModelProfile[] = ["step0_fast", "slow_planner", "talker_chat", "sidecar_extract"];
+const profiles: readonly ModelProfile[] = [
+  "step0_fast",
+  "slow_planner",
+  "talker_chat",
+  "sidecar_extract",
+];
 
 interface YamlProfile {
   readonly provider: string;
@@ -35,7 +40,11 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
 
   for (const profile of profiles) {
     const value = yamlProfiles[profile];
-    if (!isRecord(value) || typeof value["provider"] !== "string" || typeof value["model"] !== "string") {
+    if (
+      !isRecord(value) ||
+      typeof value["provider"] !== "string" ||
+      typeof value["model"] !== "string"
+    ) {
       throw new Error(`models.yaml 缺少有效档位 ${profile}。`);
     }
     const config: YamlProfile = {
@@ -44,7 +53,8 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
       ...(typeof value["baseUrlEnv"] === "string" ? { baseUrlEnv: value["baseUrlEnv"] } : {}),
       ...(typeof value["apiKeyEnv"] === "string" ? { apiKeyEnv: value["apiKeyEnv"] } : {}),
     };
-    const apiKey = readEnvironment(config.apiKeyEnv) ?? readEnvironment(defaultApiKeyEnv(config.provider));
+    const apiKey =
+      readEnvironment(config.apiKeyEnv) ?? readEnvironment(defaultApiKeyEnv(config.provider));
     const baseUrl = readEnvironment(config.baseUrlEnv);
     router.registerProfile(profile, {
       provider: config.provider,
@@ -56,17 +66,24 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
 
   // memory_embed 为可选档位：缺失或未配置密钥时跳过注册，让记忆层平滑降级字面检索。
   const embedRaw = yamlProfiles["memory_embed"];
-  if (isRecord(embedRaw) && typeof embedRaw["provider"] === "string" && typeof embedRaw["model"] === "string") {
+  if (
+    isRecord(embedRaw) &&
+    typeof embedRaw["provider"] === "string" &&
+    typeof embedRaw["model"] === "string"
+  ) {
     const apiKeyEnv = typeof embedRaw["apiKeyEnv"] === "string" ? embedRaw["apiKeyEnv"] : undefined;
-    const baseUrlEnv = typeof embedRaw["baseUrlEnv"] === "string" ? embedRaw["baseUrlEnv"] : undefined;
+    const baseUrlEnv =
+      typeof embedRaw["baseUrlEnv"] === "string" ? embedRaw["baseUrlEnv"] : undefined;
     const apiKey = readEnvironment(apiKeyEnv);
     const baseUrl = readEnvironment(baseUrlEnv);
-    const dimensions = typeof embedRaw["dimensions"] === "number" && Number.isFinite(embedRaw["dimensions"])
-      ? embedRaw["dimensions"]
-      : undefined;
-    const timeoutMs = typeof embedRaw["timeoutMs"] === "number" && Number.isFinite(embedRaw["timeoutMs"])
-      ? embedRaw["timeoutMs"]
-      : undefined;
+    const dimensions =
+      typeof embedRaw["dimensions"] === "number" && Number.isFinite(embedRaw["dimensions"])
+        ? embedRaw["dimensions"]
+        : undefined;
+    const timeoutMs =
+      typeof embedRaw["timeoutMs"] === "number" && Number.isFinite(embedRaw["timeoutMs"])
+        ? embedRaw["timeoutMs"]
+        : undefined;
     if (apiKey !== undefined) {
       router.registerProfile("memory_embed", {
         provider: embedRaw["provider"],

@@ -79,9 +79,13 @@ export class WebIngress {
     pending.fragments.push({ turnId: messageId, text: params.text });
     // 连发：先取消上一个窗口再登记新的；自然到期后作用域会自动摘除清理项。
     pending.cancel?.();
-    pending.cancel = this.#scope.setTimeout(`coalesce:${params.sessionId}`, () => {
-      void this.#flush(params.sessionId);
-    }, windowMs);
+    pending.cancel = this.#scope.setTimeout(
+      `coalesce:${params.sessionId}`,
+      () => {
+        void this.#flush(params.sessionId);
+      },
+      windowMs,
+    );
     return { messageId };
   }
 

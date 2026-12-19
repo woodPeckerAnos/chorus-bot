@@ -6,17 +6,10 @@ import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import {
-  deserializeDomainEvent,
-  serializeDomainEvent,
-} from "../domain-event-codec.js";
+import { deserializeDomainEvent, serializeDomainEvent } from "../domain-event-codec.js";
 import { openChorusDatabase } from "../sqlite-database.js";
 import { SqliteEventLog } from "../sqlite-event-log.js";
-import {
-  botSpoke,
-  proactiveTrigger,
-  userSpoke,
-} from "./fixtures.js";
+import { botSpoke, proactiveTrigger, userSpoke } from "./fixtures.js";
 
 describe("SqliteEventLog", () => {
   let directory: string;
@@ -64,15 +57,8 @@ describe("SqliteEventLog", () => {
     await currentLog.append(botSpoke("session-1", "turn-1", "answer"));
     await currentLog.append(userSpoke("session-1", "turn-2", "pending"));
 
-    expect((await currentLog.replay("session-1")).map((event) => event.seqId)).toEqual([
-      1,
-      3,
-      4,
-    ]);
-    expect((await currentLog.replay("session-1", 1)).map((event) => event.seqId)).toEqual([
-      3,
-      4,
-    ]);
+    expect((await currentLog.replay("session-1")).map((event) => event.seqId)).toEqual([1, 3, 4]);
+    expect((await currentLog.replay("session-1", 1)).map((event) => event.seqId)).toEqual([3, 4]);
 
     currentLog.close();
     log = new SqliteEventLog(databasePath);
@@ -89,16 +75,22 @@ describe("SqliteEventLog", () => {
 
     expect(deserializeDomainEvent(serialized)).toEqual(event);
     expect(() => deserializeDomainEvent("not json")).toThrow();
-    expect(() => deserializeDomainEvent(JSON.stringify({
-      ...event,
-      modality: "invalid",
-    }))).toThrow("Invalid domain event");
+    expect(() =>
+      deserializeDomainEvent(
+        JSON.stringify({
+          ...event,
+          modality: "invalid",
+        }),
+      ),
+    ).toThrow("Invalid domain event");
 
     const currentLog = open();
-    await expect(currentLog.append({
-      ...userSpoke("session-1", "turn-2", "invalid"),
-      modality: "invalid",
-    } as never)).rejects.toThrow("Invalid domain event");
+    await expect(
+      currentLog.append({
+        ...userSpoke("session-1", "turn-2", "invalid"),
+        modality: "invalid",
+      } as never),
+    ).rejects.toThrow("Invalid domain event");
     expect(await currentLog.replay("session-1")).toEqual([]);
   });
 
@@ -107,14 +99,13 @@ describe("SqliteEventLog", () => {
     await currentLog.append(userSpoke("session-1", "turn-1", "valid"));
 
     inspector = new DatabaseSync(databasePath);
-    inspector.prepare("UPDATE domain_events SET payload_json = ? WHERE seq_id = 1")
+    inspector
+      .prepare("UPDATE domain_events SET payload_json = ? WHERE seq_id = 1")
       .run(JSON.stringify({ type: "UNKNOWN" }));
     inspector.close();
     inspector = undefined;
 
-    await expect(currentLog.replay("session-1")).rejects.toThrow(
-      "Invalid domain event",
-    );
+    await expect(currentLog.replay("session-1")).rejects.toThrow("Invalid domain event");
   });
 
   it("stores the assigned seqId inside payload_json plus event_type and created_at", async () => {
@@ -124,11 +115,13 @@ describe("SqliteEventLog", () => {
     await expect(currentLog.append(event)).resolves.toBe(1);
 
     inspector = new DatabaseSync(databasePath);
-    const row = inspector.prepare(`
+    const row = inspector
+      .prepare(`
       SELECT seq_id, event_id, session_id, event_type, payload_json, created_at
       FROM domain_events
       WHERE seq_id = 1
-    `).get() as {
+    `)
+      .get() as {
       seq_id: number;
       event_id: string;
       session_id: string;
@@ -158,11 +151,8 @@ describe("SqliteEventLog", () => {
     );
 
     // 被拒绝的事件既没有写进日志，也没有占掉一个序号。
-    expect((await currentLog.replay("session-1")).map((item) => item.type)).toEqual([
-      "USER_SPOKE",
-    ]);
-    await expect(currentLog.append(botSpoke("session-1", "turn-1", "answer")))
-      .resolves.toBe(2);
+    expect((await currentLog.replay("session-1")).map((item) => item.type)).toEqual(["USER_SPOKE"]);
+    await expect(currentLog.append(botSpoke("session-1", "turn-1", "answer"))).resolves.toBe(2);
   });
 
   it("migrates a legacy event_json table in place and replays it", async () => {
@@ -201,23 +191,23 @@ describe("SqliteEventLog", () => {
 
     inspector = new DatabaseSync(legacyPath);
     expect(
-      inspector.prepare("PRAGMA table_info(domain_events);").all()
+      inspector
+        .prepare("PRAGMA table_info(domain_events);")
+        .all()
         .map((column) => String(column.name)),
-    ).toEqual([
-      "seq_id",
-      "event_id",
-      "session_id",
-      "event_type",
-      "payload_json",
-      "created_at",
-    ]);
-    expect(inspector.prepare(`
+    ).toEqual(["seq_id", "event_id", "session_id", "event_type", "payload_json", "created_at"]);
+    expect(
+      inspector
+        .prepare(`
       SELECT event_id, event_type, created_at FROM domain_events ORDER BY seq_id ASC
-    `).all().map((row) => ({
-      event_id: String(row.event_id),
-      event_type: String(row.event_type),
-      created_at: String(row.created_at),
-    }))).toEqual([
+    `)
+        .all()
+        .map((row) => ({
+          event_id: String(row.event_id),
+          event_type: String(row.event_type),
+          created_at: String(row.created_at),
+        })),
+    ).toEqual([
       {
         event_id: legacyEvents[0]?.eventId,
         event_type: "USER_SPOKE",
@@ -236,21 +226,28 @@ describe("SqliteEventLog", () => {
     ]);
     // 旧表与旧索引都不应残留，新索引挂在新表上。
     expect(
-      inspector.prepare(`
+      inspector
+        .prepare(`
         SELECT name FROM sqlite_master
         WHERE type = 'table' AND name LIKE 'domain_events%'
-      `).all().map((row) => String(row.name)),
+      `)
+        .all()
+        .map((row) => String(row.name)),
     ).toEqual(["domain_events"]);
     expect(
-      inspector.prepare(`
+      inspector
+        .prepare(`
         SELECT name FROM sqlite_master
         WHERE type = 'index' AND tbl_name = 'domain_events' AND name NOT LIKE 'sqlite_%'
-      `).all().map((row) => String(row.name)),
+      `)
+        .all()
+        .map((row) => String(row.name)),
     ).toEqual(["idx_events_session_seq"]);
 
     // 迁移后 AUTOINCREMENT 接着旧序号继续分配，不会回退或复用。
-    await expect(migrated.append(userSpoke("session-1", "turn-2", "after migration")))
-      .resolves.toBe(4);
+    await expect(
+      migrated.append(userSpoke("session-1", "turn-2", "after migration")),
+    ).resolves.toBe(4);
   });
 
   it("rolls back a failed legacy migration and leaves the old table intact", async () => {
@@ -264,13 +261,17 @@ describe("SqliteEventLog", () => {
       );
     `);
     // 缺少 eventId 的旧行无法满足新表的 NOT NULL 约束，迁移必须整体失败。
-    legacy.prepare(`
+    legacy
+      .prepare(`
       INSERT INTO domain_events (seq_id, session_id, event_json) VALUES (1, 'session-1', ?)
-    `).run(JSON.stringify({
-      sessionId: "session-1",
-      type: "USER_SPOKE",
-      timestamp: "2026-01-01T00:00:00.000Z",
-    }));
+    `)
+      .run(
+        JSON.stringify({
+          sessionId: "session-1",
+          type: "USER_SPOKE",
+          timestamp: "2026-01-01T00:00:00.000Z",
+        }),
+      );
     legacy.close();
 
     expect(() => new SqliteEventLog(legacyPath)).toThrow(
@@ -279,11 +280,14 @@ describe("SqliteEventLog", () => {
 
     inspector = new DatabaseSync(legacyPath);
     expect(
-      inspector.prepare("PRAGMA table_info(domain_events);").all()
+      inspector
+        .prepare("PRAGMA table_info(domain_events);")
+        .all()
         .map((column) => String(column.name)),
     ).toEqual(["seq_id", "session_id", "event_json"]);
-    expect(inspector.prepare("SELECT COUNT(*) AS count FROM domain_events;").get())
-      .toMatchObject({ count: 1 });
+    expect(inspector.prepare("SELECT COUNT(*) AS count FROM domain_events;").get()).toMatchObject({
+      count: 1,
+    });
   });
 
   it("borrows a shared database without taking ownership of it", async () => {

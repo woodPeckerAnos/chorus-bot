@@ -67,13 +67,10 @@ export function Composer() {
               submit();
             }
           }}
-          placeholder={
-            state.activeSessionId === null ? "Connecting…" : "Message chorus-bot..."
-          }
+          placeholder={state.activeSessionId === null ? "Connecting…" : "Message chorus-bot..."}
           className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-placeholder"
         />
-        <div
-          role="group"
+        <fieldset
           aria-label="Input coalescing window"
           title="Coalescing window — messages sent within the window merge into one turn (0ms = every message is its own turn)"
           className="flex shrink-0 items-center gap-1 rounded-full border border-line-input bg-chip-soft p-[2px] text-[11px] leading-[1.2]"
@@ -95,7 +92,7 @@ export function Composer() {
               </button>
             );
           })}
-        </div>
+        </fieldset>
         <button
           type="button"
           className="shrink-0 rounded p-1 text-metric-text transition-colors hover:text-soft"

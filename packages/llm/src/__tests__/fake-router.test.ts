@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { FakeLlmClient } from "../fake.js";
 import { ModelRouter } from "../client.js";
@@ -13,10 +13,7 @@ const weatherCall: LlmToolCall = {
 describe("FakeLlmClient", () => {
   it("consumes structured and tool-plan queues in FIFO order", async () => {
     const fake = new FakeLlmClient({
-      structured: [
-        { value: 1 },
-        (request) => ({ value: request.messages.length + 10 }),
-      ],
+      structured: [{ value: 1 }, (request) => ({ value: request.messages.length + 10 })],
       toolPlan: [
         { toolCalls: [weatherCall] },
         () => ({ toolCalls: [], finalSummary: "no tool needed" }),
@@ -42,7 +39,10 @@ describe("FakeLlmClient", () => {
       tools: [{ name: "weather", description: "weather", inputSchema: { type: "object" } }],
     } as const;
     expect(await fake.planToolCalls(planRequest)).toEqual({ toolCalls: [weatherCall] });
-    expect(await fake.planToolCalls(planRequest)).toEqual({ toolCalls: [], finalSummary: "no tool needed" });
+    expect(await fake.planToolCalls(planRequest)).toEqual({
+      toolCalls: [],
+      finalSummary: "no tool needed",
+    });
     expect(fake.structuredRequests).toHaveLength(2);
     expect(fake.toolPlanRequests).toHaveLength(2);
   });
@@ -89,12 +89,14 @@ describe("FakeLlmClient", () => {
   it("cancels delayed work and pending stream iteration", async () => {
     const fake = new FakeLlmClient({ streamChat: [["first", "second"]], delayMs: 100 });
     const controller = new AbortController();
-    const iterator = fake.streamChat({
-      profile: "talker_chat",
-      cacheableSystemPrefix: "system",
-      messages: [],
-      signal: controller.signal,
-    })[Symbol.asyncIterator]();
+    const iterator = fake
+      .streamChat({
+        profile: "talker_chat",
+        cacheableSystemPrefix: "system",
+        messages: [],
+        signal: controller.signal,
+      })
+      [Symbol.asyncIterator]();
 
     const pending = iterator.next();
     controller.abort(new Error("abort stream"));
@@ -104,7 +106,12 @@ describe("FakeLlmClient", () => {
   it("fails clearly when a response queue is empty", async () => {
     const fake = new FakeLlmClient();
     await expect(
-      fake.planToolCalls({ profile: "slow_planner", systemPrompt: "plan", messages: [], tools: [] }),
+      fake.planToolCalls({
+        profile: "slow_planner",
+        systemPrompt: "plan",
+        messages: [],
+        tools: [],
+      }),
     ).rejects.toThrow("no queued tool plan");
   });
 });

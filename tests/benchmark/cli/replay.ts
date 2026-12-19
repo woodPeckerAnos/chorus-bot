@@ -40,8 +40,13 @@ const options = parseArgs({
 }).values;
 
 const workerMode = enumValue(options.mode, ["controlled", "e2e"] as const, "--mode");
-const llmMode = enumValue(options.llm ?? (workerMode === "e2e" ? "live" : "annotated"), ["annotated", "live"] as const, "--llm");
-if (workerMode === "e2e" && llmMode !== "live") throw new Error("Mode B (--mode e2e) 必须使用 --llm live");
+const llmMode = enumValue(
+  options.llm ?? (workerMode === "e2e" ? "live" : "annotated"),
+  ["annotated", "live"] as const,
+  "--llm",
+);
+if (workerMode === "e2e" && llmMode !== "live")
+  throw new Error("Mode B (--mode e2e) 必须使用 --llm live");
 const coalesceMs = nonNegativeInteger(options["coalesce-ms"], "--coalesce-ms");
 const configuration: RunConfiguration = {
   llmMode,
@@ -64,31 +69,49 @@ const golden = await loadGoldenSet({
 });
 const allScenarios = golden.scenarios;
 for (const warning of golden.warnings) console.warn(`warning: ${warning}`);
-const categories = options.category === undefined
-  ? undefined
-  : new Set(options.category.split(",").map((value) => enumValue(value, BENCHMARK_CATEGORIES, "--category")) as BenchmarkCategory[]);
-const scenarioIds = options.scenario === undefined ? undefined : new Set(options.scenario.split(","));
+const categories =
+  options.category === undefined
+    ? undefined
+    : new Set(
+        options.category
+          .split(",")
+          .map((value) =>
+            enumValue(value, BENCHMARK_CATEGORIES, "--category"),
+          ) as BenchmarkCategory[],
+      );
+const scenarioIds =
+  options.scenario === undefined ? undefined : new Set(options.scenario.split(","));
 const limit = options.limit === undefined ? undefined : positiveInteger(options.limit, "--limit");
-let scenarios = allScenarios.filter((scenario) =>
-  (categories === undefined || categories.has(scenario.category))
-  && (scenarioIds === undefined || scenarioIds.has(scenario.scenarioId))
+let scenarios = allScenarios.filter(
+  (scenario) =>
+    (categories === undefined || categories.has(scenario.category)) &&
+    (scenarioIds === undefined || scenarioIds.has(scenario.scenarioId)),
 );
 if (limit !== undefined) scenarios = scenarios.slice(0, limit);
 if (scenarios.length === 0) throw new Error("过滤后没有可回放场景");
 
 // live 默认串行，避免并发扭曲真实模型 API 的时延；annotated 时延只代表本地管线，可并行。
-const concurrency = options.concurrency === undefined
-  ? (llmMode === "annotated" ? 6 : 1)
-  : positiveInteger(options.concurrency, "--concurrency");
+const concurrency =
+  options.concurrency === undefined
+    ? llmMode === "annotated"
+      ? 6
+      : 1
+    : positiveInteger(options.concurrency, "--concurrency");
 
 if (options["dry-run"]) {
-  console.log(JSON.stringify({
-    configuration,
-    concurrency,
-    reviewedLabels: countReviewedLabels(allScenarios),
-    selected: goldenSetStats(scenarios),
-    fullGoldenSet: goldenSetStats(allScenarios),
-  }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        configuration,
+        concurrency,
+        reviewedLabels: countReviewedLabels(allScenarios),
+        selected: goldenSetStats(scenarios),
+        fullGoldenSet: goldenSetStats(allScenarios),
+      },
+      null,
+      2,
+    ),
+  );
 } else {
   const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
   const outDirectory = resolve(options.out ?? `tests/benchmark/runs/${stamp}`);
@@ -98,13 +121,20 @@ if (options["dry-run"]) {
     await loadEnvironmentFile(resolve(options["env-file"] ?? ".chorus/benchmark/live.env"));
     const apiKey = process.env["CHORUS_LLM_API_KEY"] ?? process.env["OPENAI_API_KEY"];
     if (apiKey === undefined || apiKey.trim().length === 0) {
-      throw new Error("live 模式缺少 API key：请设置 CHORUS_LLM_API_KEY，或写入 .chorus/benchmark/live.env");
+      throw new Error(
+        "live 模式缺少 API key：请设置 CHORUS_LLM_API_KEY，或写入 .chorus/benchmark/live.env",
+      );
     }
     const router = await createModelRouter(resolve(root, "config/models.yaml"));
     if (options.model !== undefined) {
       const baseUrl = options["base-url"] ?? process.env["CHORUS_LLM_BASE_URL"];
       // 只覆盖模型与端点，不改生产 models.yaml；四个 profile 都使用同一指定模型。
-      for (const profile of ["step0_fast", "slow_planner", "talker_chat", "sidecar_extract"] as const) {
+      for (const profile of [
+        "step0_fast",
+        "slow_planner",
+        "talker_chat",
+        "sidecar_extract",
+      ] as const) {
         router.registerProfile(profile, {
           provider: "openai_compatible",
           model: options.model,
@@ -115,9 +145,10 @@ if (options["dry-run"]) {
     }
     liveLlm = router;
   }
-  const settleTimeoutMs = options["settle-timeout-ms"] === undefined
-    ? undefined
-    : positiveInteger(options["settle-timeout-ms"], "--settle-timeout-ms");
+  const settleTimeoutMs =
+    options["settle-timeout-ms"] === undefined
+      ? undefined
+      : positiveInteger(options["settle-timeout-ms"], "--settle-timeout-ms");
   const results: Array<ScenarioRun | undefined> = new Array(scenarios.length);
   let nextIndex = 0;
   const replayOne = async (): Promise<void> => {
@@ -133,7 +164,9 @@ if (options["dry-run"]) {
       });
       results[index] = run;
       await writeRun(outDirectory, run, index);
-      console.log(`[${index + 1}/${scenarios.length}] ${scenario.scenarioId} (${scenario.category}, ${scenario.provenance}) ${(run.durationMs / 1000).toFixed(2)}s, ${run.domainEvents.length} events, ${run.errors.length} errors`);
+      console.log(
+        `[${index + 1}/${scenarios.length}] ${scenario.scenarioId} (${scenario.category}, ${scenario.provenance}) ${(run.durationMs / 1000).toFixed(2)}s, ${run.domainEvents.length} events, ${run.errors.length} errors`,
+      );
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, scenarios.length) }, replayOne));
@@ -145,7 +178,10 @@ if (options["dry-run"]) {
     const reportDirectory = resolve(options["report-dir"]);
     if (reportDirectory !== outDirectory) await writeReport(reportDirectory, report, markdown);
   }
-  const redlineViolationCount = runs.reduce((total, run) => total + evaluateRedlines(run).violations.length, 0);
+  const redlineViolationCount = runs.reduce(
+    (total, run) => total + evaluateRedlines(run).violations.length,
+    0,
+  );
   console.log(`\n完成 ${runs.length} 段；红线违规 ${redlineViolationCount}；轨迹 ${outDirectory}`);
   if (options["fail-on-redline"] && redlineViolationCount > 0) process.exitCode = 1;
 }
@@ -185,7 +221,10 @@ async function loadEnvironmentFile(path: string): Promise<void> {
     if (match === null) throw new Error(`${path} 第 ${index + 1} 行不是 KEY=VALUE`);
     const key = match[1] as string;
     let value = (match[2] ?? "").trim();
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
       value = value.slice(1, -1);
     }
     if (process.env[key] === undefined) process.env[key] = value;
@@ -205,7 +244,11 @@ function positiveInteger(value: string, name: string): number {
   if (parsed === 0) throw new Error(`${name} 必须大于 0`);
   return parsed;
 }
-function enumValue<const T extends readonly string[]>(value: string, allowed: T, name: string): T[number] {
+function enumValue<const T extends readonly string[]>(
+  value: string,
+  allowed: T,
+  name: string,
+): T[number] {
   if (!allowed.includes(value)) throw new Error(`${name} 必须是 ${allowed.join("/")} 之一`);
   return value as T[number];
 }

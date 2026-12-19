@@ -20,11 +20,7 @@ export interface MockChannelGatewayOptions {
   readonly beforeAbort?: (utteranceId: string, reason: string) => void | Promise<void>;
   readonly beforeFinish?: (utteranceId: string) => void | Promise<void>;
   /** 可模拟渠道只播出了部分文本；默认返回已经 push 的完整文本。 */
-  readonly actualText?: (
-    utteranceId: string,
-    pushedText: string,
-    interrupted: boolean,
-  ) => string;
+  readonly actualText?: (utteranceId: string, pushedText: string, interrupted: boolean) => string;
 }
 
 /** 记录真实渠道边界的 Mock；actualSpokenText 只取已经 push 的增量。 */
@@ -74,10 +70,7 @@ export class MockChannelGateway implements ChannelGateway {
     );
   }
 
-  public async abortUtterance(
-    utteranceId: string,
-    reason: string,
-  ): Promise<SpeechDeliveryResult> {
+  public async abortUtterance(utteranceId: string, reason: string): Promise<SpeechDeliveryResult> {
     await this.options.beforeAbort?.(utteranceId, reason);
     this.abortReasons.set(utteranceId, reason);
     this.interrupted.add(utteranceId);
@@ -109,8 +102,7 @@ export class MockChannelGateway implements ChannelGateway {
     return {
       utteranceId,
       turnId,
-      actualSpokenText:
-        this.options.actualText?.(utteranceId, pushed, wasInterrupted) ?? pushed,
+      actualSpokenText: this.options.actualText?.(utteranceId, pushed, wasInterrupted) ?? pushed,
       wasInterrupted,
     };
   }

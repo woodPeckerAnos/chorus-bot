@@ -5,11 +5,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import {
-  CHORUS_SCHEMA_SQL,
-  openChorusDatabase,
-  SqliteDatabase,
-} from "../sqlite-database.js";
+import { CHORUS_SCHEMA_SQL, openChorusDatabase, SqliteDatabase } from "../sqlite-database.js";
 
 function readScalar(database: SqliteDatabase, sql: string): unknown {
   const row = database.prepare(sql).get();
@@ -68,9 +64,7 @@ describe("SqliteDatabase", () => {
   });
 
   it("rejects an empty database path", () => {
-    expect(() => SqliteDatabase.open("   ")).toThrow(
-      "SQLite database path must not be empty",
-    );
+    expect(() => SqliteDatabase.open("   ")).toThrow("SQLite database path must not be empty");
   });
 
   it("creates the chorus schema idempotently", () => {
@@ -81,11 +75,14 @@ describe("SqliteDatabase", () => {
     try {
       // 重复执行整段 schema（组合根 + 单表 store 各自建表）不能报错。
       second.exec(CHORUS_SCHEMA_SQL);
-      const objects = second.prepare(`
+      const objects = second
+        .prepare(`
         SELECT name FROM sqlite_master
         WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%'
         ORDER BY name ASC
-      `).all().map((row) => String(row.name));
+      `)
+        .all()
+        .map((row) => String(row.name));
 
       expect(objects).toEqual([
         "artifacts",
@@ -119,19 +116,25 @@ describe("SqliteDatabase", () => {
     try {
       database.exec("CREATE TABLE scratch (id INTEGER PRIMARY KEY, value TEXT NOT NULL);");
       const insert = database.prepare("INSERT INTO scratch (value) VALUES (?)");
-      const values = () => database.prepare("SELECT value FROM scratch ORDER BY id ASC")
-        .all()
-        .map((row) => String(row.value));
+      const values = () =>
+        database
+          .prepare("SELECT value FROM scratch ORDER BY id ASC")
+          .all()
+          .map((row) => String(row.value));
 
-      expect(database.transaction(() => {
-        insert.run("committed");
-        return insert.run("also committed");
-      })).toMatchObject({ changes: 1 });
+      expect(
+        database.transaction(() => {
+          insert.run("committed");
+          return insert.run("also committed");
+        }),
+      ).toMatchObject({ changes: 1 });
 
-      expect(() => database.transaction(() => {
-        insert.run("rolled back");
-        throw new Error("boom");
-      })).toThrow("boom");
+      expect(() =>
+        database.transaction(() => {
+          insert.run("rolled back");
+          throw new Error("boom");
+        }),
+      ).toThrow("boom");
 
       expect(values()).toEqual(["committed", "also committed"]);
       expect(readScalar(database, "SELECT COUNT(*) FROM scratch;")).toBe(2);
@@ -148,16 +151,21 @@ describe("SqliteDatabase", () => {
 
       database.transaction(() => {
         insert.run("outer");
-        expect(() => database.transaction(() => {
-          insert.run("inner");
-          throw new Error("inner boom");
-        })).toThrow("inner boom");
+        expect(() =>
+          database.transaction(() => {
+            insert.run("inner");
+            throw new Error("inner boom");
+          }),
+        ).toThrow("inner boom");
         insert.run("outer after inner");
       });
 
-      expect(database.prepare("SELECT value FROM scratch ORDER BY id ASC")
-        .all()
-        .map((row) => String(row.value))).toEqual(["outer", "outer after inner"]);
+      expect(
+        database
+          .prepare("SELECT value FROM scratch ORDER BY id ASC")
+          .all()
+          .map((row) => String(row.value)),
+      ).toEqual(["outer", "outer after inner"]);
     } finally {
       database.close();
     }

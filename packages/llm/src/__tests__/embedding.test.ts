@@ -29,7 +29,9 @@ describe("l2Normalize & dotProduct", () => {
   });
 
   it("rejects dotProduct on mismatched dimensions", () => {
-    expect(() => dotProduct(new Float32Array([1, 0]), new Float32Array([1, 0, 0]))).toThrow(RangeError);
+    expect(() => dotProduct(new Float32Array([1, 0]), new Float32Array([1, 0, 0]))).toThrow(
+      RangeError,
+    );
   });
 });
 
@@ -43,15 +45,18 @@ describe("OpenAICompatibleClient.embed", () => {
       capturedUrl = String(input);
       capturedAuth = new Headers(init?.headers).get("authorization") ?? "";
       capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      return new Response(JSON.stringify({
-        object: "list",
-        model: "text-embedding-3-small",
-        data: [
-          { index: 1, embedding: [0, 5, 12] },
-          { index: 0, embedding: [3, 4, 0] },
-        ],
-        usage: { prompt_tokens: 12, total_tokens: 12 },
-      }), { status: 200, headers: { "content-type": "application/json" } });
+      return new Response(
+        JSON.stringify({
+          object: "list",
+          model: "text-embedding-3-small",
+          data: [
+            { index: 1, embedding: [0, 5, 12] },
+            { index: 0, embedding: [3, 4, 0] },
+          ],
+          usage: { prompt_tokens: 12, total_tokens: 12 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
     };
 
     const client = new OpenAICompatibleClient({
@@ -99,25 +104,33 @@ describe("OpenAICompatibleClient.embed", () => {
       fetch: fetchSpy,
     });
 
-    await expect(client.embed({ input: "hello", signal: preAborted.signal })).rejects.toThrow("user cancelled");
+    await expect(client.embed({ input: "hello", signal: preAborted.signal })).rejects.toThrow(
+      "user cancelled",
+    );
     expect(fetchSpy).not.toHaveBeenCalled();
 
     const hangingClient = new OpenAICompatibleClient({
       model: "text-embedding-3-small",
       apiKey: "sk-test",
-      fetch: (_url, init) => new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new Error("aborted")));
-      }),
+      fetch: (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(init.signal?.reason ?? new Error("aborted")),
+          );
+        }),
     });
 
-    await expect(hangingClient.embed({ input: "slow", timeoutMs: 25 })).rejects.toThrow("timed out");
+    await expect(hangingClient.embed({ input: "slow", timeoutMs: 25 })).rejects.toThrow(
+      "timed out",
+    );
   });
 
   it("throws LlmProviderError on HTTP error or invalid JSON payload", async () => {
     const httpErrorClient = new OpenAICompatibleClient({
       model: "text-embedding-3-small",
       apiKey: "sk-test",
-      fetch: async () => new Response("rate limited", { status: 429, statusText: "Too Many Requests" }),
+      fetch: async () =>
+        new Response("rate limited", { status: 429, statusText: "Too Many Requests" }),
     });
     await expect(httpErrorClient.embed({ input: "hello" })).rejects.toMatchObject({
       name: "LlmProviderError",
@@ -136,7 +149,10 @@ describe("OpenAICompatibleClient.embed", () => {
 
 describe("ModelRouter & FakeLlmClient embedding routing", () => {
   it("reports isEmbeddingConfigured() = false until memory_embed is registered with a key", async () => {
-    const router = new ModelRouter().registerProvider("openai_compatible", openAICompatibleProvider);
+    const router = new ModelRouter().registerProvider(
+      "openai_compatible",
+      openAICompatibleProvider,
+    );
     expect(router.isEmbeddingConfigured()).toBe(false);
     await expect(router.embed({ input: "hi" })).rejects.toThrow(LlmError);
 

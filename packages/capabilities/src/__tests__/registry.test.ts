@@ -1,10 +1,6 @@
 import { fileURLToPath } from "node:url";
 
-import type {
-  CapabilityExecutor,
-  CognitiveSidecar,
-  ResultProjector,
-} from "@chorus-bot/contracts";
+import type { CapabilityExecutor, CognitiveSidecar, ResultProjector } from "@chorus-bot/contracts";
 import { describe, expect, it } from "vitest";
 
 import { DefaultResultProjector } from "../default-projector.js";

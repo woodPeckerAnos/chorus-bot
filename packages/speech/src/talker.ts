@@ -1,15 +1,6 @@
 import type { MindState, PriorityDirective, StanceFrame } from "@chorus-bot/contracts";
-import type {
-  LlmClient,
-  LlmMessage,
-  LlmToolDefinition,
-  StreamChatRequest,
-} from "@chorus-bot/llm";
-import type {
-  SpeechConversationTurn,
-  Talker,
-  TalkerRequest,
-} from "./speech-gate.js";
+import type { LlmClient, LlmMessage, LlmToolDefinition, StreamChatRequest } from "@chorus-bot/llm";
+import type { SpeechConversationTurn, Talker, TalkerRequest } from "./speech-gate.js";
 
 /**
  * 生产与 LoCoMo 基准语义同构的双维度记忆存储客观物理分工说明（纯客观架构事实，零机械规则清单）。
@@ -102,8 +93,7 @@ export class LlmTalker implements Talker {
   ) {
     if ("streamChat" in optionsOrClient) {
       this.client = optionsOrClient;
-      this.cacheableSystemPrefix =
-        cacheableSystemPrefix ?? DEFAULT_CACHEABLE_SYSTEM_PREFIX;
+      this.cacheableSystemPrefix = cacheableSystemPrefix ?? DEFAULT_CACHEABLE_SYSTEM_PREFIX;
       this.tools = extra.tools;
       this.temperature = extra.temperature;
       this.maxOutputTokens = extra.maxOutputTokens;
@@ -156,19 +146,12 @@ export class LlmTalker implements Talker {
       ...(stablePrefix.prioritySystemContext !== undefined
         ? { prioritySystemContext: stablePrefix.prioritySystemContext }
         : {}),
-      dynamicSystemContext: buildDynamicSystemContext(
-        request.stance,
-        request.mindState,
-      ),
+      dynamicSystemContext: buildDynamicSystemContext(request.stance, request.mindState),
       dynamicContextAtTail: true,
       messages: appendCurrentTurnMessage(stablePrefix.messages, request.userText, request.stance),
       ...(stablePrefix.tools !== undefined ? { tools: stablePrefix.tools } : {}),
-      ...(this.temperature !== undefined
-        ? { temperature: this.temperature }
-        : {}),
-      ...(this.maxOutputTokens !== undefined
-        ? { maxOutputTokens: this.maxOutputTokens }
-        : {}),
+      ...(this.temperature !== undefined ? { temperature: this.temperature } : {}),
+      ...(this.maxOutputTokens !== undefined ? { maxOutputTokens: this.maxOutputTokens } : {}),
       signal: request.signal,
     };
   }
@@ -186,8 +169,8 @@ export function buildPrioritySystemContextFromDirectives(
   }
   const lines = [
     "# Priority 最高优先硬约束（用户/系统显式钉选，严禁违背）",
-    ...priorityDirectives.map((directive, index) =>
-      `${index + 1}. [${directive.source}] ${directive.ruleText}`,
+    ...priorityDirectives.map(
+      (directive, index) => `${index + 1}. [${directive.source}] ${directive.ruleText}`,
     ),
   ];
   return lines.join("\n");
@@ -197,16 +180,16 @@ export function buildPrioritySystemContext(mindState: MindState): string | undef
   return buildPrioritySystemContextFromDirectives(mindState.priorityDirectives);
 }
 
-export function buildDynamicSystemContext(
-  stance: StanceFrame,
-  mindState: MindState,
-): string {
+export function buildDynamicSystemContext(stance: StanceFrame, mindState: MindState): string {
   // 探活降级后，用户要的能力确实不可用：此时坦诚说明“暂时用不了”才是真话，
   // 继续套用“严禁声称不能”会让 Bot 假装能做或编造结果。
   const missingCapabilities = stance.missingCapabilities;
   const sections: string[] = [];
 
-  if (mindState.workingCanvas !== undefined && mindState.workingCanvas.contentMarkdown.trim().length > 0) {
+  if (
+    mindState.workingCanvas !== undefined &&
+    mindState.workingCanvas.contentMarkdown.trim().length > 0
+  ) {
     sections.push(
       `# 工作记忆画布（v${mindState.workingCanvas.canvasVersion}，${mindState.workingCanvas.charCount}/${mindState.workingCanvas.hardLimitChars} 字）`,
       MEMORY_STORAGE_ARCHITECTURE_NOTE,
@@ -220,10 +203,7 @@ export function buildDynamicSystemContext(
       const initiator = item.lastInitiatedBy === undefined ? "未知" : item.lastInitiatedBy;
       return `- ${item.cueKey}：近3小时提及 ${item.mentionsInLast3h} 次（其中Bot主动 ${item.botMentionsInLast3h} 次），近7天提及 ${item.mentionsInLast7d} 次，最近发起方=${initiator}`;
     });
-    sections.push(
-      "# 客观语用遥测（近期提及频次注脚，供自然把握分寸）",
-      footnotes.join("\n"),
-    );
+    sections.push("# 客观语用遥测（近期提及频次注脚，供自然把握分寸）", footnotes.join("\n"));
   }
 
   sections.push(

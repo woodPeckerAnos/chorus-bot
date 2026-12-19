@@ -23,7 +23,9 @@ const stubArgs = `[${JSON.stringify(stubPath)}]`;
  * Worker 会一直停在 MCP 调用里，停机时必须被作用域取消而不是拖住退出。
  */
 function manifest(capIds: readonly ("stub_search" | "stub_image")[]): string {
-  const entries = capIds.map((capId) => `
+  const entries = capIds
+    .map(
+      (capId) => `
   - capId: ${capId}
     domain: ${capId === "stub_search" ? "信息检索" : "图像创作"}
     summaryForRouter: 测试能力 ${capId}
@@ -38,7 +40,9 @@ function manifest(capIds: readonly ("stub_search" | "stub_image")[]): string {
       allowedTools: [${capId === "stub_search" ? "search" : "generate_image"}]
     executionPolicy: { timeoutMs: 8000, probeTimeoutMs: 3000 }
     projectionRule: { targetSlot: ${capId === "stub_search" ? "verified_facts" : "pending_sparks"} }
-`).join("");
+`,
+    )
+    .join("");
   return `capabilities:${entries}`;
 }
 
@@ -61,7 +65,9 @@ function oneShotTimers(node: ScopeSnapshot): readonly string[] {
 }
 
 function scopeNames(node: ScopeSnapshot, prefix: string): readonly string[] {
-  return flatten(node).map((entry) => entry.name).filter((name) => name.startsWith(prefix));
+  return flatten(node)
+    .map((entry) => entry.name)
+    .filter((name) => name.startsWith(prefix));
 }
 
 interface SseLog {
@@ -143,19 +149,22 @@ describe("生命周期停机 E2E", () => {
       capabilitiesPath,
       dataDirectory,
       llm: testLlm({
-        onStructured: (request) => request.profile === "step0_fast"
-          ? {
-              posture: "HOLD",
-              intentNature: "EXPLICIT_TOOL_REQUEST",
-              holdTimeoutMs: 1_500,
-              actionsToSpawn: [{
-                actionId: "search-1",
-                capId: "stub_search",
-                intent: "查金价",
-                triggerEvidence: "金价",
-              }],
-            }
-          : { shouldRemember: false, category: "REJECTED", fact: "", evidenceQuote: "" },
+        onStructured: (request) =>
+          request.profile === "step0_fast"
+            ? {
+                posture: "HOLD",
+                intentNature: "EXPLICIT_TOOL_REQUEST",
+                holdTimeoutMs: 1_500,
+                actionsToSpawn: [
+                  {
+                    actionId: "search-1",
+                    capId: "stub_search",
+                    intent: "查金价",
+                    triggerEvidence: "金价",
+                  },
+                ],
+              }
+            : { shouldRemember: false, category: "REJECTED", fact: "", evidenceQuote: "" },
         onToolPlan: () => ({
           toolCalls: [{ id: "call-1", name: "search", arguments: { query: "金价" } }],
         }),
@@ -189,7 +198,11 @@ describe("生命周期停机 E2E", () => {
       body: JSON.stringify({ text: "帮我查一下金价" }),
     });
     expect(accepted.status).toBe(202);
-    expect(await accepted.json()).toMatchObject({ accepted: true, coalesced: true, coalesceMs: 900 });
+    expect(await accepted.json()).toMatchObject({
+      accepted: true,
+      coalesced: true,
+      coalesceMs: 900,
+    });
     expect(oneShotTimers(bot.rootScope.snapshot())).toContain(`timer:coalesce:${sessionId}`);
 
     // 热重载：移除 stub_image，旧 MCP 子进程被回收，树里不再有它的 cap:* 子域。
@@ -203,7 +216,9 @@ describe("生命周期停机 E2E", () => {
 
     // 聚合窗到期后进入 HOLD：turn 子域里挂着一次性 hold-fallback 定时器。
     const current = bot;
-    await waitUntil(() => oneShotTimers(current.rootScope.snapshot()).includes("timer:hold-fallback"));
+    await waitUntil(() =>
+      oneShotTimers(current.rootScope.snapshot()).includes("timer:hold-fallback"),
+    );
     await sse.waitFor("stance");
 
     // barge-in：打断即销毁 turn 子域，作用域树不留任何一次性定时器。
@@ -213,7 +228,9 @@ describe("生命周期停机 E2E", () => {
     });
     expect(bargeIn.status).toBe(200);
     await waitUntil(() => oneShotTimers(current.rootScope.snapshot()).length === 0);
-    const sseNode = flatten(bot.rootScope.snapshot()).find((node) => node.name === `sse:${sessionId}`);
+    const sseNode = flatten(bot.rootScope.snapshot()).find(
+      (node) => node.name === `sse:${sessionId}`,
+    );
     expect(sseNode?.state).toBe("ACTIVE");
     expect(sseNode?.activeTimers).toBe(1);
     expect(sse.ended()).toBe(false);

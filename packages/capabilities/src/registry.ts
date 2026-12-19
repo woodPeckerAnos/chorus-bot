@@ -1,8 +1,14 @@
+/**
+ * 能力注册表模块入口。
+ *
+ * 导出 `DefaultCapabilityRegistry` 与公开契约，实现 capabilities 清单加载、executor /
+ * projector / sidecar 注册、健康探活与热重载。manifest schema、注册表类型和快照辅助
+ * 位于 `./registry/support.ts`。
+ */
 import { readFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 
 import {
-  CapabilityManifestItemSchema,
   EffectScope,
   resolveProbeTimeoutMs,
   type CapabilitiesStatusSummary,
@@ -14,167 +20,37 @@ import {
   type ResultProjector,
   type Tier1RouterCard,
   type TransportConfig,
-  type WorkerStepUpdate,
 } from "@chorus-bot/contracts";
 import { parse as parseYaml } from "yaml";
-import { z } from "zod";
 
 import { DefaultResultProjector } from "./default-projector.js";
+import { resolveTransportEnv, type EnvSource } from "./env-placeholder.js";
 import {
-  redactSecrets,
-  resolveTransportEnv,
-  type EnvSource,
-} from "./env-placeholder.js";
+  CapabilityManifestSchema,
+  clone,
+  conciseError,
+  healthSnapshot,
+  isClosableExecutor,
+  routerCard,
+  type CapabilityRegistryOptions,
+  type CapabilityReloadOutcome,
+  type ProbingCapabilityRegistry,
+  type ResolvedEntry,
+} from "./registry/support.js";
 
-export interface CapabilityRegistry {
-  loadManifestFromYaml(yamlPath: string): Promise<void>;
-  registerExecutor(
-    transportType: CapabilityManifestItem["transport"]["type"],
-    executor: CapabilityExecutor,
-  ): void;
-  registerProjector(capId: string, projector: ResultProjector): void;
-  registerSidecar(sidecar: CognitiveSidecar): void;
-  /** Tier 1 名片：只包含 HEALTHY 能力，DEGRADED / DISABLED 自动剔除。 */
-  listRouterCards(): readonly Tier1RouterCard[];
-  /** DEGRADED / DISABLED 能力返回 false，调用方不得向其派发必败任务。 */
-  hasCapability(capId: string): boolean;
-  getSpec(capId: string): CapabilityManifestItem;
-  getExecutor(capId: string): CapabilityExecutor;
-  getProjector(capId: string): ResultProjector;
-  listSidecars(): readonly CognitiveSidecar[];
-  /**
-   * 当前已登记但不可用的能力名片（探活失败 / 缺密钥 / 已禁用）。
-   * Step 0 据此把“用户要的能力暂时挂了”转成 missingCapabilities，而不是盲目派发。
-   */
-  listUnavailableCards?(): readonly Tier1RouterCard[];
-}
-
-export interface SubmitActionInput {
-  readonly sessionId: string;
-  readonly actionId: string;
-  readonly capId: string;
-  readonly toolName: string;
-  readonly args: Readonly<Record<string, unknown>>;
-  readonly onUpdate: (update: WorkerStepUpdate) => Promise<void>;
-}
-
-export interface ActiveActionRef {
-  readonly actionId: string;
-  readonly capId: string;
-}
-
-export interface WorkerPool {
-  submit(input: SubmitActionInput): void;
-  cancel(actionId: string, reason: string): Promise<void>;
-  isCancelled(actionId: string): boolean;
-  listActiveActions(sessionId: string): readonly ActiveActionRef[];
-}
-
-export type CapabilityReloadOutcome =
-  | { readonly ok: true; readonly changed: boolean }
-  | { readonly ok: false; readonly error: string };
-
-/** 可按 capId 关闭常驻连接的执行器（目前只有 McpClientPool）。 */
-export interface ClosableExecutor {
-  close(capId: string): Promise<void>;
-  closeAll(): Promise<void>;
-}
-
-/** 带 fail-soft 探活与热重载的注册表；组合根只依赖它，不依赖具体实现。 */
-export interface ProbingCapabilityRegistry extends CapabilityRegistry {
-  probeAll(): Promise<CapabilitiesStatusSummary>;
-  status(): CapabilitiesStatusSummary;
-  reloadFromYaml(yamlPath: string): Promise<CapabilityReloadOutcome>;
-  markDegraded(capId: string, reason: string): void;
-  close(): Promise<void>;
-}
-
-export interface CapabilityRegistryOptions {
-  /** `${ENV_VAR}` 解析用的环境；默认 process.env。 */
-  readonly env?: EnvSource;
-  readonly now?: () => Date;
-  /** manifest 未声明 probeTimeoutMs 时使用的兜底限时；缺省按传输类型取默认档。 */
-  readonly probeTimeoutMs?: number;
-  readonly onHealthChanged?: (snapshot: CapabilityHealthSnapshot) => void;
-  /** 父作用域；缺省时自建独立作用域，既有调用方无需改动。 */
-  readonly parentScope?: EffectScope;
-}
+export type {
+  ActiveActionRef,
+  CapabilityRegistry,
+  CapabilityRegistryOptions,
+  CapabilityReloadOutcome,
+  ClosableExecutor,
+  ProbingCapabilityRegistry,
+  SubmitActionInput,
+  WorkerPool,
+} from "./registry/support.js";
 
 /** 关闭全部执行器的兜底限时；显式放宽，避免被作用域默认 3s 单步守卫提前截断。 */
 const CLOSE_EXECUTORS_TIMEOUT_MS = 30_000;
-
-/** 对整个 YAML 文档验证，而不是逐条 parse 后接受一个部分有效的 manifest。 */
-const CapabilityManifestSchema = z
-  .object({
-    capabilities: z.array(CapabilityManifestItemSchema),
-  })
-  .strict();
-
-interface ResolvedEntry {
-  /** 已完成 `${ENV_VAR}` 解析的 spec；只供 Tier 2 执行层读取。 */
-  readonly spec: CapabilityManifestItem;
-  readonly signature: string;
-  readonly requiredEnvVars: readonly string[];
-  readonly missingEnvVars: readonly string[];
-}
-
-interface SnapshotInput {
-  readonly capId: string;
-  readonly domain: string;
-  readonly transportType: string;
-  readonly enabled: boolean;
-  readonly requiredEnvVars: readonly string[];
-  readonly missingEnvVars: readonly string[];
-  readonly state: CapabilityHealthState;
-  readonly lastCheckedAt: string;
-  readonly exposedTools?: readonly string[];
-  readonly latencyMs?: number;
-  readonly error?: string;
-}
-
-function clone<T>(value: T): T {
-  return structuredClone(value);
-}
-
-function routerCard(spec: CapabilityManifestItem): Tier1RouterCard {
-  // 这里刻意逐字段挑选，不能用“删除 transport”之类的浅拷贝：未来 spec
-  // 新增的密钥或执行细节也不应意外泄漏给 Tier 1。
-  return Object.freeze({
-    capId: spec.capId,
-    domain: spec.domain,
-    summaryForRouter: spec.summaryForRouter,
-    latencyTier: spec.latencyTier,
-    defaultPosture: spec.defaultPosture,
-    holdFallbackMs: spec.holdFallbackMs,
-  });
-}
-
-/** 健康快照只允许出现变量名；错误摘要统一脱敏并限长。 */
-function healthSnapshot(input: SnapshotInput): CapabilityHealthSnapshot {
-  return Object.freeze({
-    capId: input.capId,
-    domain: input.domain,
-    transportType: input.transportType,
-    state: input.state,
-    enabled: input.enabled,
-    requiredEnvVars: Object.freeze([...input.requiredEnvVars]),
-    missingEnvVars: Object.freeze([...input.missingEnvVars]),
-    exposedTools: Object.freeze([...(input.exposedTools ?? [])]),
-    ...(input.latencyMs === undefined ? {} : { latencyMs: Math.round(input.latencyMs) }),
-    lastCheckedAt: input.lastCheckedAt,
-    ...(input.error === undefined ? {} : { error: redactSecrets(input.error) }),
-  });
-}
-
-function conciseError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.length > 240 ? `${message.slice(0, 240)}…` : message;
-}
-
-function isClosableExecutor(value: CapabilityExecutor): value is CapabilityExecutor & ClosableExecutor {
-  const candidate = value as Partial<ClosableExecutor>;
-  return typeof candidate.close === "function" && typeof candidate.closeAll === "function";
-}
 
 export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
   readonly #entries = new Map<string, ResolvedEntry>();
@@ -201,13 +77,18 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
     this.#onHealthChanged = options.onHealthChanged;
     // 只有显式传参才校验：缺省值由 resolveProbeTimeoutMs 按传输类型给出。
     if (
-      this.#probeTimeoutMs !== undefined
-      && (!Number.isFinite(this.#probeTimeoutMs) || this.#probeTimeoutMs <= 0)
+      this.#probeTimeoutMs !== undefined &&
+      (!Number.isFinite(this.#probeTimeoutMs) || this.#probeTimeoutMs <= 0)
     ) {
       throw new RangeError("probeTimeoutMs 必须是正有限数");
     }
-    this.#scope = options.parentScope?.fork("capability-registry") ?? new EffectScope("capability-registry");
-    this.#scope.onDispose("close-executors", () => this.#closeExecutors(), CLOSE_EXECUTORS_TIMEOUT_MS);
+    this.#scope =
+      options.parentScope?.fork("capability-registry") ?? new EffectScope("capability-registry");
+    this.#scope.onDispose(
+      "close-executors",
+      () => this.#closeExecutors(),
+      CLOSE_EXECUTORS_TIMEOUT_MS,
+    );
   }
 
   /** 组合根据此把注册表挂进统一的作用域树。 */
@@ -319,8 +200,9 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
   }
 
   public status(): CapabilitiesStatusSummary {
-    const items = [...this.#entries.keys()].map((capId) =>
-      this.#health.get(capId) ?? this.#unprobedSnapshot(capId));
+    const items = [...this.#entries.keys()].map(
+      (capId) => this.#health.get(capId) ?? this.#unprobedSnapshot(capId),
+    );
     const count = (state: CapabilityHealthState): number =>
       items.filter((item) => item.state === state).length;
     return Object.freeze({
@@ -349,17 +231,19 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
     if (entry === undefined) return;
     const { spec } = entry;
     const enabled = spec.enabled !== false;
-    this.#publish(healthSnapshot({
-      capId,
-      domain: spec.domain,
-      transportType: spec.transport.type,
-      enabled,
-      requiredEnvVars: entry.requiredEnvVars,
-      missingEnvVars: entry.missingEnvVars,
-      state: enabled ? "DEGRADED" : "DISABLED",
-      lastCheckedAt: this.#now().toISOString(),
-      ...(enabled ? { error: conciseError(reason) } : {}),
-    }));
+    this.#publish(
+      healthSnapshot({
+        capId,
+        domain: spec.domain,
+        transportType: spec.transport.type,
+        enabled,
+        requiredEnvVars: entry.requiredEnvVars,
+        missingEnvVars: entry.missingEnvVars,
+        state: enabled ? "DEGRADED" : "DISABLED",
+        lastCheckedAt: this.#now().toISOString(),
+        ...(enabled ? { error: conciseError(reason) } : {}),
+      }),
+    );
   }
 
   /** 关闭全部常驻连接（进程退出或组合根销毁时调用）；幂等，且单个失败不阻断其余回收。 */
@@ -370,13 +254,15 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
   /** 关闭全部可关闭执行器；作为作用域清理项，单个失败只记录、不阻断其余回收。 */
   async #closeExecutors(): Promise<void> {
     const executors = new Set(this.#executors.values());
-    await Promise.all([...executors].filter(isClosableExecutor).map(async (executor) => {
-      try {
-        await executor.closeAll();
-      } catch {
-        // 关闭失败不能阻断其余资源回收；子进程由传输层自身的 SIGKILL 兜底。
-      }
-    }));
+    await Promise.all(
+      [...executors].filter(isClosableExecutor).map(async (executor) => {
+        try {
+          await executor.closeAll();
+        } catch {
+          // 关闭失败不能阻断其余资源回收；子进程由传输层自身的 SIGKILL 兜底。
+        }
+      }),
+    );
   }
 
   /**
@@ -414,8 +300,11 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
     for (const capId of changed) {
       const previous = this.#entries.get(capId);
       const next = incoming.get(capId);
-      if (previous !== undefined && next !== undefined
-        && previous.spec.transport.type !== next.spec.transport.type) {
+      if (
+        previous !== undefined &&
+        next !== undefined &&
+        previous.spec.transport.type !== next.spec.transport.type
+      ) {
         await this.#closeExecutor(capId);
       }
     }
@@ -455,8 +344,12 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
   }
 
   /** 对给定视图并发探活；任何单项失败都只降级该能力，绝不抛出。 */
-  #probeEntries(entries: ReadonlyMap<string, ResolvedEntry>): Promise<readonly CapabilityHealthSnapshot[]> {
-    return Promise.all([...entries.keys()].map((capId) => this.#probeOne(capId, entries.get(capId))));
+  #probeEntries(
+    entries: ReadonlyMap<string, ResolvedEntry>,
+  ): Promise<readonly CapabilityHealthSnapshot[]> {
+    return Promise.all(
+      [...entries.keys()].map((capId) => this.#probeOne(capId, entries.get(capId))),
+    );
   }
 
   async #probeOne(
@@ -499,9 +392,8 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
     }
 
     // manifest 显式值 > 构造参数 > 传输类型默认档。
-    const timeoutMs = spec.executionPolicy.probeTimeoutMs
-      ?? this.#probeTimeoutMs
-      ?? resolveProbeTimeoutMs(spec);
+    const timeoutMs =
+      spec.executionPolicy.probeTimeoutMs ?? this.#probeTimeoutMs ?? resolveProbeTimeoutMs(spec);
     const controller = new AbortController();
     const startedAt = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -520,9 +412,7 @@ export class DefaultCapabilityRegistry implements ProbingCapabilityRegistry {
         timeout,
       ]);
       const allowed = new Set(spec.transport.allowedTools);
-      const exposedTools = tools
-        .map((tool) => tool.name)
-        .filter((name) => allowed.has(name));
+      const exposedTools = tools.map((tool) => tool.name).filter((name) => allowed.has(name));
       const latencyMs = performance.now() - startedAt;
       if (exposedTools.length === 0) {
         await this.#closeExecutor(capId);
