@@ -305,6 +305,10 @@ export interface JudgeSingleRecordOptions {
   readonly judgeModelName: string;
   readonly ledger: CostLedger;
   readonly stage: "judge_primary" | "judge_secondary";
+  /** 可选最大输出 Token 上限（默认 200），离线重判工具可用于约束思考型模型输出长度。 */
+  readonly maxOutputTokens?: number;
+  /** 可选是否显式透传 `disableReasoning`（默认 `true`）；异构 OpenAI-Compatible 端点可通过配置关闭或改用自定义参数。 */
+  readonly disableReasoning?: boolean;
 }
 
 /** 对单条 QA 记录执行 LLM-as-a-Judge 判定（自动区分 Category 1–4 与 Category 5 对抗题）。 */
@@ -337,8 +341,8 @@ export async function judgeSingleRecord(
       schema: JudgeVerdictSchema,
       schemaName: isAdversarial ? "locomo_judge_adversarial" : "locomo_judge_standard",
       temperature: 0,
-      maxOutputTokens: 200,
-      disableReasoning: true,
+      maxOutputTokens: options.maxOutputTokens ?? 200,
+      ...(options.disableReasoning === false ? {} : { disableReasoning: true }),
       messages: [{ role: "user", content: userPayload }],
     }),
   );
