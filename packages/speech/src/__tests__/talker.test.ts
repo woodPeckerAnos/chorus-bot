@@ -128,12 +128,14 @@ describe("LlmTalker", () => {
       userText: "今晚吃什么？",
       stance: makeStance({ posture: "DIRECT" }),
       mindState: makeMindState({
-        priorityDirectives: [{
-          ruleId: "prio-1",
-          ruleText: "严禁推荐任何含花生的菜品",
-          source: "USER_EXPLICIT",
-          createdAt: "2026-12-16T00:00:00.000Z",
-        }],
+        priorityDirectives: [
+          {
+            ruleId: "prio-1",
+            ruleText: "严禁推荐任何含花生的菜品",
+            source: "USER_EXPLICIT",
+            createdAt: "2026-12-16T00:00:00.000Z",
+          },
+        ],
         workingCanvas: {
           canvasVersion: 2,
           sha256Hash: "hash-2",
@@ -143,13 +145,15 @@ describe("LlmTalker", () => {
           referencedNodeIds: ["node-1"],
           updatedAt: "2026-12-16T00:00:00.000Z",
         },
-        pragmaticTelemetry: [{
-          cueKey: "饮食偏好",
-          mentionsInLast3h: 3,
-          botMentionsInLast3h: 2,
-          mentionsInLast7d: 4,
-          lastInitiatedBy: "bot",
-        }],
+        pragmaticTelemetry: [
+          {
+            cueKey: "饮食偏好",
+            mentionsInLast3h: 3,
+            botMentionsInLast3h: 2,
+            mentionsInLast7d: 4,
+            lastInitiatedBy: "bot",
+          },
+        ],
       }),
       recentTurns: [{ role: "user", text: "你好" }],
       signal: new AbortController().signal,

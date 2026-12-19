@@ -3,21 +3,14 @@ import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import type { MindState, StanceFrame } from "@chorus-bot/contracts";
-import {
-  computeCacheHitRate,
-  type LlmUsage,
-  type RawRequestPayloadEvent,
-} from "@chorus-bot/llm";
+import { computeCacheHitRate, type LlmUsage, type RawRequestPayloadEvent } from "@chorus-bot/llm";
 import {
   CacheSafeForkConsolidator,
   MemoryColdStore,
   MemoryDatabase,
   WorkingCanvasManager,
 } from "@chorus-bot/plugin-memory";
-import {
-  LlmTalker,
-  type SpeechConversationTurn,
-} from "@chorus-bot/speech";
+import { LlmTalker, type SpeechConversationTurn } from "@chorus-bot/speech";
 import { createModelRouter } from "../apps/bot-cli/src/model-router.js";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -152,9 +145,10 @@ async function main() {
         replyText += chunk;
       }
       const elapsedMs = Math.round(performance.now() - t0);
-      const usage = observedUsages.length > usageCountBefore
-        ? observedUsages[observedUsages.length - 1]
-        : undefined;
+      const usage =
+        observedUsages.length > usageCountBefore
+          ? observedUsages[observedUsages.length - 1]
+          : undefined;
       const promptTokens = usage?.inputTokens ?? 0;
       const cachedPromptTokens = usage?.cachedPromptTokens ?? 0;
       const hitRate = computeCacheHitRate(usage);
@@ -208,12 +202,15 @@ async function main() {
     if (turn6Payload !== undefined && forkPayload !== undefined) {
       const turn6Prefix = turn6Payload.messages.slice(0, -1);
       bytePrefixAligned =
-        JSON.stringify(forkPayload.messages.slice(0, turn6Prefix.length)) === JSON.stringify(turn6Prefix);
+        JSON.stringify(forkPayload.messages.slice(0, turn6Prefix.length)) ===
+        JSON.stringify(turn6Prefix);
       toolsAligned = JSON.stringify(forkPayload.tools) === JSON.stringify(turn6Payload.tools);
     }
 
     console.log("\n=== 探针汇总表 ===");
-    console.log("| Step | promptTokens | cachedPromptTokens | cacheHitRate | outputTokens | elapsedMs | Note |");
+    console.log(
+      "| Step | promptTokens | cachedPromptTokens | cacheHitRate | outputTokens | elapsedMs | Note |",
+    );
     console.log("| --- | ---: | ---: | ---: | ---: | ---: | --- |");
     for (const r of rows) {
       console.log(

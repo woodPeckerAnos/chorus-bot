@@ -23,22 +23,31 @@ export interface FastPreFilterInput {
   readonly activeActions: readonly { readonly actionId: string }[];
 }
 
-const PURE_CANCEL_PATTERN = /^(?:(?:先)?(?:算了|不用了?|不需要了?|别查了?|别搜了?|别找了?|别弄了?|别搞了?|别画了?|别做了?|别写了?|停(?:下|止)?|取消|打住|到此为止|先放下|不用继续|不要继续))(?:不用了?|不需要了?)?(?:吧|啦|了)?$/u;
+const PURE_CANCEL_PATTERN =
+  /^(?:(?:先)?(?:算了|不用了?|不需要了?|别查了?|别搜了?|别找了?|别弄了?|别搞了?|别画了?|别做了?|别写了?|停(?:下|止)?|取消|打住|到此为止|先放下|不用继续|不要继续))(?:不用了?|不需要了?)?(?:吧|啦|了)?$/u;
 /** 只针对前台发言的停止短语；有活跃任务时不据此取消后台任务，交给模型判断。 */
 const FRONT_STOP_PATTERN = /^(?:别说了?|别讲了?|住嘴|闭嘴)(?:吧|啦|了)?$/u;
-const LOW_SIGNAL_PATTERN = /^(?:嗯+|哦+|噢+|啊+|呀+|哈+|嘿+|呵呵+|嘻嘻+|好的?|好嘞|行|可以|是的?|对|对的|没错|收到|了解|明白|谢谢|谢啦|多谢|ok+|okay|yes|yep|yeah|sure|k)$/iu;
-const FORMAT_CONTINUATION_PATTERN = /(?:整理|排版|格式|列表|表格|分成|分为|第.{0,6}(?:行|点|段)|写上|加上|附上|保留|去掉|语气|简洁|简短|详细|换个说法)/u;
+const LOW_SIGNAL_PATTERN =
+  /^(?:嗯+|哦+|噢+|啊+|呀+|哈+|嘿+|呵呵+|嘻嘻+|好的?|好嘞|行|可以|是的?|对|对的|没错|收到|了解|明白|谢谢|谢啦|多谢|ok+|okay|yes|yep|yeah|sure|k)$/iu;
+const FORMAT_CONTINUATION_PATTERN =
+  /(?:整理|排版|格式|列表|表格|分成|分为|第.{0,6}(?:行|点|段)|写上|加上|附上|保留|去掉|语气|简洁|简短|详细|换个说法)/u;
 const NEW_LOOKUP_PATTERN = /(?:查(?!到)|搜|检索|多少钱|是多少|怎么样|为什么|是否|有没有)/u;
 const QUOTE_PREFIX_PATTERN = /^\s*\[(?:引用|转发消息)/u;
 const VAGUE_REFERENCE_PATTERN = /(?:这个|那个|这段|那条|这张|这位|那位|它|其)/u;
 const QUOTED_MEDIA_PLACEHOLDER_PATTERN = /\[(?:图片|视频|文件|附件|语音)\]/u;
-const PREEMPTIVE_CONTEXT_PATTERN = /(?:不对|不是这个|还是改成|还是改为|换个话题|换话题|说点别的|聊点别的|先说别的|先聊别的|先看这个|先弄这个|先做另一|推翻)/u;
+const PREEMPTIVE_CONTEXT_PATTERN =
+  /(?:不对|不是这个|还是改成|还是改为|换个话题|换话题|说点别的|聊点别的|先说别的|先聊别的|先看这个|先弄这个|先做另一|推翻)/u;
 
 function isFormattingContinuation(userText: string): boolean {
-  const lines = userText.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
-  return lines.length > 0
-    && lines.every((line) => FORMAT_CONTINUATION_PATTERN.test(line))
-    && !NEW_LOOKUP_PATTERN.test(userText);
+  const lines = userText
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  return (
+    lines.length > 0 &&
+    lines.every((line) => FORMAT_CONTINUATION_PATTERN.test(line)) &&
+    !NEW_LOOKUP_PATTERN.test(userText)
+  );
 }
 
 function compactText(text: string): string {
@@ -67,9 +76,12 @@ export function tryFastPreFilter(input: FastPreFilterInput): Step0Decision | nul
     // 只调整旧结果的呈现方式，不取消旧动作，也不重复发起事实检索。
     return directDecision();
   }
-  if (QUOTE_PREFIX_PATTERN.test(input.userText)
-    && (VAGUE_REFERENCE_PATTERN.test(input.userText) || QUOTED_MEDIA_PLACEHOLDER_PATTERN.test(input.userText))
-    && !NEW_LOOKUP_PATTERN.test(input.userText)) {
+  if (
+    QUOTE_PREFIX_PATTERN.test(input.userText) &&
+    (VAGUE_REFERENCE_PATTERN.test(input.userText) ||
+      QUOTED_MEDIA_PLACEHOLDER_PATTERN.test(input.userText)) &&
+    !NEW_LOOKUP_PATTERN.test(input.userText)
+  ) {
     // 模糊引用或只有媒体占位符时没有可执行实体，不能替用户自行检索/转换。
     return directDecision();
   }
@@ -84,8 +96,11 @@ export function tryFastPreFilter(input: FastPreFilterInput): Step0Decision | nul
       suggestedAngle: "简短确认已停止当前任务",
     };
   }
-  if (input.activeActions.length === 0 && compact.length > 0
-    && (PURE_CANCEL_PATTERN.test(compact) || FRONT_STOP_PATTERN.test(compact))) {
+  if (
+    input.activeActions.length === 0 &&
+    compact.length > 0 &&
+    (PURE_CANCEL_PATTERN.test(compact) || FRONT_STOP_PATTERN.test(compact))
+  ) {
     // 真值表行 3：没有后台任务，只打断前台发言或叫停话题。
     return {
       ...directDecision(),
@@ -96,7 +111,9 @@ export function tryFastPreFilter(input: FastPreFilterInput): Step0Decision | nul
   }
   if (input.activeActions.length > 0 || input.userText.trim().length === 0) return null;
   const characters = Array.from(compact);
-  const punctuationOrEmojiOnly = /^[\s\p{P}\p{S}\p{Extended_Pictographic}\uFE0F]+$/u.test(input.userText);
+  const punctuationOrEmojiOnly = /^(?:[\s\p{P}\p{S}\p{Extended_Pictographic}]|\uFE0F)+$/u.test(
+    input.userText,
+  );
   if (punctuationOrEmojiOnly || (characters.length <= 12 && LOW_SIGNAL_PATTERN.test(compact))) {
     return directDecision();
   }
@@ -116,9 +133,10 @@ export function sanitizeStep0Decision(
   activeActions?: Parameters<Step0Router["decide"]>[0]["activeActions"],
 ): Step0Decision {
   const activeIds = new Set((activeActions ?? []).map((action) => action.actionId));
-  let actionsToCancel = activeActions === undefined
-    ? decision.actionsToCancel
-    : decision.actionsToCancel.filter((actionId) => activeIds.has(actionId));
+  let actionsToCancel =
+    activeActions === undefined
+      ? decision.actionsToCancel
+      : decision.actionsToCancel.filter((actionId) => activeIds.has(actionId));
   const known = new Set(knownCapIds);
   const source = withoutWhitespace(userText);
   const missing = new Set(decision.missingCapabilities);
@@ -131,7 +149,8 @@ export function sanitizeStep0Decision(
     return evidence.length > 0 && source.includes(evidence);
   });
 
-  const chatOrCancel = decision.intentNature === "CHAT_OR_VENT" || decision.intentNature === "PURE_CANCEL";
+  const chatOrCancel =
+    decision.intentNature === "CHAT_OR_VENT" || decision.intentNature === "PURE_CANCEL";
   // 真值表 R2：闲聊/吐槽与纯叫停绝不规划新动作。
   if (chatOrCancel) actionsToSpawn = [];
 
@@ -140,12 +159,12 @@ export function sanitizeStep0Decision(
   if (decision.intentNature === "PURE_CANCEL") interruptCurrentSpeech = true;
 
   if (
-    !chatOrCancel
-    && actionsToSpawn.length > 0
-    && actionsToCancel.length === 0
-    && activeActions !== undefined
-    && activeActions.length > 0
-    && PREEMPTIVE_CONTEXT_PATTERN.test(userText)
+    !chatOrCancel &&
+    actionsToSpawn.length > 0 &&
+    actionsToCancel.length === 0 &&
+    activeActions !== undefined &&
+    activeActions.length > 0 &&
+    PREEMPTIVE_CONTEXT_PATTERN.test(userText)
   ) {
     // 真值表行 2：活跃任务仍在时明确改口重做，模型漏列取消集时由清洗层
     // 按权威 activeActions 补齐，不让旧任务在后台空跑。
@@ -242,8 +261,8 @@ export class DefaultStep0Router implements Step0Router {
           "posture 只能是 DIRECT、HOLD、BRIDGE，它只决定本轮如何开口回复，与是否取消旧任务、是否打断当前发言完全无关：DIRECT 无需外部能力即可答；HOLD 约 1.5 秒的单一快查；BRIDGE 明显耗时检索/创作。holdTimeoutMs 是非负整数毫秒。",
           "interruptCurrentSpeech 是独立布尔信号：用户叫停、撤回、推翻旧任务，或明确要求停止当前话题/发言时为 true，其余一律 false。actionsToCancel 非空时它必须为 true。",
           "actionsToSpawn 每项只能含 actionId、capId、intent、triggerEvidence，不要添加 params。triggerEvidence 必须逐字摘录当前用户原话中直接触发该能力的连续片段。没有内容的数组输出 []。",
-          "无工具闲聊示例：{\"posture\":\"DIRECT\",\"intentNature\":\"CHAT_OR_VENT\",\"interruptCurrentSpeech\":false,\"holdTimeoutMs\":0,\"actionsToSpawn\":[],\"actionsToCancel\":[],\"missingCapabilities\":[],\"suggestedAngle\":\"简短自然回应\"}。",
-          "纯叫停示例（有活跃任务，用户说“算了别查了”）：{\"posture\":\"DIRECT\",\"intentNature\":\"PURE_CANCEL\",\"interruptCurrentSpeech\":true,\"holdTimeoutMs\":0,\"actionsToSpawn\":[],\"actionsToCancel\":[\"<活跃任务 actionId>\"],\"missingCapabilities\":[],\"suggestedAngle\":\"简短确认已停止\"}。",
+          '无工具闲聊示例：{"posture":"DIRECT","intentNature":"CHAT_OR_VENT","interruptCurrentSpeech":false,"holdTimeoutMs":0,"actionsToSpawn":[],"actionsToCancel":[],"missingCapabilities":[],"suggestedAngle":"简短自然回应"}。',
+          '纯叫停示例（有活跃任务，用户说“算了别查了”）：{"posture":"DIRECT","intentNature":"PURE_CANCEL","interruptCurrentSpeech":true,"holdTimeoutMs":0,"actionsToSpawn":[],"actionsToCancel":["<活跃任务 actionId>"],"missingCapabilities":[],"suggestedAngle":"简短确认已停止"}。',
           "改口重做示例（旧任务仍活跃，用户说“别画水彩了，改画赛博朋克”）：posture 按新任务给 BRIDGE 或 HOLD，intentNature=EXPLICIT_TOOL_REQUEST，interruptCurrentSpeech=true，actionsToCancel 列出旧任务 actionId，actionsToSpawn 规划新任务。取消旧任务与暖场新任务必须同时成立。",
           "空闲重试示例（旧任务已结束，用户说“再查一次/重新画一张”）：posture 按新任务给 BRIDGE 或 HOLD，interruptCurrentSpeech=false，actionsToCancel=[]，actionsToSpawn 规划新任务。",
           "以下类别默认禁止触发工具：带天气、金额、行情等领域词的情绪吐槽；对 Bot 自身行为、话多或思考过程的元评价；玩梗、反问、纯引用接茬；只要求调整旧结果的格式、顺序、详略或展示字段的续问。领域词出现不等于工具请求，格式化续问不重复检索。",
@@ -254,26 +273,30 @@ export class DefaultStep0Router implements Step0Router {
           "若 capabilityCards 中包含 memory_recall，请遵守双存储客观物理分工：workingCanvas 与 Archived Chapters 是有损压缩的导航视图，记录最新演进状态与宏观时间脉络；底层冷库（经 memory_recall 检索）保存无损逐字原文、完整事件清单、精确时间戳与发言人归属。时间维上，若最新演进状态与早期某条原话存在状态变更冲突，以时间戳更新的证据为准；保真维上，画布或章节目录未提及某早期细节并不代表该事件未发生，当需要核实精确日期、专有名词、发言人归属、具体细节或跨时段完整清单时，应优先立项 memory_recall（posture=HOLD）查阅冷库原文，而不是仅凭有损摘要直接断言或抢答；若是普通闲聊/吐槽，则不要误触发 memory_recall。",
           "suggestedAngle 给拟人表达一个简短角度，不要生成最终答案。",
         ].join("\n"),
-        messages: [{
-          role: "user",
-          content: JSON.stringify({
-            currentUserText: params.userText,
-            recentTurns: params.recentTurns.slice(-6),
-            activeActions: params.activeActions,
-            capabilityCards: routerCards,
-            ...(params.priorityDirectivesSummary !== undefined && params.priorityDirectivesSummary.length > 0
-              ? { priorityDirectives: params.priorityDirectivesSummary }
-              : {}),
-            ...(params.workingCanvasMarkdown !== undefined && params.workingCanvasMarkdown.trim().length > 0
-              ? { workingCanvas: params.workingCanvasMarkdown }
-              : {}),
-            unavailableCapabilities: (params.unavailableCapabilities ?? []).map((card) => ({
-              capId: card.capId,
-              domain: card.domain,
-              summary: card.summaryForRouter,
-            })),
-          }),
-        }],
+        messages: [
+          {
+            role: "user",
+            content: JSON.stringify({
+              currentUserText: params.userText,
+              recentTurns: params.recentTurns.slice(-6),
+              activeActions: params.activeActions,
+              capabilityCards: routerCards,
+              ...(params.priorityDirectivesSummary !== undefined &&
+              params.priorityDirectivesSummary.length > 0
+                ? { priorityDirectives: params.priorityDirectivesSummary }
+                : {}),
+              ...(params.workingCanvasMarkdown !== undefined &&
+              params.workingCanvasMarkdown.trim().length > 0
+                ? { workingCanvas: params.workingCanvasMarkdown }
+                : {}),
+              unavailableCapabilities: (params.unavailableCapabilities ?? []).map((card) => ({
+                capId: card.capId,
+                domain: card.domain,
+                summary: card.summaryForRouter,
+              })),
+            }),
+          },
+        ],
         signal: controller.signal,
       });
       return sanitizeStep0Decision(

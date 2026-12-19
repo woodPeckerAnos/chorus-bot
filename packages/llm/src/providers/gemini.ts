@@ -51,7 +51,8 @@ function geminiUsage(value: unknown): LlmUsage | undefined {
   const inputTokens = numberProperty(object, "promptTokenCount");
   const outputTokens = numberProperty(object, "candidatesTokenCount");
   const totalTokens = numberProperty(object, "totalTokenCount");
-  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) return undefined;
+  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined)
+    return undefined;
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
@@ -68,10 +69,12 @@ function functionArguments(value: unknown, id: string): Readonly<Record<string, 
       const parsed = asObject(JSON.parse(value) as unknown);
       if (parsed !== undefined) return parsed;
     } catch (cause) {
-      throw new LlmProviderError(`Gemini function call \"${id}\" has malformed arguments.`, { cause });
+      throw new LlmProviderError(`Gemini function call "${id}" has malformed arguments.`, {
+        cause,
+      });
     }
   }
-  throw new LlmProviderError(`Gemini function call \"${id}\" arguments must be an object.`);
+  throw new LlmProviderError(`Gemini function call "${id}" arguments must be an object.`);
 }
 
 interface ParsedCandidate {
@@ -101,7 +104,7 @@ function parseCandidate(payload: JsonObject): ParsedCandidate {
       const name = textProperty(functionCall, "name");
       const id = textProperty(functionCall, "id") ?? `gemini_tool_${toolCalls.length}_${index}`;
       if (name === undefined || name.length === 0) {
-        throw new LlmProviderError(`Gemini function call \"${id}\" has no name.`);
+        throw new LlmProviderError(`Gemini function call "${id}" has no name.`);
       }
       toolCalls.push({ id, name, arguments: functionArguments(functionCall.args, id) });
     } else if (part.thought !== true) {
@@ -117,25 +120,27 @@ function parseCandidate(payload: JsonObject): ParsedCandidate {
 }
 
 function geminiContents(request: LlmCompletionRequest): JsonObject[] {
-  return request.messages.filter((message) => message.role !== "system").map((message) => {
-    if (message.role === "tool") {
-      return {
-        role: "user",
-        parts: [
-          {
-            functionResponse: {
-              name: message.toolCallId ?? "tool",
-              response: { result: message.content },
+  return request.messages
+    .filter((message) => message.role !== "system")
+    .map((message) => {
+      if (message.role === "tool") {
+        return {
+          role: "user",
+          parts: [
+            {
+              functionResponse: {
+                name: message.toolCallId ?? "tool",
+                response: { result: message.content },
+              },
             },
-          },
-        ],
+          ],
+        };
+      }
+      return {
+        role: message.role === "assistant" ? "model" : "user",
+        parts: [{ text: message.content }],
       };
-    }
-    return {
-      role: message.role === "assistant" ? "model" : "user",
-      parts: [{ text: message.content }],
-    };
-  });
+    });
 }
 
 function geminiSystemParts(request: LlmCompletionRequest): JsonObject[] {
@@ -202,10 +207,9 @@ export class GeminiClient extends BaseLlmClient {
 
   private async send(request: LlmCompletionRequest, stream: boolean): Promise<Response> {
     throwIfAborted(request.signal);
-    const baseUrl = (this.configuration.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta").replace(
-      /\/+$/,
-      "",
-    );
+    const baseUrl = (
+      this.configuration.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta"
+    ).replace(/\/+$/, "");
     const model = encodeURIComponent(this.configuration.model.replace(/^models\//, ""));
     const method = stream ? "streamGenerateContent?alt=sse" : "generateContent";
     const response = await this.fetchImplementation(`${baseUrl}/models/${model}:${method}`, {
@@ -213,7 +217,9 @@ export class GeminiClient extends BaseLlmClient {
       headers: {
         "content-type": "application/json",
         ...(stream ? { accept: "text/event-stream" } : {}),
-        ...(this.configuration.apiKey !== undefined ? { "x-goog-api-key": this.configuration.apiKey } : {}),
+        ...(this.configuration.apiKey !== undefined
+          ? { "x-goog-api-key": this.configuration.apiKey }
+          : {}),
         ...this.configuration.headers,
       },
       body: JSON.stringify(this.payload(request)),
@@ -222,10 +228,13 @@ export class GeminiClient extends BaseLlmClient {
     throwIfAborted(request.signal);
     if (!response.ok) {
       const responseBody = await response.text();
-      throw new LlmProviderError(`Gemini request failed with HTTP ${response.status} ${response.statusText}.`, {
-        status: response.status,
-        responseBody,
-      });
+      throw new LlmProviderError(
+        `Gemini request failed with HTTP ${response.status} ${response.statusText}.`,
+        {
+          status: response.status,
+          responseBody,
+        },
+      );
     }
     return response;
   }
@@ -242,7 +251,9 @@ export class GeminiClient extends BaseLlmClient {
     const root = asObject(payload);
     if (root === undefined) throw new LlmProviderError("Gemini response must be an object.");
     if (root.error !== undefined) {
-      throw new LlmProviderError("Gemini returned an API error.", { responseBody: JSON.stringify(root.error) });
+      throw new LlmProviderError("Gemini returned an API error.", {
+        responseBody: JSON.stringify(root.error),
+      });
     }
     const candidate = parseCandidate(root);
     const responseUsage = geminiUsage(root.usageMetadata);
@@ -258,7 +269,8 @@ export class GeminiClient extends BaseLlmClient {
     request: LlmCompletionRequest,
   ): AsyncGenerator<LlmCompletionStreamEvent> {
     const response = await this.send(request, true);
-    if (response.body === null) throw new LlmProviderError("Gemini streaming response had no body.");
+    if (response.body === null)
+      throw new LlmProviderError("Gemini streaming response had no body.");
     let content = "";
     let stopReason: LlmFinishReason | undefined;
     let responseUsage: LlmUsage | undefined;
@@ -272,7 +284,10 @@ export class GeminiClient extends BaseLlmClient {
         if (parsed === undefined) throw new Error("Not an object");
         payload = parsed;
       } catch (cause) {
-        throw new LlmProviderError("Gemini stream contained malformed JSON.", { cause, responseBody: data });
+        throw new LlmProviderError("Gemini stream contained malformed JSON.", {
+          cause,
+          responseBody: data,
+        });
       }
       if (payload.error !== undefined) {
         throw new LlmProviderError("Gemini stream returned an API error.", { responseBody: data });
@@ -301,4 +316,5 @@ export class GeminiClient extends BaseLlmClient {
   }
 }
 
-export const geminiProvider: LlmProviderFactory = (configuration) => new GeminiClient(configuration);
+export const geminiProvider: LlmProviderFactory = (configuration) =>
+  new GeminiClient(configuration);

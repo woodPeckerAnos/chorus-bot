@@ -218,15 +218,12 @@ export class MemoryDatabase {
     readonly actualBotSpokenText: string;
     readonly committedAt: string;
   }): { readonly turnId: number; readonly committedAt: string } {
-    const result = this.#database.prepare(`
+    const result = this.#database
+      .prepare(`
       INSERT INTO memory_turns (session_id, user_text, actual_bot_spoken_text, committed_at)
       VALUES (?, ?, ?, ?)
-    `).run(
-      input.sessionId,
-      input.userText,
-      input.actualBotSpokenText,
-      input.committedAt,
-    );
+    `)
+      .run(input.sessionId, input.userText, input.actualBotSpokenText, input.committedAt);
     return { turnId: Number(result.lastInsertRowid), committedAt: input.committedAt };
   }
 

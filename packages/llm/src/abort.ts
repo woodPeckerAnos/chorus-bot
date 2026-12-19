@@ -7,7 +7,10 @@ export function throwIfAborted(signal: AbortSignal | undefined): void {
   }
 }
 
-export function abortableDelay(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
+export function abortableDelay(
+  milliseconds: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
   throwIfAborted(signal);
   if (milliseconds <= 0) {
     return Promise.resolve();

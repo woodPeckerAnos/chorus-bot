@@ -1,7 +1,14 @@
 import type { WorkerStepUpdate } from "@chorus-bot/contracts";
 import { describe, expect, it } from "vitest";
 
-import { DefaultResultProjector, isAllowedArtifactUrl, limitSummary, sanitizeProjectedText, TRUNCATION_SUFFIX, truncateChars } from "../default-projector.js";
+import {
+  DefaultResultProjector,
+  isAllowedArtifactUrl,
+  limitSummary,
+  sanitizeProjectedText,
+  TRUNCATION_SUFFIX,
+  truncateChars,
+} from "../default-projector.js";
 import { makeSpec } from "./fixtures.js";
 
 function done(summary: string, rawPayload?: Record<string, unknown>): WorkerStepUpdate {
@@ -86,8 +93,9 @@ describe("DefaultResultProjector", () => {
         "artifactUrl",
       );
     }
-    expect(projector.projectToSpark(done("done", { artifactUrl: "https://cdn.example.test/a.png" })))
-      .toHaveProperty("artifactUrl", "https://cdn.example.test/a.png");
+    expect(
+      projector.projectToSpark(done("done", { artifactUrl: "https://cdn.example.test/a.png" })),
+    ).toHaveProperty("artifactUrl", "https://cdn.example.test/a.png");
     // 显式传入的 artifactUrl（内核从 rawPayload 读出）同样要过白名单。
     expect(projector.projectToSpark(done("done"), "javascript:alert(1)")).not.toHaveProperty(
       "artifactUrl",
@@ -117,7 +125,7 @@ describe("DefaultResultProjector", () => {
     const base64 = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkw".repeat(8);
     const raw = [
       "<script>alert('x')</script>",
-      "<div class=\"article\">正文开始</div>",
+      '<div class="article">正文开始</div>',
       `data:image/png;base64,${base64}`,
       base64,
       "正文结束",

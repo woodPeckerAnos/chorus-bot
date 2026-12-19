@@ -61,8 +61,4 @@ export interface ProactiveTriggerEvent extends BaseDomainEvent {
 
 /** 可进入领域事件日志的五类事实记录。 */
 export type DomainEvent =
-  | UserSpokeEvent
-  | BotSpokeEvent
-  | StanceIssuedEvent
-  | WorkerUpdateEvent
-  | ProactiveTriggerEvent;
+  UserSpokeEvent | BotSpokeEvent | StanceIssuedEvent | WorkerUpdateEvent | ProactiveTriggerEvent;

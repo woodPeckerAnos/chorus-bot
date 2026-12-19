@@ -25,10 +25,7 @@ export default function App() {
   return (
     <div className="flex h-screen overflow-hidden bg-canvas text-ink">
       <SessionRail />
-      <ChatStage
-        inspectorOpen={inspectorOpen}
-        onOpenInspector={() => setInspectorOpen(true)}
-      />
+      <ChatStage inspectorOpen={inspectorOpen} onOpenInspector={() => setInspectorOpen(true)} />
       {inspectorOpen && (
         <Inspector
           standalone={false}

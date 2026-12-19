@@ -19,8 +19,20 @@ const scenario: BenchmarkScenario = {
   ],
   expectations: [
     { messageId: "m1", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN" },
-    { messageId: "m2", handling: "HANDLE", posture: "HOLD", tool: "REQUIRED", capabilityIds: ["realtime_search"] },
-    { messageId: "m3", handling: "HANDLE", posture: "HOLD", tool: "REQUIRED", capabilityIds: ["realtime_search"] },
+    {
+      messageId: "m2",
+      handling: "HANDLE",
+      posture: "HOLD",
+      tool: "REQUIRED",
+      capabilityIds: ["realtime_search"],
+    },
+    {
+      messageId: "m3",
+      handling: "HANDLE",
+      posture: "HOLD",
+      tool: "REQUIRED",
+      capabilityIds: ["realtime_search"],
+    },
     { messageId: "m4", handling: "IGNORE", tool: "FORBIDDEN" },
     { messageId: "m5", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN" },
   ],
@@ -52,26 +64,62 @@ describe("Benchmark 时间轴", () => {
     const text = scenario.messages.find((item) => item.id === "m1");
     expect(image === undefined ? true : shouldDispatchToKernel(image)).toBe(false);
     expect(text === undefined ? true : shouldDispatchToKernel(text)).toBe(true);
-    expect(text === undefined ? true : shouldDispatchToKernel({ ...text, address: "group_unaddressed" })).toBe(false);
-    expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "mixed" })).toBe(true);
-    expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "reply", text: "[引用]" })).toBe(false);
-    expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "reply", text: "[引用]\n你怎么看" })).toBe(true);
+    expect(
+      text === undefined ? true : shouldDispatchToKernel({ ...text, address: "group_unaddressed" }),
+    ).toBe(false);
+    expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "mixed" })).toBe(
+      true,
+    );
+    expect(
+      text === undefined
+        ? true
+        : shouldDispatchToKernel({ ...text, kind: "reply", text: "[引用]" }),
+    ).toBe(false);
+    expect(
+      text === undefined
+        ? true
+        : shouldDispatchToKernel({ ...text, kind: "reply", text: "[引用]\n你怎么看" }),
+    ).toBe(true);
     // 只有引用、没有新文本：被引用的正文不是用户自己的话，不派发。
-    expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "reply", text: "[引用] 别人问：今天天气怎么样" })).toBe(false);
-    expect(text === undefined ? true : shouldDispatchToKernel({ ...text, kind: "mixed", text: "[引用] [图片]\n这张图里的字是什么" })).toBe(true);
+    expect(
+      text === undefined
+        ? true
+        : shouldDispatchToKernel({ ...text, kind: "reply", text: "[引用] 别人问：今天天气怎么样" }),
+    ).toBe(false);
+    expect(
+      text === undefined
+        ? true
+        : shouldDispatchToKernel({
+            ...text,
+            kind: "mixed",
+            text: "[引用] [图片]\n这张图里的字是什么",
+          }),
+    ).toBe(true);
   });
 
   it("schema 拒绝错误 delta 与缺失标签", () => {
     expect(() => validateScenario(scenario)).not.toThrow();
-    expect(() => validateScenario({
-      ...scenario,
-      messages: scenario.messages.map((item) => item.id === "m2" ? { ...item, deltaMs: 1 } : item),
-    })).toThrow(/deltaMs/u);
-    expect(() => validateScenario({ ...scenario, expectations: scenario.expectations.slice(1) })).toThrow(/缺少标签/u);
+    expect(() =>
+      validateScenario({
+        ...scenario,
+        messages: scenario.messages.map((item) =>
+          item.id === "m2" ? { ...item, deltaMs: 1 } : item,
+        ),
+      }),
+    ).toThrow(/deltaMs/u);
+    expect(() =>
+      validateScenario({ ...scenario, expectations: scenario.expectations.slice(1) }),
+    ).toThrow(/缺少标签/u);
   });
 });
 
-function message(id: string, offsetMs: number, text: string, kind: "text" | "image" = "text", deltaMs = offsetMs) {
+function message(
+  id: string,
+  offsetMs: number,
+  text: string,
+  kind: "text" | "image" = "text",
+  deltaMs = offsetMs,
+) {
   const timestamp = new Date(Date.parse("2026-01-01T00:00:00.000Z") + offsetMs).toISOString();
   return {
     id,

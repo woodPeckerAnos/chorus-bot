@@ -61,24 +61,26 @@ function systemBlocks(request: LlmCompletionRequest): JsonObject[] {
 }
 
 function anthropicMessages(request: LlmCompletionRequest): JsonObject[] {
-  return request.messages.filter((message) => message.role !== "system").map((message) => {
-    if (message.role === "tool") {
+  return request.messages
+    .filter((message) => message.role !== "system")
+    .map((message) => {
+      if (message.role === "tool") {
+        return {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: message.toolCallId ?? "tool_result",
+              content: message.content,
+            },
+          ],
+        };
+      }
       return {
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: message.toolCallId ?? "tool_result",
-            content: message.content,
-          },
-        ],
+        role: message.role === "assistant" ? "assistant" : "user",
+        content: message.content,
       };
-    }
-    return {
-      role: message.role === "assistant" ? "assistant" : "user",
-      content: message.content,
-    };
-  });
+    });
 }
 
 function finishReason(value: unknown): LlmFinishReason | undefined {
@@ -105,7 +107,10 @@ function usage(value: unknown): LlmUsage | undefined {
   };
 }
 
-function mergeUsage(previous: LlmUsage | undefined, next: LlmUsage | undefined): LlmUsage | undefined {
+function mergeUsage(
+  previous: LlmUsage | undefined,
+  next: LlmUsage | undefined,
+): LlmUsage | undefined {
   if (next === undefined) return previous;
   const inputTokens = next.inputTokens ?? previous?.inputTokens;
   const outputTokens = next.outputTokens ?? previous?.outputTokens;
@@ -121,14 +126,16 @@ function parseToolInput(value: unknown, id: string): Readonly<Record<string, unk
   const direct = asObject(value);
   if (direct !== undefined) return direct;
   if (typeof value !== "string") {
-    throw new LlmProviderError(`Anthropic tool \"${id}\" input must be an object.`);
+    throw new LlmProviderError(`Anthropic tool "${id}" input must be an object.`);
   }
   try {
     const parsed = asObject(JSON.parse(value) as unknown);
     if (parsed === undefined) throw new Error("Tool input is not an object");
     return parsed;
   } catch (cause) {
-    throw new LlmProviderError(`Anthropic tool \"${id}\" returned malformed partial JSON.`, { cause });
+    throw new LlmProviderError(`Anthropic tool "${id}" returned malformed partial JSON.`, {
+      cause,
+    });
   }
 }
 
@@ -136,7 +143,9 @@ function parseResponse(payload: unknown): LlmCompletionResponse {
   const root = asObject(payload);
   if (root === undefined) throw new LlmProviderError("Anthropic response must be an object.");
   if (root.type === "error") {
-    throw new LlmProviderError("Anthropic returned an API error.", { responseBody: JSON.stringify(root) });
+    throw new LlmProviderError("Anthropic returned an API error.", {
+      responseBody: JSON.stringify(root),
+    });
   }
   const content = Array.isArray(root.content) ? root.content : [];
   const textParts: string[] = [];
@@ -150,7 +159,7 @@ function parseResponse(payload: unknown): LlmCompletionResponse {
       const id = textProperty(block, "id") ?? `anthropic_tool_${index}`;
       const name = textProperty(block, "name");
       if (name === undefined || name.length === 0) {
-        throw new LlmProviderError(`Anthropic tool \"${id}\" has no name.`);
+        throw new LlmProviderError(`Anthropic tool "${id}" has no name.`);
       }
       toolCalls.push({ id, name, arguments: parseToolInput(block.input, id) });
     }
@@ -214,14 +223,19 @@ export class AnthropicClient extends BaseLlmClient {
 
   private async send(request: LlmCompletionRequest, stream: boolean): Promise<Response> {
     throwIfAborted(request.signal);
-    const baseUrl = (this.configuration.baseUrl ?? "https://api.anthropic.com/v1").replace(/\/+$/, "");
+    const baseUrl = (this.configuration.baseUrl ?? "https://api.anthropic.com/v1").replace(
+      /\/+$/,
+      "",
+    );
     const response = await this.fetchImplementation(`${baseUrl}/messages`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "anthropic-version": this.configuration.anthropicVersion ?? "2023-06-01",
         ...(stream ? { accept: "text/event-stream" } : {}),
-        ...(this.configuration.apiKey !== undefined ? { "x-api-key": this.configuration.apiKey } : {}),
+        ...(this.configuration.apiKey !== undefined
+          ? { "x-api-key": this.configuration.apiKey }
+          : {}),
         ...this.configuration.headers,
       },
       body: JSON.stringify(this.payload(request, stream)),
@@ -230,10 +244,13 @@ export class AnthropicClient extends BaseLlmClient {
     throwIfAborted(request.signal);
     if (!response.ok) {
       const responseBody = await response.text();
-      throw new LlmProviderError(`Anthropic request failed with HTTP ${response.status} ${response.statusText}.`, {
-        status: response.status,
-        responseBody,
-      });
+      throw new LlmProviderError(
+        `Anthropic request failed with HTTP ${response.status} ${response.statusText}.`,
+        {
+          status: response.status,
+          responseBody,
+        },
+      );
     }
     return response;
   }
@@ -254,7 +271,8 @@ export class AnthropicClient extends BaseLlmClient {
     request: LlmCompletionRequest,
   ): AsyncGenerator<LlmCompletionStreamEvent> {
     const response = await this.send(request, true);
-    if (response.body === null) throw new LlmProviderError("Anthropic streaming response had no body.");
+    if (response.body === null)
+      throw new LlmProviderError("Anthropic streaming response had no body.");
 
     let content = "";
     let stopReason: LlmFinishReason | undefined;
@@ -330,18 +348,21 @@ export class AnthropicClient extends BaseLlmClient {
      * content_block_start 只提供 id/name，必须等 message_stop/EOF 后再整体解析；
      * 某些响应直接在 start.input 给完整对象，此时没有 delta，应回退到 initialInput。
      */
-    const toolCalls = [...pendingTools.entries()].sort(([left], [right]) => left - right).map(
-      ([index, tool]) => {
+    const toolCalls = [...pendingTools.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([index, tool]) => {
         if (tool.name.length === 0) {
           throw new LlmProviderError(`Anthropic streaming tool at index ${index} has no name.`);
         }
         return {
           id: tool.id,
           name: tool.name,
-          arguments: parseToolInput(tool.partialJson.length > 0 ? tool.partialJson : tool.initialInput, tool.id),
+          arguments: parseToolInput(
+            tool.partialJson.length > 0 ? tool.partialJson : tool.initialInput,
+            tool.id,
+          ),
         };
-      },
-    );
+      });
     const completion: LlmCompletionResponse = {
       content,
       toolCalls,
@@ -353,4 +374,5 @@ export class AnthropicClient extends BaseLlmClient {
   }
 }
 
-export const anthropicProvider: LlmProviderFactory = (configuration) => new AnthropicClient(configuration);
+export const anthropicProvider: LlmProviderFactory = (configuration) =>
+  new AnthropicClient(configuration);

@@ -31,13 +31,16 @@ const coalescer = new InputCoalescer({
 });
 
 const readline = createInterface({ input: process.stdin, output: process.stdout });
-console.log("Chorus Bot CLI 已就绪。输入 /exit 退出，/state 查看只读 MindState，/events 查看事件数。");
+console.log(
+  "Chorus Bot CLI 已就绪。输入 /exit 退出，/state 查看只读 MindState，/events 查看事件数。",
+);
 let running = true;
 const idleTimer = setInterval(() => {
   if (!running) return;
-  void bot.mindStates.get(sessionId).then((state) =>
-    bot.gate.onIdleTick(sessionId, Date.now() - lastActivity, state)
-  ).catch((error: unknown) => console.error(error));
+  void bot.mindStates
+    .get(sessionId)
+    .then((state) => bot.gate.onIdleTick(sessionId, Date.now() - lastActivity, state))
+    .catch((error: unknown) => console.error(error));
 }, 1000);
 
 const shutdown = async (): Promise<void> => {
@@ -68,14 +71,16 @@ try {
 
     lastActivity = Date.now();
     // 收片后不等待 Step 0，下一条连发可以进入同一个 trailing 防抖窗。
-    void coalescer.push({
-      sessionId,
-      turnId: randomUUID(),
-      userText,
-      modality: "text",
-    }).catch((error: unknown) => {
-      console.error("\n[输入处理错误]", error instanceof Error ? error.message : error);
-    });
+    void coalescer
+      .push({
+        sessionId,
+        turnId: randomUUID(),
+        userText,
+        modality: "text",
+      })
+      .catch((error: unknown) => {
+        console.error("\n[输入处理错误]", error instanceof Error ? error.message : error);
+      });
   }
 } finally {
   await shutdown();

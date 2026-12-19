@@ -1,3 +1,6 @@
+/**
+ * `@chorus-bot/store` 公共入口：统一导出事件日志、状态存储、会话注册表及 SQLite/本地实现。
+ */
 export * from "./domain-event-codec.js";
 export * from "./interfaces.js";
 export * from "./local-artifact-store.js";

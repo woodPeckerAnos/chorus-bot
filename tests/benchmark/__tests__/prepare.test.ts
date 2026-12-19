@@ -65,10 +65,15 @@ describe("QQ JSONL 流式解析", () => {
     };
     const conversations = groupQqConversations([source]);
     expect(conversations).toHaveLength(2);
-    expect(conversations.some((conversation) => conversation.key === "LEGACY-SYNTHETIC-GROUP")).toBe(true);
+    expect(
+      conversations.some((conversation) => conversation.key === "LEGACY-SYNTHETIC-GROUP"),
+    ).toBe(true);
     const main = conversations.find((conversation) => conversation.key === "ob11:g900001");
     const sameTimestamp = main?.turns.filter((turn) => turn.ts === 1_700_000_003_000) ?? [];
-    expect(sameTimestamp.map((turn) => turn.text)).toEqual(["同一时间戳的第一行", "同一时间戳的第二行"]);
+    expect(sameTimestamp.map((turn) => turn.text)).toEqual([
+      "同一时间戳的第一行",
+      "同一时间戳的第二行",
+    ]);
   });
 
   it("支持跨 UTF-8 chunk 与 stdin/tar 串联输入", async () => {
@@ -106,7 +111,9 @@ describe("脱敏与匿名标识", () => {
     expect(masked.text).toContain("[URL]");
     expect(masked.text).toContain("[图片]");
     expect(masked.text).toContain("[表情]");
-    expect(masked.text).not.toMatch(/合成用户甲|13800138000|123456|example\.test|token=|secret-file|\.jpg/u);
+    expect(masked.text).not.toMatch(
+      /合成用户甲|13800138000|123456|example\.test|token=|secret-file|\.jpg/u,
+    );
   });
 
   it("同一昵称的不同 emoji 写法也会被掩码", () => {
@@ -116,29 +123,40 @@ describe("脱敏与匿名标识", () => {
 
   it("结构化转发折叠为占位，正文里提到转发消息不截断后续内容", () => {
     const structural = maskQqText(
-      "[引用 合成用户甲] [转发消息 共 2 条] <转发内容 说明=\"第三方内容\"> 1. 某人说隐私细节\n</转发内容>\n我的问题是什么",
+      '[引用 合成用户甲] [转发消息 共 2 条] <转发内容 说明="第三方内容"> 1. 某人说隐私细节\n</转发内容>\n我的问题是什么',
       ["合成用户甲"],
     );
     expect(structural.text).toBe("[引用] [转发消息]\n我的问题是什么");
     expect(structural.text).not.toContain("隐私细节");
 
-    const mention = maskQqText("你发的转发消息在群里显示成「[转发消息]（内容未读入）」，我这边只能读到这个占位。");
+    const mention = maskQqText(
+      "你发的转发消息在群里显示成「[转发消息]（内容未读入）」，我这边只能读到这个占位。",
+    );
     expect(mention.text).toContain("我这边只能读到这个占位");
   });
 
   it("keyed-HMAC 确定且 sourceRefs 只有匿名 hash 与行号", async () => {
-    const parsed = await parseQqConversationStream(createReadStream(fixturePath), { sourceName: "fixture" });
+    const parsed = await parseQqConversationStream(createReadStream(fixturePath), {
+      sourceName: "fixture",
+    });
     const turn = parsed.turns[0];
     expect(turn).toBeDefined();
     if (turn === undefined) return;
     const left = createQqAnonymizer(salt);
     const right = createQqAnonymizer(salt);
     expect(left.conversation(turn.conversationKey)).toBe(right.conversation(turn.conversationKey));
-    expect(left.sender(turn.conversationKey, turn.speaker)).toBe(right.sender(turn.conversationKey, turn.speaker));
+    expect(left.sender(turn.conversationKey, turn.speaker)).toBe(
+      right.sender(turn.conversationKey, turn.speaker),
+    );
     expect(left.message(turn)).toBe(right.message(turn));
     expect(left.sourceRef(turn)).toMatch(/^[0-9a-f]{16}:1$/u);
-    expect(JSON.stringify([left.conversation(turn.conversationKey), left.sender(turn.conversationKey, turn.speaker), left.message(turn)]))
-      .not.toMatch(/900001|合成用户甲/u);
+    expect(
+      JSON.stringify([
+        left.conversation(turn.conversationKey),
+        left.sender(turn.conversationKey, turn.speaker),
+        left.message(turn),
+      ]),
+    ).not.toMatch(/900001|合成用户甲/u);
     const other = createQqAnonymizer(Buffer.alloc(32, 7));
     expect(other.message(turn)).not.toBe(left.message(turn));
   });
@@ -169,14 +187,21 @@ describe("引用正文不参与意图线索", () => {
       "随便",
       "那就火锅",
     ];
-    texts.forEach((text, index) => turns.push({
-      role: "user",
-      speaker: "合成用户甲",
-      text,
-      ts: base + index * 10_000,
-      conversationKey: "ob11:gQUOTE",
-      source: { sourceName: "quote-fixture", fileName: "quote.jsonl", line: index + 1, order: index },
-    }));
+    texts.forEach((text, index) => {
+      turns.push({
+        role: "user",
+        speaker: "合成用户甲",
+        text,
+        ts: base + index * 10_000,
+        conversationKey: "ob11:gQUOTE",
+        source: {
+          sourceName: "quote-fixture",
+          fileName: "quote.jsonl",
+          line: index + 1,
+          order: index,
+        },
+      });
+    });
     turns.push({
       role: "assistant",
       speaker: "bot",
@@ -185,7 +210,9 @@ describe("引用正文不参与意图线索", () => {
       conversationKey: "ob11:gQUOTE",
       source: { sourceName: "quote-fixture", fileName: "quote.jsonl", line: 99, order: 99 },
     });
-    const [candidate] = sliceQqConversations([{ key: "ob11:gQUOTE", turns: turns.sort((a, b) => a.ts - b.ts) }]).candidates;
+    const [candidate] = sliceQqConversations([
+      { key: "ob11:gQUOTE", turns: turns.sort((a, b) => a.ts - b.ts) },
+    ]).candidates;
     expect(candidate).toBeDefined();
     if (candidate === undefined) return;
     expect(candidate.toolCueCount).toBe(0);
@@ -200,16 +227,34 @@ describe("引用正文不参与意图线索", () => {
 describe("六类真实格式切片与标签候选", () => {
   it("从六条独立合成会话生成六类、保留毫秒并通过 schema", () => {
     const source = syntheticSixCategorySource();
-    const prepared = prepareGoldenSet({ sources: [source], salt, quotas: oneEach, allowSynthetic: false });
+    const prepared = prepareGoldenSet({
+      sources: [source],
+      salt,
+      quotas: oneEach,
+      allowSynthetic: false,
+    });
     expect(prepared.scenarios).toHaveLength(10);
-    expect([...new Set(prepared.scenarios.map((scenario) => scenario.category))].sort()).toEqual([...BENCHMARK_CATEGORIES].sort());
-    expect(prepared.scenarios.slice(0, 6).every((scenario) => scenario.provenance === "qqbot-dsh")).toBe(true);
-    expect(prepared.scenarios.slice(6).every((scenario) => scenario.provenance === "synthetic" && scenario.controlledManifest === "hold")).toBe(true);
+    expect([...new Set(prepared.scenarios.map((scenario) => scenario.category))].sort()).toEqual(
+      [...BENCHMARK_CATEGORIES].sort(),
+    );
+    expect(
+      prepared.scenarios.slice(0, 6).every((scenario) => scenario.provenance === "qqbot-dsh"),
+    ).toBe(true);
+    expect(
+      prepared.scenarios
+        .slice(6)
+        .every(
+          (scenario) =>
+            scenario.provenance === "synthetic" && scenario.controlledManifest === "hold",
+        ),
+    ).toBe(true);
     expect(prepared.scenarios.every((scenario) => scenario.messages.length <= 30)).toBe(true);
-    expect(prepared.scenarios.every((scenario) => {
-      const count = scenario.messages.filter((message) => message.senderRole === "target").length;
-      return count >= 5 && count <= 15;
-    })).toBe(true);
+    expect(
+      prepared.scenarios.every((scenario) => {
+        const count = scenario.messages.filter((message) => message.senderRole === "target").length;
+        return count >= 5 && count <= 15;
+      }),
+    ).toBe(true);
     expect(prepared.goldenJsonl).not.toContain("合成用户");
     for (const scenario of parseGoldenJsonl(prepared.goldenJsonl)) {
       validateScenario(scenario, scenario.scenarioId);
@@ -220,7 +265,9 @@ describe("六类真实格式切片与标签候选", () => {
       }
       for (const expectation of scenario.expectations) {
         expect(expectation.note).toContain("heuristic");
-        const message = scenario.messages.find((candidate) => candidate.id === expectation.messageId);
+        const message = scenario.messages.find(
+          (candidate) => candidate.id === expectation.messageId,
+        );
         if (expectation.handling === "HANDLE") {
           expect(expectation.posture).toBeDefined();
           expect(expectation.capabilityIds).toBeDefined();
@@ -232,28 +279,58 @@ describe("六类真实格式切片与标签候选", () => {
             }
           }
         } else {
-          expect(message?.kind === "image" || message?.kind === "sticker" || message?.kind === "mixed" || message?.address === "group_unaddressed").toBe(true);
+          expect(
+            message?.kind === "image" ||
+              message?.kind === "sticker" ||
+              message?.kind === "mixed" ||
+              message?.address === "group_unaddressed",
+          ).toBe(true);
           expect(expectation.remember).toBe(false);
         }
         if (scenario.category === "noise") expect(expectation.remember).toBe(false);
       }
     }
     const memory = prepared.scenarios.find((scenario) => scenario.category === "memory");
-    expect(memory?.expectations.some((expectation) => expectation.expectMemory === true)).toBe(true);
+    expect(memory?.expectations.some((expectation) => expectation.expectMemory === true)).toBe(
+      true,
+    );
     const nonMemory = prepared.scenarios.filter((scenario) => scenario.category !== "memory");
-    expect(nonMemory.every((scenario) => scenario.expectations.every((expectation) => expectation.expectMemory !== true))).toBe(true);
+    expect(
+      nonMemory.every((scenario) =>
+        scenario.expectations.every((expectation) => expectation.expectMemory !== true),
+      ),
+    ).toBe(true);
     expect(prepared.selection["targetDistribution"]).toEqual(oneEach);
   });
 
   it("同输入与 salt 完全确定，不同 salt 只改变匿名标识", () => {
     const source = syntheticSixCategorySource();
-    const first = prepareGoldenSet({ sources: [source], salt, quotas: oneEach, allowSynthetic: false });
-    const second = prepareGoldenSet({ sources: [source], salt, quotas: oneEach, allowSynthetic: false });
+    const first = prepareGoldenSet({
+      sources: [source],
+      salt,
+      quotas: oneEach,
+      allowSynthetic: false,
+    });
+    const second = prepareGoldenSet({
+      sources: [source],
+      salt,
+      quotas: oneEach,
+      allowSynthetic: false,
+    });
     expect(second.goldenJsonl).toBe(first.goldenJsonl);
     expect(second.selectionJson).toBe(first.selectionJson);
-    const other = prepareGoldenSet({ sources: [source], salt: Buffer.alloc(32, 9), quotas: oneEach, allowSynthetic: false });
-    expect(other.scenarios[0]?.messages.map((message) => message.text)).toEqual(first.scenarios[0]?.messages.map((message) => message.text));
-    expect(other.scenarios[0]?.messages.map((message) => message.timestamp)).toEqual(first.scenarios[0]?.messages.map((message) => message.timestamp));
+    const other = prepareGoldenSet({
+      sources: [source],
+      salt: Buffer.alloc(32, 9),
+      quotas: oneEach,
+      allowSynthetic: false,
+    });
+    expect(other.scenarios[0]?.messages.map((message) => message.text)).toEqual(
+      first.scenarios[0]?.messages.map((message) => message.text),
+    );
+    expect(other.scenarios[0]?.messages.map((message) => message.timestamp)).toEqual(
+      first.scenarios[0]?.messages.map((message) => message.timestamp),
+    );
     expect(other.scenarios[0]?.messages[0]?.id).not.toBe(first.scenarios[0]?.messages[0]?.id);
   });
 
@@ -265,9 +342,14 @@ describe("六类真实格式切片与标签候选", () => {
     expect(prepared.selection["byProvenance"]).toEqual({ "qqbot-dsh": 0, synthetic: 10 });
     for (const scenario of prepared.scenarios) {
       validateScenario(scenario);
-      expect(scenario.expectations.every((expectation) => expectation.note?.includes("heuristic"))).toBe(true);
+      expect(
+        scenario.expectations.every((expectation) => expectation.note?.includes("heuristic")),
+      ).toBe(true);
       if (scenario.category === "memory") expect(scenario.memorySeed?.length).toBeGreaterThan(0);
-      if (scenario.category === "noise") expect(scenario.expectations.every((expectation) => expectation.remember === false)).toBe(true);
+      if (scenario.category === "noise")
+        expect(scenario.expectations.every((expectation) => expectation.remember === false)).toBe(
+          true,
+        );
     }
   });
 });
@@ -275,11 +357,15 @@ describe("六类真实格式切片与标签候选", () => {
 describe("CLI 参数", () => {
   it("不依赖 qqbot 路径，支持命名输入、stdin 和配额", () => {
     const options = parseArguments([
-      "--input", "backup=/tmp/exported",
-      "--stdin-name", "docker",
+      "--input",
+      "backup=/tmp/exported",
+      "--stdin-name",
+      "docker",
       "--stdin",
-      "--salt-file", "/tmp/key",
-      "--quota", "memory=2",
+      "--salt-file",
+      "/tmp/key",
+      "--quota",
+      "memory=2",
       "--include-private",
     ]);
     expect(options.inputs).toEqual([{ name: "backup", path: "/tmp/exported" }]);
@@ -291,26 +377,57 @@ describe("CLI 参数", () => {
 });
 
 function syntheticSixCategorySource(): QqSourceData {
-  const definitions: Record<BenchmarkCategory, { gaps: readonly number[]; texts: readonly string[] }> = {
+  const definitions: Record<
+    BenchmarkCategory,
+    { gaps: readonly number[]; texts: readonly string[] }
+  > = {
     burst: {
       gaps: [0, 1_000, 1_000, 1_000, 1_000, 1_000],
       texts: ["帮我写", "一段", "雨夜短句", "四行", "不要感叹号", "先保留这个版本"],
     },
     intent: {
       gaps: [0, 20_000, 20_000, 20_000, 20_000, 20_000],
-      texts: ["请搜索今天杭州天气", "整理成三行", "再查今日黄金行情", "画一张雨夜插画", "改成简洁封面", "最后写一句说明"],
+      texts: [
+        "请搜索今天杭州天气",
+        "整理成三行",
+        "再查今日黄金行情",
+        "画一张雨夜插画",
+        "改成简洁封面",
+        "最后写一句说明",
+      ],
     },
     preempt: {
       gaps: [0, 20_000, 20_000, 20_000, 20_000, 20_000],
-      texts: ["先查今晚天气", "算了，先别查了", "改成写一段短句", "不对，还是生成插画", "要蓝灰色", "最后只保留图注"],
+      texts: [
+        "先查今晚天气",
+        "算了，先别查了",
+        "改成写一段短句",
+        "不对，还是生成插画",
+        "要蓝灰色",
+        "最后只保留图注",
+      ],
     },
     memory: {
       gaps: [0, 10_000, 10_000, 10_000, 10_000, 10_000],
-      texts: ["我喜欢雨天", "还记得我喜欢什么天气吗？", "我偏好三行总结", "我之前说的总结长度呢？", "把两个偏好复述一下", "以后按这些偏好推荐"],
+      texts: [
+        "我喜欢雨天",
+        "还记得我喜欢什么天气吗？",
+        "我偏好三行总结",
+        "我之前说的总结长度呢？",
+        "把两个偏好复述一下",
+        "以后按这些偏好推荐",
+      ],
     },
     idle: {
       gaps: [0, 75_000, 90_000, 120_000, 180_000, 240_000],
-      texts: ["今晚写一段文字", "下一句用雨声", "再补一句车灯", "整体压到四行", "结尾不要感叹号", "先保留版本"],
+      texts: [
+        "今晚写一段文字",
+        "下一句用雨声",
+        "再补一句车灯",
+        "整体压到四行",
+        "结尾不要感叹号",
+        "先保留版本",
+      ],
     },
     noise: {
       gaps: [0, 2_000, 2_000, 2_000, 2_000, 2_000],
@@ -326,9 +443,22 @@ function syntheticSixCategorySource(): QqSourceData {
     let timestamp = Date.UTC(2026, 1, categoryIndex + 1, 8, 0, 0, 125);
     definition.texts.forEach((text, index) => {
       timestamp += definition.gaps[index] ?? 0;
-      turns.push(turn({ category, text, timestamp, line: ++line, order: order++, conversationKey }));
+      turns.push(
+        turn({ category, text, timestamp, line: ++line, order: order++, conversationKey }),
+      );
       if (index === 0 && category === "memory") {
-        turns.push(turn({ category, text: "记住了你的偏好。", timestamp: timestamp + 125, line: ++line, order: order++, conversationKey, role: "assistant", speaker: "bot" }));
+        turns.push(
+          turn({
+            category,
+            text: "记住了你的偏好。",
+            timestamp: timestamp + 125,
+            line: ++line,
+            order: order++,
+            conversationKey,
+            role: "assistant",
+            speaker: "bot",
+          }),
+        );
       }
     });
   }
@@ -337,7 +467,15 @@ function syntheticSixCategorySource(): QqSourceData {
     kind: "file",
     sha256: "a".repeat(64),
     files: [],
-    stats: { files: 1, lines: line, emptyLines: 0, validTurns: turns.length, badLines: 0, filteredRoles: 0, bytes: 0 },
+    stats: {
+      files: 1,
+      lines: line,
+      emptyLines: 0,
+      validTurns: turns.length,
+      badLines: 0,
+      filteredRoles: 0,
+      bytes: 0,
+    },
     turns,
   };
 }

@@ -47,7 +47,9 @@ try {
   if (error instanceof LlmConfigError) {
     // 配置错误必须停在启动阶段：带着残缺路由继续跑只会把“配错了”伪装成“模型挂了”。
     console.error(`[启动失败] ${error.message}`);
-    console.error("提示：bot-web-server 不会自动加载 .env，请先 `set -a; source .env; set +a` 再启动。");
+    console.error(
+      "提示：bot-web-server 不会自动加载 .env，请先 `set -a; source .env; set +a` 再启动。",
+    );
     process.exit(1);
   }
   throw error;

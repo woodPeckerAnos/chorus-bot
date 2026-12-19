@@ -19,6 +19,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check:deps
+      - run: pnpm format:check
+      - run: pnpm lint
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test:all

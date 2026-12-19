@@ -88,7 +88,10 @@ describe("DefaultCapabilityRegistry 热重载的作用域闭环", () => {
   let registry: DefaultCapabilityRegistry;
 
   const capScopeNames = (): readonly string[] =>
-    pool.scopesSnapshot().children.map((child) => child.name).sort();
+    pool
+      .scopesSnapshot()
+      .children.map((child) => child.name)
+      .sort();
   const clientFor = (cap: string): FakeClient | undefined =>
     clients.find((client) => client.cap === cap);
 

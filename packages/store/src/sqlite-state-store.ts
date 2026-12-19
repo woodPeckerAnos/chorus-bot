@@ -1,15 +1,8 @@
 import { MindStateSchema, type MindState } from "@chorus-bot/contracts";
 
 import type { MindStateStore, MindStateUpdater } from "./interfaces.js";
-import {
-  ConcurrencyError,
-  createInitialMindState,
-} from "./memory-state-store.js";
-import {
-  MIND_STATES_TABLE_SQL,
-  readTableColumnNames,
-  SqliteDatabase,
-} from "./sqlite-database.js";
+import { ConcurrencyError, createInitialMindState } from "./memory-state-store.js";
+import { MIND_STATES_TABLE_SQL, readTableColumnNames, SqliteDatabase } from "./sqlite-database.js";
 
 interface MindStateRow {
   readonly state_version: number;
@@ -21,10 +14,7 @@ function readMindStateRow(value: unknown): MindStateRow {
     throw new TypeError("Invalid SQLite mind_states row");
   }
   const row = value as Record<string, unknown>;
-  if (
-    typeof row.state_version !== "number"
-    || typeof row.state_json !== "string"
-  ) {
+  if (typeof row.state_version !== "number" || typeof row.state_json !== "string") {
     throw new TypeError("Invalid SQLite mind_states row values");
   }
   return { state_version: row.state_version, state_json: row.state_json };
@@ -43,14 +33,14 @@ function parseStoredState(sessionId: string, row: MindStateRow): MindState {
   // 否则 CAS 栅栏保护的就是另一份数据；宁可报错也不要带着错位继续写。
   if (parsed.sessionId !== sessionId) {
     throw new Error(
-      `Stored MindState session "${parsed.sessionId}" does not match row `
-        + `session "${sessionId}"`,
+      `Stored MindState session "${parsed.sessionId}" does not match row ` +
+        `session "${sessionId}"`,
     );
   }
   if (parsed.stateVersion !== row.state_version) {
     throw new Error(
-      `Stored MindState stateVersion ${parsed.stateVersion} does not match `
-        + `row state_version ${row.state_version} for session "${sessionId}"`,
+      `Stored MindState stateVersion ${parsed.stateVersion} does not match ` +
+        `row state_version ${row.state_version} for session "${sessionId}"`,
     );
   }
   return parsed;
@@ -89,9 +79,7 @@ export class SqliteMindStateStore implements MindStateStore {
 
   public async get(sessionId: string): Promise<MindState> {
     const row = this.#selectRow(sessionId);
-    return row === undefined
-      ? createInitialMindState(sessionId)
-      : parseStoredState(sessionId, row);
+    return row === undefined ? createInitialMindState(sessionId) : parseStoredState(sessionId, row);
   }
 
   public async update(
@@ -102,7 +90,8 @@ export class SqliteMindStateStore implements MindStateStore {
     // 整个“读—校验—改—写”在一个 BEGIN IMMEDIATE 事务里同步完成：
     // updater 只能看到私有副本，也不可能在事务中间被另一个 await 打断。
     return this.#database.transaction(() =>
-      this.#updateInTransaction(sessionId, updater, expectedVersion));
+      this.#updateInTransaction(sessionId, updater, expectedVersion),
+    );
   }
 
   #updateInTransaction(
@@ -119,9 +108,8 @@ export class SqliteMindStateStore implements MindStateStore {
       throw new ConcurrencyError(sessionId, expectedVersion, currentVersion);
     }
 
-    const current = row === undefined
-      ? createInitialMindState(sessionId)
-      : parseStoredState(sessionId, row);
+    const current =
+      row === undefined ? createInitialMindState(sessionId) : parseStoredState(sessionId, row);
     // updater 只能看到私有副本；即使它保留引用或稍后修改 draft，也不会
     // 污染已提交状态。
     const draft = structuredClone(current);
@@ -129,8 +117,7 @@ export class SqliteMindStateStore implements MindStateStore {
     const stateVersion = currentVersion + 1;
     if (!Number.isSafeInteger(stateVersion)) {
       throw new RangeError(
-        `MindState version exhausted the safe integer range for session `
-          + `"${sessionId}"`,
+        `MindState version exhausted the safe integer range for session ` + `"${sessionId}"`,
       );
     }
 
@@ -146,31 +133,27 @@ export class SqliteMindStateStore implements MindStateStore {
     // 首次写入时行还不存在：先放一条 version 0 的占位行，让下面带 CAS
     // 条件的 UPDATE 在“新建”和“更新”两条路径上走同一条语句。占位行与
     // 正式行在同一个事务里，changes === 0 抛错时整体回滚，不会留下占位。
-    this.#database.prepare(`
+    this.#database
+      .prepare(`
       INSERT INTO mind_states (session_id, state_version, state_json, updated_at)
       VALUES (?, 0, ?, ?)
       ON CONFLICT(session_id) DO NOTHING
-    `).run(sessionId, JSON.stringify(createInitialMindState(sessionId)), next.updatedAt);
+    `)
+      .run(sessionId, JSON.stringify(createInitialMindState(sessionId)), next.updatedAt);
 
     // WHERE 用本次读取到的版本作 CAS 栅栏：版本号只增不减，冲突方拿不到写权。
-    const result = this.#database.prepare(`
+    const result = this.#database
+      .prepare(`
       UPDATE mind_states
       SET state_version = ?, state_json = ?, updated_at = ?
       WHERE session_id = ? AND state_version = ?
-    `).run(
-      next.stateVersion,
-      JSON.stringify(next),
-      next.updatedAt,
-      sessionId,
-      currentVersion,
-    );
+    `)
+      .run(next.stateVersion, JSON.stringify(next), next.updatedAt, sessionId, currentVersion);
 
     if (Number(result.changes) === 0) {
       const actual = this.#selectRow(sessionId);
       if (actual === undefined) {
-        throw new Error(
-          `MindState row for session "${sessionId}" vanished during update`,
-        );
+        throw new Error(`MindState row for session "${sessionId}" vanished during update`);
       }
       throw new ConcurrencyError(sessionId, currentVersion, actual.state_version);
     }
@@ -179,11 +162,13 @@ export class SqliteMindStateStore implements MindStateStore {
   }
 
   #selectRow(sessionId: string): MindStateRow | undefined {
-    const row = this.#database.prepare(`
+    const row = this.#database
+      .prepare(`
       SELECT state_version, state_json
       FROM mind_states
       WHERE session_id = ?
-    `).get(sessionId);
+    `)
+      .get(sessionId);
     return row === undefined ? undefined : readMindStateRow(row);
   }
 

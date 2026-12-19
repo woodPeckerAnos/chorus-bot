@@ -33,10 +33,38 @@ const INITIAL_STATE: EmotionState = Object.freeze({
   updatedAt: null,
 });
 
-const PRAISE_WORDS = ["谢谢", "感谢", "太好了", "真棒", "厉害", "开心", "赞", "哈哈", "thanks", "thank you", "great", "awesome", "happy", "nice"];
+const PRAISE_WORDS = [
+  "谢谢",
+  "感谢",
+  "太好了",
+  "真棒",
+  "厉害",
+  "开心",
+  "赞",
+  "哈哈",
+  "thanks",
+  "thank you",
+  "great",
+  "awesome",
+  "happy",
+  "nice",
+];
 const AFFECTION_WORDS = ["喜欢你", "爱你", "想你", "love you", "miss you", "like you"];
 const SAD_WORDS = ["难过", "伤心", "孤独", "失望", "沮丧", "想哭", "sad", "lonely", "upset", "cry"];
-const ANGER_WORDS = ["讨厌", "闭嘴", "滚开", "垃圾", "废物", "蠢货", "烦死", "生气", "hate", "shut up", "stupid", "angry"];
+const ANGER_WORDS = [
+  "讨厌",
+  "闭嘴",
+  "滚开",
+  "垃圾",
+  "废物",
+  "蠢货",
+  "烦死",
+  "生气",
+  "hate",
+  "shut up",
+  "stupid",
+  "angry",
+];
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
@@ -62,8 +90,9 @@ function classifyEvent(userText: string): EmotionEvent {
   if (includesAny(text, SAD_WORDS)) return "sadness";
   if (includesAny(text, AFFECTION_WORDS)) return "affection";
 
-  const hasNegatedPraise = /(?:不|没|别).{0,2}(?:喜欢|开心|感谢|谢谢)/u.test(text)
-    || /(?:not|don't|do not)\s+(?:happy|like)/u.test(text);
+  const hasNegatedPraise =
+    /(?:不|没|别).{0,2}(?:喜欢|开心|感谢|谢谢)/u.test(text) ||
+    /(?:not|don't|do not)\s+(?:happy|like)/u.test(text);
   if (includesAny(text, PRAISE_WORDS) && !hasNegatedPraise) return "praise";
   return "neutral";
 }
@@ -132,7 +161,9 @@ export class EmotionSidecar implements CognitiveSidecar {
     const event = classifyEvent(input.userText);
 
     // 用户决定好感度变化；实际播报只轻推机器人自身效价，不能替用户“感谢自己”。
-    const spokenWarmth = includesAny(input.actualBotSpokenText.toLowerCase(), PRAISE_WORDS) ? 0.08 : 0;
+    const spokenWarmth = includesAny(input.actualBotSpokenText.toLowerCase(), PRAISE_WORDS)
+      ? 0.08
+      : 0;
     const target = {
       neutral: { valence: 0, arousal: 0.12, affinity: 0 },
       praise: { valence: 0.72, arousal: 0.42, affinity: 0.055 },
@@ -142,7 +173,9 @@ export class EmotionSidecar implements CognitiveSidecar {
     }[event];
 
     // 指数平滑让情绪有惯性，又能在连续相反事件后恢复；所有维度都硬性钳位。
-    const valence = rounded(clamp(previous.valence * 0.62 + target.valence * 0.38 + spokenWarmth, -1, 1));
+    const valence = rounded(
+      clamp(previous.valence * 0.62 + target.valence * 0.38 + spokenWarmth, -1, 1),
+    );
     const arousal = rounded(clamp(previous.arousal * 0.55 + target.arousal * 0.45, 0, 1));
     const affinity = rounded(clamp(previous.affinity + target.affinity, -1, 1));
     const next: EmotionState = Object.freeze({

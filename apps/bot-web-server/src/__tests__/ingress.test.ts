@@ -29,19 +29,31 @@ describe("WebIngress", () => {
         },
       });
 
-      const first = ingress.enqueue({ sessionId: "s1", text: "今天金价", modality: "text", coalesceMs: 900 });
+      const first = ingress.enqueue({
+        sessionId: "s1",
+        text: "今天金价",
+        modality: "text",
+        coalesceMs: 900,
+      });
       await vi.advanceTimersByTimeAsync(500);
-      const second = ingress.enqueue({ sessionId: "s1", text: "多少", modality: "text", coalesceMs: 900 });
+      const second = ingress.enqueue({
+        sessionId: "s1",
+        text: "多少",
+        modality: "text",
+        coalesceMs: 900,
+      });
       await vi.advanceTimersByTimeAsync(500);
       expect(dispatched).toEqual([]);
       await vi.advanceTimersByTimeAsync(400);
 
-      expect(dispatched).toEqual([{
-        sessionId: "s1",
-        turnId: second.messageId,
-        userText: "今天金价\n多少",
-        modality: "text",
-      }]);
+      expect(dispatched).toEqual([
+        {
+          sessionId: "s1",
+          turnId: second.messageId,
+          userText: "今天金价\n多少",
+          modality: "text",
+        },
+      ]);
       expect(first.messageId).not.toBe(second.messageId);
     } finally {
       vi.useRealTimers();
@@ -58,9 +70,18 @@ describe("WebIngress", () => {
 
     ingress.enqueue({ sessionId: "s1", text: "a", modality: "text", coalesceMs: 5_000 });
     ingress.enqueue({ sessionId: "s2", text: "b", modality: "text", coalesceMs: 5_000 });
-    const immediate = ingress.enqueue({ sessionId: "s3", text: "c", modality: "text", coalesceMs: 0 });
+    const immediate = ingress.enqueue({
+      sessionId: "s3",
+      text: "c",
+      modality: "text",
+      coalesceMs: 0,
+    });
     await waitUntil(() => dispatched.length === 1);
-    expect(dispatched[0]).toMatchObject({ sessionId: "s3", turnId: immediate.messageId, userText: "c" });
+    expect(dispatched[0]).toMatchObject({
+      sessionId: "s3",
+      turnId: immediate.messageId,
+      userText: "c",
+    });
 
     await ingress.flushAll();
     expect(dispatched.map((input) => input.userText).sort()).toEqual(["a", "b", "c"]);
@@ -84,7 +105,9 @@ describe("WebIngress", () => {
     await waitUntil(() => errors.length === 1);
     expect(errors[0]?.sessionId).toBe("s1");
     expect(errors[0]?.turnId).toBe(messageId);
-    expect((errors[0]?.error as Error).message).toBe("kernel down");
+    const dispatchError = errors[0]?.error;
+    expect(dispatchError).toBeInstanceOf(Error);
+    expect((dispatchError as Error).message).toBe("kernel down");
   });
 
   it("dispose 丢弃未到期窗口且不再派发", async () => {

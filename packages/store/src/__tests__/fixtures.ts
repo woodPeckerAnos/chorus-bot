@@ -1,17 +1,8 @@
-import type {
-  BotSpokeEvent,
-  DomainEvent,
-  MindState,
-  UserSpokeEvent,
-} from "@chorus-bot/contracts";
+import type { BotSpokeEvent, DomainEvent, MindState, UserSpokeEvent } from "@chorus-bot/contracts";
 
 let nextEventId = 1;
 
-export function userSpoke(
-  sessionId: string,
-  turnId: string,
-  text: string,
-): UserSpokeEvent {
+export function userSpoke(sessionId: string, turnId: string, text: string): UserSpokeEvent {
   return {
     eventId: `event-${nextEventId++}`,
     sessionId,

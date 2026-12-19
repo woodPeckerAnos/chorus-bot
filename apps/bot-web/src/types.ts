@@ -92,7 +92,12 @@ interface BaseDomainEvent {
 }
 
 export type DomainEvent =
-  | (BaseDomainEvent & { type: "USER_SPOKE"; turnId: string; text: string; modality: "text" | "voice" })
+  | (BaseDomainEvent & {
+      type: "USER_SPOKE";
+      turnId: string;
+      text: string;
+      modality: "text" | "voice";
+    })
   | (BaseDomainEvent & {
       type: "BOT_SPOKE";
       turnId: string;
@@ -121,7 +126,11 @@ export type DomainEvent =
       summary: string;
       errorCode?: string;
     })
-  | (BaseDomainEvent & { type: "PROACTIVE_TRIGGER"; source: string; payload: Record<string, unknown> });
+  | (BaseDomainEvent & {
+      type: "PROACTIVE_TRIGGER";
+      source: string;
+      payload: Record<string, unknown>;
+    });
 
 export interface ActiveActionRef {
   actionId: string;
@@ -212,13 +221,25 @@ export interface TurnError {
 }
 
 export type ServerEvent =
-  | { type: "speech.chunk"; sessionId: string; turnId: string; utteranceId: string; deltaText: string; isFinal: boolean }
+  | {
+      type: "speech.chunk";
+      sessionId: string;
+      turnId: string;
+      utteranceId: string;
+      deltaText: string;
+      isFinal: boolean;
+    }
   | { type: "utterance.begin"; sessionId: string; turnId: string; utteranceId: string }
   | {
       type: "utterance.finish" | "utterance.abort";
       sessionId: string;
       reason?: string;
-      result: { utteranceId: string; turnId: string; actualSpokenText: string; wasInterrupted: boolean };
+      result: {
+        utteranceId: string;
+        turnId: string;
+        actualSpokenText: string;
+        wasInterrupted: boolean;
+      };
     }
   | { type: "turn.telemetry"; telemetry: TurnTelemetry }
   | ({ type: "turn.error" } & TurnError)

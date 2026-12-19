@@ -14,7 +14,8 @@ describe("describeError", () => {
 
     expect(describeError(error)).toEqual({
       message: "OpenAI-compatible request failed with HTTP 400 Bad Request.",
-      detail: 'HTTP 400\n上游响应：{"error":{"message":"The supported API model names are deepseek-flash"}}',
+      detail:
+        'HTTP 400\n上游响应：{"error":{"message":"The supported API model names are deepseek-flash"}}',
     });
   });
 
@@ -41,7 +42,7 @@ describe("describeError", () => {
     const { detail } = describeError(
       new LlmProviderError("boom", {
         status: 401,
-        responseBody: 'echo Authorization: Bearer sk-live-abcdefgh12345678',
+        responseBody: "echo Authorization: Bearer sk-live-abcdefgh12345678",
       }),
     );
 

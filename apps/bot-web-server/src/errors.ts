@@ -40,7 +40,10 @@ export function describeError(error: unknown): DescribedError {
 export function formatErrorForConsole(error: unknown): string {
   const { message, detail } = describeError(error);
   if (detail === undefined) return message;
-  return `${message}\n${detail.split("\n").map((line) => `  ${line}`).join("\n")}`;
+  return `${message}\n${detail
+    .split("\n")
+    .map((line) => `  ${line}`)
+    .join("\n")}`;
 }
 
 function causeMessages(error: unknown): string[] {
@@ -56,7 +59,10 @@ function causeMessages(error: unknown): string[] {
 
 /** 响应体理论上不含密钥；仍按常见前缀兜底脱敏，避免网关回显请求头时泄露。 */
 function redact(text: string): string {
-  return text.replace(/\b(?:sk|rk|pk|key)-[A-Za-z0-9_-]{8,}/gu, (match) => `${match.slice(0, 3)}***`);
+  return text.replace(
+    /\b(?:sk|rk|pk|key)-[A-Za-z0-9_-]{8,}/gu,
+    (match) => `${match.slice(0, 3)}***`,
+  );
 }
 
 function clip(text: string): string {

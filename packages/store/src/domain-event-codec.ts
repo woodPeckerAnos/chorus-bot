@@ -43,10 +43,8 @@ function validateBaseEvent(event: Record<string, unknown>): void {
   requireString(event, "timestamp");
 
   if (
-    event.seqId !== undefined
-    && (typeof event.seqId !== "number"
-      || !Number.isSafeInteger(event.seqId)
-      || event.seqId < 1)
+    event.seqId !== undefined &&
+    (typeof event.seqId !== "number" || !Number.isSafeInteger(event.seqId) || event.seqId < 1)
   ) {
     invalid("seqId must be a positive safe integer when present");
   }
@@ -88,12 +86,7 @@ export function parseDomainEvent(value: unknown): DomainEvent {
     case "WORKER_UPDATE":
       requireString(value, "actionId");
       requireString(value, "capId");
-      requireOneOf(value, "status", [
-        "STEP_CLUE",
-        "DONE",
-        "FAILED",
-        "CANCELLED",
-      ]);
+      requireOneOf(value, "status", ["STEP_CLUE", "DONE", "FAILED", "CANCELLED"]);
       requireString(value, "summary");
       if (value.errorCode !== undefined) {
         requireString(value, "errorCode");

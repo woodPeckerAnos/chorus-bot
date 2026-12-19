@@ -60,12 +60,14 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
               posture: "HOLD",
               intentNature: "IMPLICIT_FACT_GAP",
               holdTimeoutMs: 1200,
-              actionsToSpawn: [{
-                actionId: "recall-fast-1",
-                capId: "memory_recall",
-                intent: "回忆用户养的宠物名字",
-                triggerEvidence: "之前养的猫叫什么",
-              }],
+              actionsToSpawn: [
+                {
+                  actionId: "recall-fast-1",
+                  capId: "memory_recall",
+                  intent: "回忆用户养的宠物名字",
+                  triggerEvidence: "之前养的猫叫什么",
+                },
+              ],
             };
           }
           // 第 3 轮：显式 memory_recall HOLD 超时降级 BRIDGE（模拟慢网络）
@@ -74,12 +76,14 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
               posture: "HOLD",
               intentNature: "IMPLICIT_FACT_GAP",
               holdTimeoutMs: 80,
-              actionsToSpawn: [{
-                actionId: "recall-slow-1",
-                capId: "memory_recall",
-                intent: "回忆用户的咖啡偏好",
-                triggerEvidence: "我平时喝什么咖啡",
-              }],
+              actionsToSpawn: [
+                {
+                  actionId: "recall-slow-1",
+                  capId: "memory_recall",
+                  intent: "回忆用户的咖啡偏好",
+                  triggerEvidence: "我平时喝什么咖啡",
+                },
+              ],
             };
           }
           // 第 4 轮：用户纠正漏检旧约束
@@ -102,7 +106,9 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
         }
         if (payload.userText?.includes("橘猫")) {
           return {
-            canvasEdits: [{ op: "append", newText: "## 宠物与饮品线索\n- 养猫、喝咖啡（详情见冷库）" }],
+            canvasEdits: [
+              { op: "append", newText: "## 宠物与饮品线索\n- 养猫、喝咖啡（详情见冷库）" },
+            ],
             referencedNodeIdsToAdd: [],
             archiveNodes: [
               {
@@ -122,11 +128,13 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
       onToolPlan: (request) => {
         const intent = request.messages.at(-1)?.content ?? "";
         return {
-          toolCalls: [{
-            id: `call-${Date.now()}`,
-            name: "recall_memories",
-            arguments: { query: intent.includes("咖啡") ? "燕麦拿铁" : "土豆" },
-          }],
+          toolCalls: [
+            {
+              id: `call-${Date.now()}`,
+              name: "recall_memories",
+              arguments: { query: intent.includes("咖啡") ? "燕麦拿铁" : "土豆" },
+            },
+          ],
         };
       },
       onStreamChat: (request) => {
@@ -135,7 +143,10 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
         if (ctx.includes("posture=BRIDGE")) {
           return ["我先帮你回忆一下，", "马上给你确认细节。"];
         }
-        if (ctx.includes("燕麦拿铁") && (lastMsg.includes("咖啡") || lastMsg.includes("主动表达"))) {
+        if (
+          ctx.includes("燕麦拿铁") &&
+          (lastMsg.includes("咖啡") || lastMsg.includes("主动表达"))
+        ) {
           return ["查到了，你平时偏好燕麦拿铁。"];
         }
         if (ctx.includes("土豆")) {
@@ -187,10 +198,14 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
         if (recallArtificialDelayMs > 0) {
           await new Promise<void>((resolve, reject) => {
             const timer = setTimeout(resolve, recallArtificialDelayMs);
-            input.signal.addEventListener("abort", () => {
-              clearTimeout(timer);
-              reject(input.signal.reason);
-            }, { once: true });
+            input.signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                reject(input.signal.reason);
+              },
+              { once: true },
+            );
           });
         }
         return await recallExecutor.runLocalHandler(input);
@@ -236,13 +251,22 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
       userText: "我家里养了一只叫土豆的橘猫，平时喜欢喝燕麦拿铁",
       modality: "text",
     });
-    await waitUntil(() => (memory.canvasManager.getCurrentSnapshot(sessionId)?.canvasVersion ?? 0) >= 1);
-    expect(llm.streamChatRequests[0]?.prioritySystemContext).toContain("绝对不要推荐任何含花生食物");
-    expect((await mindStates.get(sessionId)).workingCanvas?.contentMarkdown).toContain("宠物与饮品线索");
+    await waitUntil(
+      () => (memory.canvasManager.getCurrentSnapshot(sessionId)?.canvasVersion ?? 0) >= 1,
+    );
+    expect(llm.streamChatRequests[0]?.prioritySystemContext).toContain(
+      "绝对不要推荐任何含花生食物",
+    );
+    expect((await mindStates.get(sessionId)).workingCanvas?.contentMarkdown).toContain(
+      "宠物与饮品线索",
+    );
 
     const botSpokenTexts = async (): Promise<readonly string[]> =>
       (await eventLog.replay(sessionId))
-        .filter((event): event is Extract<typeof event, { type: "BOT_SPOKE" }> => event.type === "BOT_SPOKE")
+        .filter(
+          (event): event is Extract<typeof event, { type: "BOT_SPOKE" }> =>
+            event.type === "BOT_SPOKE",
+        )
         .map((event) => event.actualSpokenText);
 
     // 2. 显式 memory_recall HOLD（快速命中冷库并投影进 verifiedFacts）
@@ -253,7 +277,9 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
       modality: "text",
     });
     await waitUntil(async () => (await botSpokenTexts()).some((text) => text.includes("土豆")));
-    expect((await mindStates.get(sessionId)).verifiedFacts.some((f) => f.includes("土豆"))).toBe(true);
+    expect((await mindStates.get(sessionId)).verifiedFacts.some((f) => f.includes("土豆"))).toBe(
+      true,
+    );
 
     // 3. 显式 memory_recall HOLD 超时（80ms）自动降级 BRIDGE，完成后补发 DIRECT
     recallArtificialDelayMs = 180;
@@ -275,8 +301,11 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
       modality: "text",
     });
     await waitUntil(() => memory.missAuditor.listAudits(sessionId).length >= 1);
-    await waitUntil(() =>
-      memory.canvasManager.getCurrentSnapshot(sessionId)?.referencedNodeIds.includes("node-seafood-allergy") ?? false,
+    await waitUntil(
+      () =>
+        memory.canvasManager
+          .getCurrentSnapshot(sessionId)
+          ?.referencedNodeIds.includes("node-seafood-allergy") ?? false,
     );
 
     const audits = memory.missAuditor.listAudits(sessionId);

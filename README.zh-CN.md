@@ -163,6 +163,10 @@ pnpm typecheck
 pnpm test           # 运行 packages/* 与 plugins/* 的就近单元测试
 pnpm test:e2e       # 确定性 E2E 状态机测试（HOLD 降级、打断/取消、Spark、打断截断）
 pnpm test:all       # 单元 + E2E + benchmark 冒烟测试
+pnpm format         # 使用 Biome 格式化 JavaScript、TypeScript、CSS、JSON 和 YAML
+pnpm format:check   # 只检查格式，不写入文件
+pnpm lint           # 运行 Biome 的 recommended lint 规则与 600 行文件上限
+pnpm lint:fix       # 应用安全的 lint 自动修复
 ```
 
 ### 2. 配置模型档位与角色卡
@@ -287,6 +291,6 @@ pnpm test:benchmark                                          # Benchmark 自有�
 
 ## 🤝 参与贡献与开源协议
 
-欢迎提交 Issue、参与架构讨论或贡献自定义的 Sidecar 认知侧车与 MCP 投影器。发起 PR 前请运行 `pnpm check:deps && pnpm typecheck && pnpm test:all`（与 CI 相同的检查门槛）。
+欢迎提交 Issue、参与架构讨论或贡献自定义的 Sidecar 认知侧车与 MCP 投影器。发起 PR 前请运行 `pnpm check:deps && pnpm format:check && pnpm lint && pnpm build && pnpm typecheck && pnpm test:all`（与 CI 相同的检查门槛）。
 
 本项目基于 [MIT License](./LICENSE) 开源。

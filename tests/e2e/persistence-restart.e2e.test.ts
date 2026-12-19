@@ -47,27 +47,31 @@ describe("持久化重启 E2E", () => {
 
   it("close() 后重建组合根：事件日志、状态版本、产物与长期记忆全部命中", async () => {
     const sessionId = "e2e-persist";
-    const createBot = async (): Promise<WebBot> => createWebBot({
-      configDirectory,
-      dataDirectory,
-      llm: testLlm({
-        onStructured: (request) => request.profile === "step0_fast"
-          ? { posture: "DIRECT", intentNature: "CHAT_OR_VENT" }
-          : {
-              canvasEdits: [{ op: "append", newText: "## 沟通偏好\n- 用户希望回答保持简洁" }],
-              referencedNodeIdsToAdd: [],
-              archiveNodes: [{
-                content: "用户希望回答保持简洁",
-                evidenceQuote: "以后都用简洁的回答",
-              }],
-              annotateNodes: [],
-            },
-        onStreamChat: () => ["好的，", "我记住了。"],
-      }),
-      probeCapabilities: false,
-      idleTickIntervalMs: 0,
-      watchModels: false,
-    });
+    const createBot = async (): Promise<WebBot> =>
+      createWebBot({
+        configDirectory,
+        dataDirectory,
+        llm: testLlm({
+          onStructured: (request) =>
+            request.profile === "step0_fast"
+              ? { posture: "DIRECT", intentNature: "CHAT_OR_VENT" }
+              : {
+                  canvasEdits: [{ op: "append", newText: "## 沟通偏好\n- 用户希望回答保持简洁" }],
+                  referencedNodeIdsToAdd: [],
+                  archiveNodes: [
+                    {
+                      content: "用户希望回答保持简洁",
+                      evidenceQuote: "以后都用简洁的回答",
+                    },
+                  ],
+                  annotateNodes: [],
+                },
+          onStreamChat: () => ["好的，", "我记住了。"],
+        }),
+        probeCapabilities: false,
+        idleTickIntervalMs: 0,
+        watchModels: false,
+      });
 
     bot = await createBot();
     const app = createHttpApp(bot);
@@ -80,7 +84,8 @@ describe("持久化重启 E2E", () => {
 
     const current = bot;
     await waitUntil(async () =>
-      (await current.eventLog.replay(sessionId)).some((event) => event.type === "BOT_SPOKE"));
+      (await current.eventLog.replay(sessionId)).some((event) => event.type === "BOT_SPOKE"),
+    );
     // 长期记忆整理发生在 BOT_SPOKE 之后的后台任务里；等画布与冷库落盘后再关闭。
     await waitUntil(() => currentCanvasMarkdown(current, sessionId).includes("简洁"));
 

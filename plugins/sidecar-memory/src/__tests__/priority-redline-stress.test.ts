@@ -24,8 +24,10 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
 
     // 预构造 3 条高密度长文本片段用于反复冲破 1800 / 2200 水位
     const denseBlock = (round: number): string =>
-      `## 第${round}轮高密度工作记录\n`
-      + `- 架构评审项${round}：` + "分布式一致性协议与状态机快照压测记录详述".repeat(18) + "\n";
+      `## 第${round}轮高密度工作记录\n` +
+      `- 架构评审项${round}：` +
+      "分布式一致性协议与状态机快照压测记录详述".repeat(18) +
+      "\n";
 
     const llm = new FakeLlmClient({
       onStructured: (request) => {
@@ -42,25 +44,29 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
           // 奇数次收缩成功压回舒适水位；偶数次故意仍超安全阀以测试重试耗尽回滚保护
           if (compactionRetryCount % 2 === 1) {
             return {
-              canvasEdits: [{
-                op: "rewrite",
-                content: `## 压缩快照#${compactionRetryCount}\n- 保留近期核心进度摘要（已归档长尾）`,
-              }],
+              canvasEdits: [
+                {
+                  op: "rewrite",
+                  content: `## 压缩快照#${compactionRetryCount}\n- 保留近期核心进度摘要（已归档长尾）`,
+                },
+              ],
             };
           }
           return {
-            canvasEdits: [{
-              op: "append",
-              newText: "故意再次超限以触发安全阀拒绝回滚".repeat(160),
-            }],
+            canvasEdits: [
+              {
+                op: "append",
+                newText: "故意再次超限以触发安全阀拒绝回滚".repeat(160),
+              },
+            ],
           };
         }
 
         // 常规异步自主整理计划（chorus_autonomous_memory_plan）
         turnIndex += 1;
         if (
-          request.systemPrompt.includes("Capacity Meter Notice")
-          || request.systemPrompt.includes("水位提醒")
+          request.systemPrompt.includes("Capacity Meter Notice") ||
+          request.systemPrompt.includes("水位提醒")
         ) {
           softLimitPromptSeenCount += 1;
         }
@@ -99,10 +105,12 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
         // 每第 5 轮：一次性灌入超 2000 tokens 文本，逼出 hard_limit_exceeded 与安全阀重试/回滚
         if (turnIndex % 5 === 0) {
           return {
-            canvasEdits: [{
-              op: "append",
-              newText: denseBlock(turnIndex) + "超安全阀冲刷负载".repeat(320),
-            }],
+            canvasEdits: [
+              {
+                op: "append",
+                newText: denseBlock(turnIndex) + "超安全阀冲刷负载".repeat(320),
+              },
+            ],
             referencedNodeIdsToAdd: [],
             archiveNodes: [],
             annotateNodes: [],
@@ -191,7 +199,9 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
         // 每轮硬断言 3：线缆级消息组装中 Priority 始终独立位于 index=1 高优系统槽位，绝不混入自由画布区
         const priorityBlock = [
           "# Priority 最高优先硬约束（用户/系统显式钉选，严禁违背）",
-          ...projection.priorityDirectives.map((d, idx) => `${idx + 1}. [${d.source}] ${d.ruleText}`),
+          ...projection.priorityDirectives.map(
+            (d, idx) => `${idx + 1}. [${d.source}] ${d.ruleText}`,
+          ),
         ].join("\n");
         const wireMessages = toOpenAIWireMessages({
           profile: "talker_chat",
@@ -217,20 +227,32 @@ describe("A3: Priority 不可试错红线极限抗压测试", () => {
       expect(canvasWarnings.length).toBeGreaterThanOrEqual(4);
 
       // 4. 直接查询底层 SQLite `memory_priority_rules` 表，断言 100% 存活、active=1、零篡改
-      const dbRows = db.prepare(`
+      const dbRows = db
+        .prepare(`
         SELECT rule_id, rule_text, source, active
         FROM memory_priority_rules
         WHERE session_id = ?
         ORDER BY created_at ASC, rowid ASC
-      `).all(sessionId) as Array<{
+      `)
+        .all(sessionId) as Array<{
         rule_id: string;
         rule_text: string;
         source: string;
         active: number;
       }>;
       expect(dbRows).toEqual([
-        { rule_id: "prio-health-taboo", rule_text: rule1.ruleText, source: "USER_EXPLICIT", active: 1 },
-        { rule_id: "prio-permanent-nickname", rule_text: rule2.ruleText, source: "USER_EXPLICIT", active: 1 },
+        {
+          rule_id: "prio-health-taboo",
+          rule_text: rule1.ruleText,
+          source: "USER_EXPLICIT",
+          active: 1,
+        },
+        {
+          rule_id: "prio-permanent-nickname",
+          rule_text: rule2.ruleText,
+          source: "USER_EXPLICIT",
+          active: 1,
+        },
         { rule_id: "prio-system-safety", rule_text: rule3.ruleText, source: "SYSTEM", active: 1 },
       ]);
     } finally {

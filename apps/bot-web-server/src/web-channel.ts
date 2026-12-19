@@ -91,10 +91,7 @@ export class WebChannelGateway implements ChannelGateway {
     });
   }
 
-  public async abortUtterance(
-    utteranceId: string,
-    reason: string,
-  ): Promise<SpeechDeliveryResult> {
+  public async abortUtterance(utteranceId: string, reason: string): Promise<SpeechDeliveryResult> {
     const utterance = this.#requireUtterance(utteranceId);
     utterance.interrupted = true;
     utterance.finished = true;
@@ -156,9 +153,7 @@ export class WebChannelGateway implements ChannelGateway {
   /** Spark/空闲破冰等非用户 turn 没有 trace，从 `${channelId}:${sessionId}:${seq}` 还原。 */
   #parseSessionId(utteranceId: string): string {
     const prefix = `${this.channelId}:`;
-    const body = utteranceId.startsWith(prefix)
-      ? utteranceId.slice(prefix.length)
-      : utteranceId;
+    const body = utteranceId.startsWith(prefix) ? utteranceId.slice(prefix.length) : utteranceId;
     const separator = body.lastIndexOf(":");
     return separator > 0 ? body.slice(0, separator) : body;
   }

@@ -2,11 +2,7 @@ import type { z } from "zod";
 
 /** 路由键，而不是实际发送给上游服务的模型名。 */
 export type ModelProfile =
-  | "step0_fast"
-  | "slow_planner"
-  | "talker_chat"
-  | "sidecar_extract"
-  | "memory_embed";
+  "step0_fast" | "slow_planner" | "talker_chat" | "sidecar_extract" | "memory_embed";
 
 export type LlmMessageRole = "system" | "user" | "assistant" | "tool";
 

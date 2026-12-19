@@ -8,7 +8,14 @@ describe("打断与取消（真值表行 1：纯叫停活跃任务）", () => {
       decisions: [
         decision("BRIDGE", {
           intentNature: "EXPLICIT_TOOL_REQUEST",
-          actionsToSpawn: [{ actionId: "stale-search", capId: "quick_search", intent: "旧价格查询", triggerEvidence: "帮我查旧价格" }],
+          actionsToSpawn: [
+            {
+              actionId: "stale-search",
+              capId: "quick_search",
+              intent: "旧价格查询",
+              triggerEvidence: "帮我查旧价格",
+            },
+          ],
         }),
         decision("DIRECT", {
           intentNature: "PURE_CANCEL",
@@ -68,7 +75,11 @@ describe("打断与取消（真值表行 1：纯叫停活跃任务）", () => {
       expect(after.verifiedFacts).not.toContain("旧任务迟到结果，绝不允许污染新对话。");
 
       const events = await harness.eventLog.replay("preempt-session");
-      expect(events.some((event) => event.type === "WORKER_UPDATE" && event.summary.includes("迟到结果"))).toBe(false);
+      expect(
+        events.some(
+          (event) => event.type === "WORKER_UPDATE" && event.summary.includes("迟到结果"),
+        ),
+      ).toBe(false);
       expect(harness.errors).toEqual([]);
     } finally {
       await harness.dispose();

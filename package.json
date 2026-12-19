@@ -25,9 +25,14 @@
     "bench:locomo": "tsx tests/benchmark/locomo/cli.ts",
     "bench:locomo:rejudge": "tsx tests/benchmark/locomo/rejudge.ts",
     "check:deps": "tsx scripts/check-dependencies.ts",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "lint": "biome lint .",
+    "lint:fix": "biome lint --write .",
     "clean": "turbo run clean"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@types/node": "^22.18.0",
     "tsx": "^4.20.6",
     "turbo": "2.11.13",

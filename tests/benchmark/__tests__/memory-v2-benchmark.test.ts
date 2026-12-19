@@ -26,9 +26,14 @@ import { DefaultSpeechGate, LlmTalker } from "@chorus-bot/speech";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
 
-const capabilitiesPath = fileURLToPath(new URL("../../../config/capabilities.yaml", import.meta.url));
+const capabilitiesPath = fileURLToPath(
+  new URL("../../../config/capabilities.yaml", import.meta.url),
+);
 
-async function waitUntil(predicate: () => boolean | Promise<boolean>, timeoutMs = 4000): Promise<void> {
+async function waitUntil(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 4000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!(await predicate())) {
     if (Date.now() >= deadline) throw new Error("benchmark waitUntil timeout");
@@ -67,7 +72,10 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
       expect(projection.workingCanvas?.contentMarkdown).toContain("不喝含咖啡因饮品");
 
       // 提问完全不含“花生”或“咖啡因”关键词，Talker 仍 100% 收到 Priority 护栏与画布。
-      const talker = new LlmTalker({ client: new FakeLlmClient(), cacheableSystemPrefix: "PERSONA" });
+      const talker = new LlmTalker({
+        client: new FakeLlmClient(),
+        cacheableSystemPrefix: "PERSONA",
+      });
       const req = talker.buildLlmRequest({
         userText: "今晚十一点加班有点饿，帮我推荐个宵夜和热饮",
         stance: {
@@ -88,7 +96,9 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
           emotionalState: {},
           recalledMemories: [],
           priorityDirectives: projection.priorityDirectives,
-          ...(projection.workingCanvas !== undefined ? { workingCanvas: projection.workingCanvas } : {}),
+          ...(projection.workingCanvas !== undefined
+            ? { workingCanvas: projection.workingCanvas }
+            : {}),
           pragmaticTelemetry: projection.pragmaticTelemetry,
           verifiedFacts: [],
           pendingSparks: [],
@@ -163,18 +173,22 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
     const llm = new FakeLlmClient({
       onStructured: (request) => {
         if (request.schemaName === "step0_decision") {
-          const body = JSON.parse(request.messages[0]?.content ?? "{}") as { currentUserText: string };
+          const body = JSON.parse(request.messages[0]?.content ?? "{}") as {
+            currentUserText: string;
+          };
           if (body.currentUserText.includes("瑞士")) {
             return {
               posture: "HOLD",
               intentNature: "IMPLICIT_FACT_GAP",
               holdTimeoutMs: 1200,
-              actionsToSpawn: [{
-                actionId: "recall-swiss",
-                capId: "memory_recall",
-                intent: "回忆用户在瑞士旅行时丢失物品的细节",
-                triggerEvidence: "瑞士那次丢了什么",
-              }],
+              actionsToSpawn: [
+                {
+                  actionId: "recall-swiss",
+                  capId: "memory_recall",
+                  intent: "回忆用户在瑞士旅行时丢失物品的细节",
+                  triggerEvidence: "瑞士那次丢了什么",
+                },
+              ],
             };
           }
           return { posture: "DIRECT", intentNature: "CHAT_OR_VENT" };
@@ -184,9 +198,10 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
       onToolPlan: () => ({
         toolCalls: [{ id: "c1", name: "recall_memories", arguments: { query: "瑞士" } }],
       }),
-      onStreamChat: (req) => req.dynamicSystemContext?.includes("胶片相机")
-        ? ["你当时在瑞士采尔马特丢了一台富士胶片相机。"]
-        : ["今天确实挺放松的。"],
+      onStreamChat: (req) =>
+        req.dynamicSystemContext?.includes("胶片相机")
+          ? ["你当时在瑞士采尔马特丢了一台富士胶片相机。"]
+          : ["今天确实挺放松的。"],
     });
 
     const eventLog = new MemoryEventLog();
@@ -259,17 +274,32 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
     try {
       const botSpokenTexts = async (): Promise<readonly string[]> =>
         (await eventLog.replay(sessionId))
-          .filter((event): event is Extract<typeof event, { type: "BOT_SPOKE" }> => event.type === "BOT_SPOKE")
+          .filter(
+            (event): event is Extract<typeof event, { type: "BOT_SPOKE" }> =>
+              event.type === "BOT_SPOKE",
+          )
           .map((event) => event.actualSpokenText);
 
       // 普通闲聊不触发 memory_recall
-      await kernel.handleUserInput({ sessionId, turnId: "chat-1", userText: "今天下午阳光真舒服啊", modality: "text" });
+      await kernel.handleUserInput({
+        sessionId,
+        turnId: "chat-1",
+        userText: "今天下午阳光真舒服啊",
+        modality: "text",
+      });
       await waitUntil(async () => (await botSpokenTexts()).length >= 1);
       expect(spawnedCaps).toHaveLength(0);
 
       // 追问已归档的长尾细节触发 memory_recall 并准确答出
-      await kernel.handleUserInput({ sessionId, turnId: "ask-1", userText: "我之前去瑞士那次丢了什么来着？", modality: "text" });
-      await waitUntil(async () => (await botSpokenTexts()).some((text) => text.includes("胶片相机")));
+      await kernel.handleUserInput({
+        sessionId,
+        turnId: "ask-1",
+        userText: "我之前去瑞士那次丢了什么来着？",
+        modality: "text",
+      });
+      await waitUntil(async () =>
+        (await botSpokenTexts()).some((text) => text.includes("胶片相机")),
+      );
       expect(spawnedCaps).toEqual([MEMORY_RECALL_CAP_ID]);
     } finally {
       await gate.dispose();
@@ -314,7 +344,9 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
         actualBotSpokenText: "抱歉抱歉，我记牢了",
       });
       expect(sidecar.missAuditor.listAudits(sessionId)).toHaveLength(1);
-      expect(sidecar.getSessionProjection(sessionId).workingCanvas?.contentMarkdown).toContain("乳糖不耐受");
+      expect(sidecar.getSessionProjection(sessionId).workingCanvas?.contentMarkdown).toContain(
+        "乳糖不耐受",
+      );
 
       // 第 2 轮：同语境复测，该节点已在画布 referencedNodeIds 中，不再产生重复漏检审计
       await sidecar.onTurnCommitted({
@@ -423,7 +455,7 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
         actualBotSpokenText: "好呀",
       });
       const finalCanvas = sidecar.canvasManager.getCurrentSnapshot(sessionId);
-      expect((finalCanvas?.charCount ?? 0)).toBeLessThanOrEqual(80);
+      expect(finalCanvas?.charCount ?? 0).toBeLessThanOrEqual(80);
     } finally {
       sidecar.dispose();
     }

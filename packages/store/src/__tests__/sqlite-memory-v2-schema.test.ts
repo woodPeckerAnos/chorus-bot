@@ -15,7 +15,15 @@ describe("SQLite V2 memory schema migrations", () => {
       db.exec(MEMORY_V2_SCHEMA_SQL);
 
       expect(readTableColumnNames(db, "memory_priority_rules")).toEqual(
-        expect.arrayContaining(["rule_id", "session_id", "rule_text", "source", "active", "created_at", "updated_at"]),
+        expect.arrayContaining([
+          "rule_id",
+          "session_id",
+          "rule_text",
+          "source",
+          "active",
+          "created_at",
+          "updated_at",
+        ]),
       );
       expect(readTableColumnNames(db, "memory_nodes")).toEqual(
         expect.arrayContaining([
@@ -34,7 +42,14 @@ describe("SQLite V2 memory schema migrations", () => {
         ]),
       );
       expect(readTableColumnNames(db, "memory_annotations")).toEqual(
-        expect.arrayContaining(["annotation_id", "session_id", "target_node_id", "note", "source_turn_id", "created_seq"]),
+        expect.arrayContaining([
+          "annotation_id",
+          "session_id",
+          "target_node_id",
+          "note",
+          "source_turn_id",
+          "created_seq",
+        ]),
       );
       expect(readTableColumnNames(db, "working_canvas_snapshots")).toEqual(
         expect.arrayContaining([
@@ -107,7 +122,20 @@ describe("SQLite V2 memory schema migrations", () => {
             evidence_turn_ids_json, embedding_model, embedding_dim, embedding_blob,
             created_seq, event_time, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run("n1", "s1", "对花生过敏", "我花生过敏", null, JSON.stringify(["t1"]), null, null, null, 1, null, now);
+        `).run(
+          "n1",
+          "s1",
+          "对花生过敏",
+          "我花生过敏",
+          null,
+          JSON.stringify(["t1"]),
+          null,
+          null,
+          null,
+          1,
+          null,
+          now,
+        );
 
         db.prepare(`
           INSERT INTO memory_annotations (
@@ -124,8 +152,12 @@ describe("SQLite V2 memory schema migrations", () => {
       });
 
       db.prepare("DELETE FROM memory_nodes WHERE node_id = ?").run("n1");
-      const annCount = db.prepare("SELECT COUNT(*) AS count FROM memory_annotations").get() as { count: number };
-      const auditCount = db.prepare("SELECT COUNT(*) AS count FROM miss_recall_audits").get() as { count: number };
+      const annCount = db.prepare("SELECT COUNT(*) AS count FROM memory_annotations").get() as {
+        count: number;
+      };
+      const auditCount = db.prepare("SELECT COUNT(*) AS count FROM miss_recall_audits").get() as {
+        count: number;
+      };
       expect(annCount.count).toBe(0);
       expect(auditCount.count).toBe(0);
     } finally {

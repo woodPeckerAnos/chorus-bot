@@ -80,9 +80,11 @@ const guardTimers = {
 
 const globalTimers: ScopeTimers = {
   setTimeout: (callback, delayMs) => globalThis.setTimeout(callback, delayMs),
-  clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
+  clearTimeout: (handle) =>
+    globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
   setInterval: (callback, intervalMs) => globalThis.setInterval(callback, intervalMs),
-  clearInterval: (handle) => globalThis.clearInterval(handle as ReturnType<typeof globalThis.setInterval>),
+  clearInterval: (handle) =>
+    globalThis.clearInterval(handle as ReturnType<typeof globalThis.setInterval>),
 };
 
 class StepTimeoutError extends Error {
@@ -182,10 +184,14 @@ export class EffectScope {
       timeoutMs: undefined,
       timer: true,
     };
-    handle = this.#schedule(() => {
-      this.#unregister(entry);
-      fn();
-    }, delayMs, false);
+    handle = this.#schedule(
+      () => {
+        this.#unregister(entry);
+        fn();
+      },
+      delayMs,
+      false,
+    );
     const unregister = this.#registerTimer(entry);
     return () => {
       unregister();
@@ -236,11 +242,15 @@ export class EffectScope {
     this.#controller.abort(reason);
 
     for (const child of [...this.#children].reverse()) {
-      await this.#step(`child:${child.name}`, async () => {
-        const report = await child.dispose(reason);
-        // 子域自身的失败也要出现在父域报告里：排查停机问题时不必逐层展开。
-        for (const entry of report.errors) this.#errors.push(entry);
-      }, undefined);
+      await this.#step(
+        `child:${child.name}`,
+        async () => {
+          const report = await child.dispose(reason);
+          // 子域自身的失败也要出现在父域报告里：排查停机问题时不必逐层展开。
+          for (const entry of report.errors) this.#errors.push(entry);
+        },
+        undefined,
+      );
     }
     while (this.#entries.length > 0) {
       const entry = this.#entries.pop();

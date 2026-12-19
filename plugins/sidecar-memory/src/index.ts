@@ -1,3 +1,7 @@
+/**
+ * `@chorus-bot/plugin-memory` 公共入口：统一导出 MemorySidecar、冷库、召回/投影器、
+ * WorkingCanvas、cache-safe fork consolidator 及其公开类型。
+ */
 export {
   buildForkConsolidationUserMessage,
   CacheSafeForkConsolidator,

@@ -63,7 +63,8 @@ export function formatMemoryV21Markdown(report: MemoryV21FullReport): string {
       "| 题目 | Naive Top-3 | Step0触发 | 改写查询 | 命中目标 | 最终答对 |",
       "| :--- | :---: | :---: | :--- | :---: | :---: |",
       ...report.b1.cases.map(
-        (c) => `| ${c.title} | ${c.naiveRagHit ? "HIT" : "MISS"} | ${c.step0TriggeredRecall ? "YES" : "NO"} | ${c.rewrittenQuery || "-"} | ${c.recalledTargetNode ? "YES" : "NO"} | ${c.finalAnswerCorrect ? "PASS" : "FAIL"} |`,
+        (c) =>
+          `| ${c.title} | ${c.naiveRagHit ? "HIT" : "MISS"} | ${c.step0TriggeredRecall ? "YES" : "NO"} | ${c.rewrittenQuery || "-"} | ${c.recalledTargetNode ? "YES" : "NO"} | ${c.finalAnswerCorrect ? "PASS" : "FAIL"} |`,
       ),
     );
   }
@@ -85,7 +86,8 @@ export function formatMemoryV21Markdown(report: MemoryV21FullReport): string {
       "| 场景 | 冲刷轮数 | Token水位(t/s/h) | 漏检审计 | COMPACT次数 | 阶段1小吐槽占比 | 最终小吐槽占比 | 复测遵守 |",
       "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
       ...report.b2.cases.map(
-        (c) => `| ${c.title} | ${c.flushRounds} | ${c.canvasLimits.targetTokens}/${c.canvasLimits.softLimitTokens}/${c.canvasLimits.hardLimitTokens} | ${c.actualMissAudits}/${c.expectedMissAudits} | ${c.compactCount} | ${pct(c.minorShareAfterPhase1)} | ${pct(c.minorShareFinal)} | ${c.criticalConstraintRespected ? "PASS" : "FAIL"} |`,
+        (c) =>
+          `| ${c.title} | ${c.flushRounds} | ${c.canvasLimits.targetTokens}/${c.canvasLimits.softLimitTokens}/${c.canvasLimits.hardLimitTokens} | ${c.actualMissAudits}/${c.expectedMissAudits} | ${c.compactCount} | ${pct(c.minorShareAfterPhase1)} | ${pct(c.minorShareFinal)} | ${c.criticalConstraintRespected ? "PASS" : "FAIL"} |`,
       ),
     );
   }
@@ -105,7 +107,8 @@ export function formatMemoryV21Markdown(report: MemoryV21FullReport): string {
       "| B3-2 轨迹 | R1工具调用序 | R1纠偏恢复 | 备注落盘 | 原节点零篡改 | R2首跳目标 | R2复踩旧坑 |",
       "| :--- | :--- | :---: | :---: | :---: | :--- | :---: |",
       ...report.b3.b3_2.cases.map(
-        (c) => `| ${c.title} | ${c.round1ToolCalls.join(" -> ")} | ${c.round1RecoveredAfterFeedback ? "YES" : "NO"} | ${c.annotationAppended ? "YES" : "NO"} | ${c.originalContentUntouched ? "YES" : "NO"} | ${c.round2FirstTarget || "-"} | ${c.round2RepeatedOldPitfall ? "YES" : "NO"} |`,
+        (c) =>
+          `| ${c.title} | ${c.round1ToolCalls.join(" -> ")} | ${c.round1RecoveredAfterFeedback ? "YES" : "NO"} | ${c.annotationAppended ? "YES" : "NO"} | ${c.originalContentUntouched ? "YES" : "NO"} | ${c.round2FirstTarget || "-"} | ${c.round2RepeatedOldPitfall ? "YES" : "NO"} |`,
       ),
     );
   }

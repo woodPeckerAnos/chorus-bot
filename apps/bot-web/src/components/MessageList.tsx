@@ -20,6 +20,7 @@ export function MessageList() {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (state.messages.length === 0) return;
     bottomRef.current?.scrollIntoView({ behavior: "instant", block: "end" });
   }, [state.messages]);
 
@@ -53,9 +54,7 @@ export function MessageList() {
                     {message.text}
                   </p>
                   {clock !== null && (
-                    <p className="mt-2 text-right text-[11px] leading-[1.2] text-muted">
-                      {clock}
-                    </p>
+                    <p className="mt-2 text-right text-[11px] leading-[1.2] text-muted">{clock}</p>
                   )}
                 </div>
               </div>
@@ -95,7 +94,8 @@ export function MessageList() {
                   ) : (
                     paragraphs.map((paragraph, index) => (
                       <p
-                        key={index}
+                        // biome-ignore lint/suspicious/noArrayIndexKey: 段落是单条消息内可切片的只读文本，没有独立状态或稳定 ID。
+                        key={`${message.id}:${index}`}
                         className={`whitespace-pre-wrap ${index > 0 ? "mt-3" : ""}`}
                       >
                         {paragraph}
@@ -112,7 +112,8 @@ export function MessageList() {
                     </span>
                   )}
                   {/* 本条回复消费的 Spark 产物：图片直出，其余退化为链接。 */}
-                  {(message.artifactUrls ??
+                  {(
+                    message.artifactUrls ??
                     (message.artifactUrl === undefined ? [] : [message.artifactUrl])
                   ).map((url) => (
                     <ArtifactPreview key={url} url={url} fallback="link" />

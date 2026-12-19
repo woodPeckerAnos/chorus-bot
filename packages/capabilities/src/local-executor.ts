@@ -14,9 +14,7 @@ export interface LocalTsHandlerInput {
   readonly onStepClue?: (update: WorkerStepUpdate) => Promise<void>;
 }
 
-export type LocalTsHandlerResult =
-  | WorkerStepUpdate
-  | Omit<WorkerStepUpdate, "actionId" | "capId">;
+export type LocalTsHandlerResult = WorkerStepUpdate | Omit<WorkerStepUpdate, "actionId" | "capId">;
 
 export type LocalTsHandler = (
   input: LocalTsHandlerInput,

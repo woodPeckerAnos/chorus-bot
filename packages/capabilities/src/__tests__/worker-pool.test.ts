@@ -13,7 +13,10 @@ import { SleepMockExecutor } from "../testing.js";
 import { DefaultWorkerPool } from "../worker-pool.js";
 import { flushMicrotasks, makeSpec } from "./fixtures.js";
 
-function registryFor(spec: CapabilityManifestItem, executor: CapabilityExecutor): CapabilityRegistry {
+function registryFor(
+  spec: CapabilityManifestItem,
+  executor: CapabilityExecutor,
+): CapabilityRegistry {
   const projector = new DefaultResultProjector(spec);
   return {
     loadManifestFromYaml: async () => undefined,
@@ -166,9 +169,12 @@ describe("DefaultWorkerPool", () => {
     const pool = new DefaultWorkerPool(registryFor(spec, executor));
     pool.submit(submission(spec, updates));
 
-    await vi.waitFor(() => {
-      expect(updates.map((update) => update.status)).toEqual(["FAILED"]);
-    }, { timeout: 300 });
+    await vi.waitFor(
+      () => {
+        expect(updates.map((update) => update.status)).toEqual(["FAILED"]);
+      },
+      { timeout: 300 },
+    );
     expect(updates[0]).toMatchObject({ errorCode: "TIMEOUT" });
     expect(signals).toHaveLength(1);
     expect(signals[0]?.aborted).toBe(true);
@@ -343,7 +349,9 @@ describe("DefaultWorkerPool 作用域", () => {
     const signals: AbortSignal[] = [];
     const updates: WorkerStepUpdate[] = [];
     const parent = new EffectScope("app:bot-web");
-    const pool = new DefaultWorkerPool(registryFor(spec, stubbornExecutor(signals)), { parentScope: parent });
+    const pool = new DefaultWorkerPool(registryFor(spec, stubbornExecutor(signals)), {
+      parentScope: parent,
+    });
     pool.submit(submission(spec, updates));
 
     await vi.waitFor(() => expect(signals).toHaveLength(1));

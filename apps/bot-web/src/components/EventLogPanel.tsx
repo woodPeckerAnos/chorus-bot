@@ -61,6 +61,8 @@ export function EventLogPanel() {
 
   // 追加式日志：保持滚动在最新一条。
   useEffect(() => {
+    const eventCount = state.events.length;
+    if (eventCount === 0) return;
     const list = listRef.current;
     if (list !== null) list.scrollTop = list.scrollHeight;
   }, [state.events.length]);
@@ -79,14 +81,12 @@ export function EventLogPanel() {
             const { detail, full } = eventDetail(event);
             return (
               <li
-                key={`${event.seqId ?? "x"}:${index}`}
+                key={event.eventId}
                 className={`flex items-start gap-2 py-[5px] ${
                   index > 0 ? "border-t border-line" : ""
                 }`}
               >
-                <span
-                  className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${eventDot(event)}`}
-                />
+                <span className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${eventDot(event)}`} />
                 <span className="w-[116px] shrink-0 truncate font-semibold text-ink">
                   {event.type}
                 </span>

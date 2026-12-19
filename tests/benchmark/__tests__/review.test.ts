@@ -13,7 +13,10 @@ import {
 } from "../src/review.js";
 
 /** 按列名改写复核表里的单元格，避免测试依赖列顺序。 */
-function editSheet(csv: string, edits: Readonly<Record<string, Readonly<Record<string, string>>>>): string {
+function editSheet(
+  csv: string,
+  edits: Readonly<Record<string, Readonly<Record<string, string>>>>,
+): string {
   const rows = parseCsv(csv).map((row) => [...row]);
   const header = rows[0] ?? [];
   const column = new Map(header.map((name, index) => [name, index]));
@@ -26,11 +29,19 @@ function editSheet(csv: string, edits: Readonly<Record<string, Readonly<Record<s
       row[index] = value;
     }
   }
-  return `${rows.map((row) => row.map((cell) =>
-    /[",\r\n]/u.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell).join(",")).join("\n")}\n`;
+  return `${rows
+    .map((row) =>
+      row
+        .map((cell) => (/[",\r\n]/u.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell))
+        .join(","),
+    )
+    .join("\n")}\n`;
 }
 
-function scenario(expectations: readonly TurnExpectation[], provenance: BenchmarkScenario["provenance"] = "qqbot-dsh"): BenchmarkScenario {
+function scenario(
+  expectations: readonly TurnExpectation[],
+  provenance: BenchmarkScenario["provenance"] = "qqbot-dsh",
+): BenchmarkScenario {
   return {
     schemaVersion: 1,
     scenarioId: "qq-intent-01",
@@ -40,20 +51,44 @@ function scenario(expectations: readonly TurnExpectation[], provenance: Benchmar
     description: "复核测试",
     messages: [
       {
-        id: "m1", timestamp: "2026-01-01T00:00:00.000Z", deltaMs: 0,
-        senderId: "u1", senderRole: "target", kind: "text", text: "今天金价咋回事", address: "bot_mentioned",
+        id: "m1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        deltaMs: 0,
+        senderId: "u1",
+        senderRole: "target",
+        kind: "text",
+        text: "今天金价咋回事",
+        address: "bot_mentioned",
       },
       {
-        id: "b1", timestamp: "2026-01-01T00:00:01.000Z", deltaMs: 1000,
-        senderId: "bot", senderRole: "bot", kind: "text", text: "先说已知部分，\"引号\"，以及逗号", address: "group_unaddressed",
+        id: "b1",
+        timestamp: "2026-01-01T00:00:01.000Z",
+        deltaMs: 1000,
+        senderId: "bot",
+        senderRole: "bot",
+        kind: "text",
+        text: '先说已知部分，"引号"，以及逗号',
+        address: "group_unaddressed",
       },
       {
-        id: "m2", timestamp: "2026-01-01T00:00:02.000Z", deltaMs: 1000,
-        senderId: "u1", senderRole: "target", kind: "text", text: "算了，不用查了", address: "bot_mentioned",
+        id: "m2",
+        timestamp: "2026-01-01T00:00:02.000Z",
+        deltaMs: 1000,
+        senderId: "u1",
+        senderRole: "target",
+        kind: "text",
+        text: "算了，不用查了",
+        address: "bot_mentioned",
       },
       {
-        id: "m3", timestamp: "2026-01-01T00:00:03.000Z", deltaMs: 1000,
-        senderId: "u1", senderRole: "target", kind: "text", text: "今天热死了", address: "bot_mentioned",
+        id: "m3",
+        timestamp: "2026-01-01T00:00:03.000Z",
+        deltaMs: 1000,
+        senderId: "u1",
+        senderRole: "target",
+        kind: "text",
+        text: "今天热死了",
+        address: "bot_mentioned",
       },
     ],
     expectations,
@@ -61,9 +96,35 @@ function scenario(expectations: readonly TurnExpectation[], provenance: Benchmar
 }
 
 const baseExpectations: readonly TurnExpectation[] = [
-  { messageId: "m1", handling: "HANDLE", posture: "BRIDGE", tool: "REQUIRED", capabilityIds: ["realtime_search"], workerProfile: "MEDIUM", remember: true },
-  { messageId: "m2", handling: "HANDLE", posture: "DIRECT", expectedInterrupt: true, expectedCancel: true, tool: "FORBIDDEN", capabilityIds: [], workerProfile: "FAST", remember: true },
-  { messageId: "m3", handling: "HANDLE", posture: "DIRECT", tool: "FORBIDDEN", capabilityIds: [], workerProfile: "FAST", remember: true },
+  {
+    messageId: "m1",
+    handling: "HANDLE",
+    posture: "BRIDGE",
+    tool: "REQUIRED",
+    capabilityIds: ["realtime_search"],
+    workerProfile: "MEDIUM",
+    remember: true,
+  },
+  {
+    messageId: "m2",
+    handling: "HANDLE",
+    posture: "DIRECT",
+    expectedInterrupt: true,
+    expectedCancel: true,
+    tool: "FORBIDDEN",
+    capabilityIds: [],
+    workerProfile: "FAST",
+    remember: true,
+  },
+  {
+    messageId: "m3",
+    handling: "HANDLE",
+    posture: "DIRECT",
+    tool: "FORBIDDEN",
+    capabilityIds: [],
+    workerProfile: "FAST",
+    remember: true,
+  },
 ];
 
 describe("复核表", () => {
@@ -76,7 +137,7 @@ describe("复核表", () => {
     expect(rows).toHaveLength(3);
     expect(rows.map((row) => row.priority)).toEqual(["高", "高", "低"]);
     expect(rows[0]?.previousBotText).toBe("（无）");
-    expect(rows[1]?.previousBotText).toContain("\"引号\"");
+    expect(rows[1]?.previousBotText).toContain('"引号"');
     expect(rows[1]?.previousBotText).toContain("逗号");
     expect(rows[0]?.current.tool).toBe("REQUIRED");
     expect(rows[0]?.current.capabilityIds).toEqual(["realtime_search"]);
@@ -86,9 +147,9 @@ describe("复核表", () => {
     const quoted = scenario(baseExpectations);
     const withQuote: BenchmarkScenario = {
       ...quoted,
-      messages: quoted.messages.map((message) => message.id === "m2"
-        ? { ...message, text: "[引用] 旧回复里说：别再查了\n那算了" }
-        : message),
+      messages: quoted.messages.map((message) =>
+        message.id === "m2" ? { ...message, text: "[引用] 旧回复里说：别再查了\n那算了" } : message,
+      ),
     };
     const row = parseReviewSheet(buildReviewSheet([withQuote]))[1];
     expect(row?.quotedText).toBe("旧回复里说：别再查了");
@@ -96,8 +157,11 @@ describe("复核表", () => {
   });
 
   it("CSV 解析支持引号内换行与 BOM", () => {
-    const rows = parseCsv("\uFEFFa,\"b\nc\",\"d\"\"e\"\r\n1,2,3\n");
-    expect(rows).toEqual([["a", "b\nc", "d\"e"], ["1", "2", "3"]]);
+    const rows = parseCsv('\uFEFFa,"b\nc","d""e"\r\n1,2,3\n');
+    expect(rows).toEqual([
+      ["a", "b\nc", 'd"e'],
+      ["1", "2", "3"],
+    ]);
   });
 
   it("confirm 只标记已复核，change 覆盖填写的字段，未填行不产生覆盖", () => {
@@ -122,26 +186,52 @@ describe("复核表", () => {
   });
 
   it("工具/姿态/能力一致性：HOLD 无工具告警，REQUIRED 缺能力报错，失效记录告警", () => {
-    const holdWithoutTool = applyReviewOverrides([scenario(baseExpectations)], [
-      { scenarioId: "qq-intent-01", messageId: "m3", verdict: "changed", posture: "HOLD" },
-    ]);
+    const holdWithoutTool = applyReviewOverrides(
+      [scenario(baseExpectations)],
+      [{ scenarioId: "qq-intent-01", messageId: "m3", verdict: "changed", posture: "HOLD" }],
+    );
     expect(holdWithoutTool.warnings.join("\n")).toContain("HOLD 但未要求工具");
-    expect(() => applyReviewOverrides([scenario(baseExpectations)], [
-      { scenarioId: "qq-intent-01", messageId: "m3", verdict: "changed", tool: "REQUIRED" },
-    ])).toThrow(/必须指定能力/u);
-    expect(() => applyReviewOverrides([scenario(baseExpectations)], [
-      { scenarioId: "qq-intent-01", messageId: "m3", verdict: "changed", tool: "REQUIRED", capabilityIds: ["weather_api"] },
-    ])).toThrow(/未登记的能力/u);
-    const stale = applyReviewOverrides([scenario(baseExpectations)], [
-      { scenarioId: "qq-intent-01", messageId: "gone", verdict: "confirmed" },
-    ]);
+    expect(() =>
+      applyReviewOverrides(
+        [scenario(baseExpectations)],
+        [{ scenarioId: "qq-intent-01", messageId: "m3", verdict: "changed", tool: "REQUIRED" }],
+      ),
+    ).toThrow(/必须指定能力/u);
+    expect(() =>
+      applyReviewOverrides(
+        [scenario(baseExpectations)],
+        [
+          {
+            scenarioId: "qq-intent-01",
+            messageId: "m3",
+            verdict: "changed",
+            tool: "REQUIRED",
+            capabilityIds: ["weather_api"],
+          },
+        ],
+      ),
+    ).toThrow(/未登记的能力/u);
+    const stale = applyReviewOverrides(
+      [scenario(baseExpectations)],
+      [{ scenarioId: "qq-intent-01", messageId: "gone", verdict: "confirmed" }],
+    );
     expect(stale.warnings.join("\n")).toContain("找不到该消息");
   });
 
   it("改工具标签时自动清掉不再需要的能力，并可稳定序列化", () => {
-    const applied = applyReviewOverrides([scenario(baseExpectations)], [
-      { scenarioId: "qq-intent-01", messageId: "m1", verdict: "changed", tool: "FORBIDDEN", posture: "DIRECT", reviewer: "alice" },
-    ]);
+    const applied = applyReviewOverrides(
+      [scenario(baseExpectations)],
+      [
+        {
+          scenarioId: "qq-intent-01",
+          messageId: "m1",
+          verdict: "changed",
+          tool: "FORBIDDEN",
+          posture: "DIRECT",
+          reviewer: "alice",
+        },
+      ],
+    );
     const first = applied.scenarios[0]?.expectations[0];
     expect(first?.tool).toBe("FORBIDDEN");
     expect(first?.capabilityIds).toBeUndefined();
@@ -192,16 +282,23 @@ describe("复核表", () => {
     expect(row?.previousNewValues).toContain("姿态=DIRECT");
     expect(row?.verdict).toBe("");
 
-    const fresh = applyReviewOverrides([scenario(baseExpectations)], [
-      { ...previous, textSha256: messageTextHash("算了，不用查了") },
-    ]);
+    const fresh = applyReviewOverrides(
+      [scenario(baseExpectations)],
+      [{ ...previous, textSha256: messageTextHash("算了，不用查了") }],
+    );
     expect(fresh.staleCount).toBe(0);
     expect(fresh.scenarios[0]?.expectations[1]?.posture).toBe("DIRECT");
   });
 
   it("keep 沿用上次结论；没有上次结论或同时填了新值时报错", () => {
     const previous: ReviewOverride[] = [
-      { scenarioId: "qq-intent-01", messageId: "m2", verdict: "changed", posture: "DIRECT", textSha256: "old" },
+      {
+        scenarioId: "qq-intent-01",
+        messageId: "m2",
+        verdict: "changed",
+        posture: "DIRECT",
+        textSha256: "old",
+      },
       { scenarioId: "qq-intent-01", messageId: "m1", verdict: "confirmed", note: "看过" },
     ];
     const csv = editSheet(buildReviewSheet([scenario(baseExpectations)]), {
@@ -212,22 +309,38 @@ describe("复核表", () => {
     const converted = reviewRowsToOverrides(parseReviewSheet(csv), previous);
     expect(converted.problems).toEqual(["qq-intent-01/m3: keep 行没有可沿用的上次结论"]);
     const byMessage = new Map(converted.overrides.map((item) => [item.messageId, item]));
-    expect(byMessage.get("m1")).toEqual({ scenarioId: "qq-intent-01", messageId: "m1", verdict: "confirmed", note: "看过" });
+    expect(byMessage.get("m1")).toEqual({
+      scenarioId: "qq-intent-01",
+      messageId: "m1",
+      verdict: "confirmed",
+      note: "看过",
+    });
     expect(byMessage.get("m2")).toEqual({
-      scenarioId: "qq-intent-01", messageId: "m2", verdict: "changed", posture: "DIRECT", note: "仍然这样改",
+      scenarioId: "qq-intent-01",
+      messageId: "m2",
+      verdict: "changed",
+      posture: "DIRECT",
+      note: "仍然这样改",
     });
 
     const withNewValues = editSheet(buildReviewSheet([scenario(baseExpectations)]), {
       m2: { 复核结论: "keep", 新姿态: "BRIDGE" },
     });
-    expect(reviewRowsToOverrides(parseReviewSheet(withNewValues), previous).problems.join("\n"))
-      .toContain("keep 行不应填写新值");
+    expect(
+      reviewRowsToOverrides(parseReviewSheet(withNewValues), previous).problems.join("\n"),
+    ).toContain("keep 行不应填写新值");
   });
 
   it("复核表回填已有结论，重复导出不会丢失进度", () => {
     const overrides = [
       { scenarioId: "qq-intent-01", messageId: "m1", verdict: "confirmed" as const },
-      { scenarioId: "qq-intent-01", messageId: "m2", verdict: "changed" as const, posture: "DIRECT" as const, note: "新话题" },
+      {
+        scenarioId: "qq-intent-01",
+        messageId: "m2",
+        verdict: "changed" as const,
+        posture: "DIRECT" as const,
+        note: "新话题",
+      },
     ];
     const rows = parseReviewSheet(buildReviewSheet([scenario(baseExpectations)], overrides));
     expect(rows.map((row) => row.verdict)).toEqual(["confirm", "change", ""]);

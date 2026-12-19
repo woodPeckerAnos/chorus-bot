@@ -66,7 +66,11 @@ function buildSyntheticRawFixtures(reportDir: string): {
         const bRecall = sub === 0;
         // 主裁判预设结果：Run B 稍高，且制造部分分歧供 Cohen's kappa 与分歧抽样校验。
         const primaryA: "CORRECT" | "WRONG" = index % 2 === 0 ? "CORRECT" : "WRONG";
-        const primaryB: "CORRECT" | "WRONG" = bRecall ? "CORRECT" : (index % 3 === 0 ? "CORRECT" : "WRONG");
+        const primaryB: "CORRECT" | "WRONG" = bRecall
+          ? "CORRECT"
+          : index % 3 === 0
+            ? "CORRECT"
+            : "WRONG";
 
         const makeRecord = (
           runId: BenchmarkRunId,
@@ -204,10 +208,22 @@ describe("tests/benchmark/locomo/rejudge.ts (离线异构裁判重判工具)", (
     // po = 0.70, pP_yes = 0.50, pS_yes = 0.60 => pe = 0.5*0.6 + 0.5*0.4 = 0.50
     // kappa = (0.70 - 0.50) / (1 - 0.50) = 0.4000
     const kappaPairs: { primary: "CORRECT" | "WRONG"; secondary: "CORRECT" | "WRONG" }[] = [
-      ...Array.from({ length: 40 }, () => ({ primary: "CORRECT" as const, secondary: "CORRECT" as const })),
-      ...Array.from({ length: 30 }, () => ({ primary: "WRONG" as const, secondary: "WRONG" as const })),
-      ...Array.from({ length: 10 }, () => ({ primary: "CORRECT" as const, secondary: "WRONG" as const })),
-      ...Array.from({ length: 20 }, () => ({ primary: "WRONG" as const, secondary: "CORRECT" as const })),
+      ...Array.from({ length: 40 }, () => ({
+        primary: "CORRECT" as const,
+        secondary: "CORRECT" as const,
+      })),
+      ...Array.from({ length: 30 }, () => ({
+        primary: "WRONG" as const,
+        secondary: "WRONG" as const,
+      })),
+      ...Array.from({ length: 10 }, () => ({
+        primary: "CORRECT" as const,
+        secondary: "WRONG" as const,
+      })),
+      ...Array.from({ length: 20 }, () => ({
+        primary: "WRONG" as const,
+        secondary: "CORRECT" as const,
+      })),
     ];
     const kappa = computeCohensKappa(kappaPairs);
     expect(kappa.rawAgreementRate).toBe(0.7);
@@ -260,8 +276,12 @@ describe("tests/benchmark/locomo/rejudge.ts (离线异构裁判重判工具)", (
     expect(dryRes.dryRunSummary.totalTargetJudgments).toBe(20);
     expect(dryRes.dryRunSummary.cacheHits).toBe(0);
     expect(dryRes.dryRunSummary.remainingLiveCalls).toBe(20);
-    expect(dryRes.dryRunSummary.standardJudgePromptSha256).toBe(sha256Hex(STANDARD_JUDGE_SYSTEM_PROMPT));
-    expect(dryRes.dryRunSummary.adversarialJudgePromptSha256).toBe(sha256Hex(ADVERSARIAL_JUDGE_SYSTEM_PROMPT));
+    expect(dryRes.dryRunSummary.standardJudgePromptSha256).toBe(
+      sha256Hex(STANDARD_JUDGE_SYSTEM_PROMPT),
+    );
+    expect(dryRes.dryRunSummary.adversarialJudgePromptSha256).toBe(
+      sha256Hex(ADVERSARIAL_JUDGE_SYSTEM_PROMPT),
+    );
 
     // 2. 首次执行在线重判（带 --resume 写盘缓存）：
     // 让异构裁判对 Run B 全判 CORRECT，对 Run A 仅对偶数题判 CORRECT（与主裁判形成可控分歧与显著 McNemar 差异）
@@ -274,7 +294,7 @@ describe("tests/benchmark/locomo/rejudge.ts (离线异构裁判重判工具)", (
         const payload = JSON.parse(req.messages[0]!.content) as { model_answer: string };
         const isRunB = payload.model_answer.startsWith("Model B");
         const isEven = /#[02468]\b/.test(payload.model_answer);
-        const verdict = isRunB ? "CORRECT" : (isEven ? "CORRECT" : "WRONG");
+        const verdict = isRunB ? "CORRECT" : isEven ? "CORRECT" : "WRONG";
         return {
           verdict,
           reason: `Hetero judge evaluated ${payload.model_answer} as ${verdict}`,
@@ -312,8 +332,8 @@ describe("tests/benchmark/locomo/rejudge.ts (离线异构裁判重判工具)", (
     expect(rep.pairedMcNemar).toBeDefined();
     expect(rep.pairedMcNemar!.hetero.all5.n).toBe(10);
     expect(
-      rep.pairedMcNemar!.hetero.recallTriggeredTrueAll5.n
-      + rep.pairedMcNemar!.hetero.recallTriggeredFalseAll5.n,
+      rep.pairedMcNemar!.hetero.recallTriggeredTrueAll5.n +
+        rep.pairedMcNemar!.hetero.recallTriggeredFalseAll5.n,
     ).toBe(10);
     expect(rep.disagreementSummary.totalDisagreements).toBeGreaterThan(0);
     expect(rep.disagreementSummary.sampledCases.length).toBeGreaterThan(0);

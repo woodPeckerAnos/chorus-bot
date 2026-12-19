@@ -41,14 +41,17 @@ if (!options.apply) {
   const csv = buildReviewSheet(golden.scenarios, golden.overrides);
   await writeFile(sheetPath, csv, "utf8");
   const rows = parseReviewSheet(csv);
-  process.stdout.write(`${JSON.stringify({
-    sheet: sheetPath,
-    rows: rows.length,
-    highPriority: rows.filter((row) => row.priority === "高").length,
-    alreadyReviewed: rows.filter((row) => row.verdict.length > 0).length,
-    needsReconfirmation: rows.filter((row) => row.stale).length,
-    instructions: "复核结论是对“当前*”列的重新判断：confirm=当前标签正确，change=改当前标签并填新*列，keep=沿用上次结论；“需重新确认=是”的行必须重新填",
-  })}\n`);
+  process.stdout.write(
+    `${JSON.stringify({
+      sheet: sheetPath,
+      rows: rows.length,
+      highPriority: rows.filter((row) => row.priority === "高").length,
+      alreadyReviewed: rows.filter((row) => row.verdict.length > 0).length,
+      needsReconfirmation: rows.filter((row) => row.stale).length,
+      instructions:
+        "复核结论是对“当前*”列的重新判断：confirm=当前标签正确，change=改当前标签并填新*列，keep=沿用上次结论；“需重新确认=是”的行必须重新填",
+    })}\n`,
+  );
   for (const warning of golden.warnings) process.stderr.write(`warning: ${warning}\n`);
 } else {
   const rows = parseReviewSheet(await readFile(sheetPath, "utf8"));
@@ -62,14 +65,17 @@ if (!options.apply) {
   const converted = reviewRowsToOverrides(rows, previousOverrides);
   for (const warning of converted.warnings) process.stderr.write(`warning: ${warning}\n`);
   if (converted.problems.length > 0) {
-    process.stderr.write(`复核表存在问题，未写入：\n${converted.problems.map((item) => `  - ${item}`).join("\n")}\n`);
+    process.stderr.write(
+      `复核表存在问题，未写入：\n${converted.problems.map((item) => `  - ${item}`).join("\n")}\n`,
+    );
     process.exitCode = 1;
   } else {
     // 先在原始预标注上应用并校验，确认没有非法标签后再落盘。
     const base = parseGoldenJsonl(await readFile(goldenPath, "utf8"));
     const textByKey = new Map<string, string>();
     for (const scenario of base) {
-      for (const message of scenario.messages) textByKey.set(`${scenario.scenarioId}\u0000${message.id}`, message.text);
+      for (const message of scenario.messages)
+        textByKey.set(`${scenario.scenarioId}\u0000${message.id}`, message.text);
     }
     const overrides: ReviewOverride[] = converted.overrides.map((override) => {
       const text = textByKey.get(`${override.scenarioId}\u0000${override.messageId}`);
@@ -77,13 +83,15 @@ if (!options.apply) {
     });
     const applied = applyReviewOverrides(base, overrides);
     await writeFile(reviewedPath, serializeReviewedJsonl(overrides), "utf8");
-    process.stdout.write(`${JSON.stringify({
-      reviewed: reviewedPath,
-      confirmed: overrides.filter((item) => item.verdict === "confirmed").length,
-      changed: overrides.filter((item) => item.verdict === "changed").length,
-      unreviewed: converted.unreviewedCount,
-      warnings: applied.warnings,
-    })}\n`);
+    process.stdout.write(
+      `${JSON.stringify({
+        reviewed: reviewedPath,
+        confirmed: overrides.filter((item) => item.verdict === "confirmed").length,
+        changed: overrides.filter((item) => item.verdict === "changed").length,
+        unreviewed: converted.unreviewedCount,
+        warnings: applied.warnings,
+      })}\n`,
+    );
     for (const warning of applied.warnings) process.stderr.write(`warning: ${warning}\n`);
   }
 }

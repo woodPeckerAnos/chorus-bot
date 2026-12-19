@@ -22,12 +22,14 @@ describe("V2 memory contracts", () => {
     });
     expect(directive.source).toBe("USER_EXPLICIT");
 
-    expect(() => PriorityDirectiveSchema.parse({
-      ruleId: "rule-2",
-      ruleText: "invalid source",
-      source: "MODEL_AUTO",
-      createdAt: now,
-    })).toThrow();
+    expect(() =>
+      PriorityDirectiveSchema.parse({
+        ruleId: "rule-2",
+        ruleText: "invalid source",
+        source: "MODEL_AUTO",
+        createdAt: now,
+      }),
+    ).toThrow();
 
     const canvas = WorkingCanvasProjectionSchema.parse({
       canvasVersion: 3,
@@ -100,11 +102,13 @@ describe("V2 memory contracts", () => {
     expect(forkOp.op).toBe("seal_and_fork");
 
     // 空 chapterSummary 必须被拒绝
-    expect(() => CanvasEditOpSchema.parse({
-      op: "seal_and_fork",
-      chapterSummary: "   ",
-      carryOverMarkdown: "next page",
-    })).toThrow();
+    expect(() =>
+      CanvasEditOpSchema.parse({
+        op: "seal_and_fork",
+        chapterSummary: "   ",
+        carryOverMarkdown: "next page",
+      }),
+    ).toThrow();
 
     const chapter = WorkingCanvasChapterSchema.parse({
       id: 1,
@@ -121,7 +125,8 @@ describe("V2 memory contracts", () => {
     const canvas = WorkingCanvasProjectionSchema.parse({
       canvasVersion: 5,
       sha256Hash: "deadbeef",
-      contentMarkdown: "## Archived Chapters (Cold Store Index)\n- [Ch.1] Jan-Mar 2022\n\n## Active Working Canvas (Page 2)\n- Active",
+      contentMarkdown:
+        "## Archived Chapters (Cold Store Index)\n- [Ch.1] Jan-Mar 2022\n\n## Active Working Canvas (Page 2)\n- Active",
       charCount: 112,
       hardLimitChars: 8000,
       estimatedTokens: 32,

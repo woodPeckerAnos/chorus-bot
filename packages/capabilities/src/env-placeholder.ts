@@ -72,10 +72,7 @@ export interface ResolvedTransport {
 }
 
 /** 分别作用于 command/args/env（stdio）与 endpoint/headers（http/sse）。 */
-export function resolveTransportEnv(
-  transport: TransportConfig,
-  env: EnvSource,
-): ResolvedTransport {
+export function resolveTransportEnv(transport: TransportConfig, env: EnvSource): ResolvedTransport {
   const required: string[] = [];
   const missing: string[] = [];
   const absorb = (resolution: EnvResolution<unknown>): void => {
@@ -89,9 +86,8 @@ export function resolveTransportEnv(
       absorb(command);
       const args = transport.args.map((argument) => resolveEnvString(argument, env));
       for (const argument of args) absorb(argument);
-      const childEnv = transport.env === undefined
-        ? undefined
-        : resolveEnvRecord(transport.env, env);
+      const childEnv =
+        transport.env === undefined ? undefined : resolveEnvRecord(transport.env, env);
       if (childEnv !== undefined) absorb(childEnv);
       return {
         transport: {
@@ -108,9 +104,8 @@ export function resolveTransportEnv(
     case "mcp_sse": {
       const endpoint = resolveEnvString(transport.endpoint, env);
       absorb(endpoint);
-      const headers = transport.headers === undefined
-        ? undefined
-        : resolveEnvRecord(transport.headers, env);
+      const headers =
+        transport.headers === undefined ? undefined : resolveEnvRecord(transport.headers, env);
       if (headers !== undefined) absorb(headers);
       return {
         transport: {

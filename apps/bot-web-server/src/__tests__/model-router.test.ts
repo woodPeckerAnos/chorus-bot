@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ModelProfile } from "@chorus-bot/llm";
 import { createModelRouter, LlmConfigError } from "../model-router.js";
 
-const PROFILES: readonly ModelProfile[] = ["step0_fast", "slow_planner", "talker_chat", "sidecar_extract"];
+const PROFILES: readonly ModelProfile[] = [
+  "step0_fast",
+  "slow_planner",
+  "talker_chat",
+  "sidecar_extract",
+];
 
 const ENV_KEYS = [
   "CHORUS_LLM_API_KEY",
@@ -100,14 +105,16 @@ describe("createModelRouter", () => {
 
     const { router, profiles } = await createModelRouter(await writeModels(modelsYaml()));
 
-    expect(profiles).toEqual(PROFILES.map((profile) => ({
-      profile,
-      provider: "openai",
-      model: "deepseek-flash",
-      apiKeyEnv: "CHORUS_LLM_API_KEY",
-      baseUrlEnv: "CHORUS_LLM_BASE_URL",
-      baseUrl: "https://api.deepseek.com",
-    })));
+    expect(profiles).toEqual(
+      PROFILES.map((profile) => ({
+        profile,
+        provider: "openai",
+        model: "deepseek-flash",
+        apiKeyEnv: "CHORUS_LLM_API_KEY",
+        baseUrlEnv: "CHORUS_LLM_BASE_URL",
+        baseUrl: "https://api.deepseek.com",
+      })),
+    );
     expect(JSON.stringify(profiles)).not.toContain("sk-test");
     // 四个档位都能取到真实 provider client，而不是在第一次请求时才暴露问题。
     for (const profile of PROFILES) expect(router.getClient(profile)).toBeDefined();
@@ -152,10 +159,24 @@ describe("createModelRouter", () => {
       GEMINI_API_KEY: "gemini-0123456789abcdef",
     });
 
-    const { profiles } = await createModelRouter(await writeModels(modelsYaml({
-      step0_fast: { provider: "anthropic", model: "claude-sonnet-4", apiKeyEnv: "ANTHROPIC_API_KEY", baseUrlEnv: null },
-      talker_chat: { provider: "gemini", model: "gemini-2.5-flash", apiKeyEnv: "GEMINI_API_KEY", baseUrlEnv: null },
-    })));
+    const { profiles } = await createModelRouter(
+      await writeModels(
+        modelsYaml({
+          step0_fast: {
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            apiKeyEnv: "ANTHROPIC_API_KEY",
+            baseUrlEnv: null,
+          },
+          talker_chat: {
+            provider: "gemini",
+            model: "gemini-2.5-flash",
+            apiKeyEnv: "GEMINI_API_KEY",
+            baseUrlEnv: null,
+          },
+        }),
+      ),
+    );
 
     expect(profiles.find((entry) => entry.profile === "step0_fast")).toMatchObject({
       provider: "anthropic",
@@ -169,13 +190,18 @@ describe("createModelRouter", () => {
   });
 
   it("聚合所有档位的问题一次性报出", async () => {
-    setEnvironment({ CHORUS_LLM_API_KEY: "sk-test-0123456789abcdef", CHORUS_LLM_BASE_URL: "https://api.deepseek.com" });
+    setEnvironment({
+      CHORUS_LLM_API_KEY: "sk-test-0123456789abcdef",
+      CHORUS_LLM_BASE_URL: "https://api.deepseek.com",
+    });
 
-    const problems = await problemsOf(modelsYaml({
-      step0_fast: { provider: "bedrock" },
-      slow_planner: { baseUrlEnv: "CHORUS_LLM_BASE_URL_TYPO" },
-      talker_chat: { model: "  " },
-    }));
+    const problems = await problemsOf(
+      modelsYaml({
+        step0_fast: { provider: "bedrock" },
+        slow_planner: { baseUrlEnv: "CHORUS_LLM_BASE_URL_TYPO" },
+        talker_chat: { model: "  " },
+      }),
+    );
 
     expect(problems).toHaveLength(3);
     expect(problems[0]).toContain('未注册的 provider "bedrock"');
@@ -184,7 +210,10 @@ describe("createModelRouter", () => {
   });
 
   it("端点不是 http(s) URL 时启动即失败", async () => {
-    setEnvironment({ CHORUS_LLM_API_KEY: "sk-test-0123456789abcdef", CHORUS_LLM_BASE_URL: "api.deepseek.com" });
+    setEnvironment({
+      CHORUS_LLM_API_KEY: "sk-test-0123456789abcdef",
+      CHORUS_LLM_BASE_URL: "api.deepseek.com",
+    });
 
     const problems = await problemsOf(modelsYaml());
 

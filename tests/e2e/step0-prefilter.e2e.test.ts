@@ -5,16 +5,20 @@ describe("Step 0 快筛与预取边界", () => {
   it("纯附和跳过 LLM 但保留 prefetch；纯取消只取消活跃动作", async () => {
     const harness = await createHarness({
       workerDelayMs: 4_000,
-      decisions: [decision("HOLD", {
-        intentNature: "EXPLICIT_TOOL_REQUEST",
-        holdTimeoutMs: 1_800,
-        actionsToSpawn: [{
-          actionId: "active-search",
-          capId: "quick_search",
-          intent: "查询当前价格",
-          triggerEvidence: "现在价格多少",
-        }],
-      })],
+      decisions: [
+        decision("HOLD", {
+          intentNature: "EXPLICIT_TOOL_REQUEST",
+          holdTimeoutMs: 1_800,
+          actionsToSpawn: [
+            {
+              actionId: "active-search",
+              capId: "quick_search",
+              intent: "查询当前价格",
+              triggerEvidence: "现在价格多少",
+            },
+          ],
+        }),
+      ],
     });
     try {
       await harness.kernel.handleUserInput({

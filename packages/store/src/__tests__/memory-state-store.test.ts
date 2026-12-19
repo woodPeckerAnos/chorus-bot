@@ -1,10 +1,7 @@
 import type { MindState } from "@chorus-bot/contracts";
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  ConcurrencyError,
-  MemoryStateStore,
-} from "../memory-state-store.js";
+import { ConcurrencyError, MemoryStateStore } from "../memory-state-store.js";
 import { mindState } from "./fixtures.js";
 
 describe("MemoryStateStore", () => {
@@ -30,10 +27,14 @@ describe("MemoryStateStore", () => {
     vi.setSystemTime(new Date("2026-02-03T04:05:06.000Z"));
 
     try {
-      const updated = await store.update("session-1", (current) => ({
-        ...current,
-        verifiedFacts: [...current.verifiedFacts, "verified"],
-      }), 0);
+      const updated = await store.update(
+        "session-1",
+        (current) => ({
+          ...current,
+          verifiedFacts: [...current.verifiedFacts, "verified"],
+        }),
+        0,
+      );
 
       expect(updated).toMatchObject({
         sessionId: "session-1",
@@ -72,19 +73,17 @@ describe("MemoryStateStore", () => {
 
   it("allows only one writer when concurrent updates use the same CAS version", async () => {
     const store = new MemoryStateStore(mindState("session-1"));
-    const updateWith = (fact: string) => store.update(
-      "session-1",
-      (current) => ({
-        ...current,
-        verifiedFacts: [...current.verifiedFacts, fact],
-      }),
-      0,
-    );
+    const updateWith = (fact: string) =>
+      store.update(
+        "session-1",
+        (current) => ({
+          ...current,
+          verifiedFacts: [...current.verifiedFacts, fact],
+        }),
+        0,
+      );
 
-    const results = await Promise.allSettled([
-      updateWith("writer-a"),
-      updateWith("writer-b"),
-    ]);
+    const results = await Promise.allSettled([updateWith("writer-a"), updateWith("writer-b")]);
 
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     const rejected = results.find((result) => result.status === "rejected");
@@ -129,9 +128,11 @@ describe("MemoryStateStore", () => {
     const store = new MemoryStateStore(mindState("session-1"));
     const before = await store.get("session-1");
 
-    await expect(store.update("session-1", () => {
-      throw new Error("updater failed");
-    })).rejects.toThrow("updater failed");
+    await expect(
+      store.update("session-1", () => {
+        throw new Error("updater failed");
+      }),
+    ).rejects.toThrow("updater failed");
 
     expect(await store.get("session-1")).toEqual(before);
   });

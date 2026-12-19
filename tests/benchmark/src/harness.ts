@@ -10,11 +10,7 @@ import {
   type OutboundSpeechChunk,
   type SpeechDeliveryResult,
 } from "@chorus-bot/contracts";
-import {
-  DefaultCapabilityRegistry,
-  DefaultWorkerPool,
-  McpAdapter,
-} from "@chorus-bot/capabilities";
+import { DefaultCapabilityRegistry, DefaultWorkerPool, McpAdapter } from "@chorus-bot/capabilities";
 import { SleepMockExecutor } from "@chorus-bot/capabilities/testing";
 import {
   DefaultSilentKernel,
@@ -25,23 +21,22 @@ import {
   type Step0Router,
 } from "@chorus-bot/kernel";
 import type { LlmClient } from "@chorus-bot/llm";
-import {
-  DefaultSpeechGate,
-  LlmTalker,
-  type Talker,
-  type TalkerRequest,
-} from "@chorus-bot/speech";
+import { DefaultSpeechGate, LlmTalker, type Talker, type TalkerRequest } from "@chorus-bot/speech";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
 import { MemorySidecar } from "@chorus-bot/plugin-memory";
 import { AnnotatedLlmClient, PlannerOverrideClient } from "./annotated-llm.js";
 import type { BenchmarkScenario } from "./schema.js";
 import { buildReplayItems } from "./timeline.js";
-import { errorText, TraceRecorder, type RunConfiguration } from "./trace.js";
+import { errorText, type TraceRecorder, type RunConfiguration } from "./trace.js";
 
 const rootDirectory = fileURLToPath(new URL("../../..", import.meta.url));
-const controlledManifestPath = fileURLToPath(new URL("../fixtures/capabilities.controlled.yaml", import.meta.url));
-const controlledHoldManifestPath = fileURLToPath(new URL("../fixtures/capabilities.controlled-hold.yaml", import.meta.url));
+const controlledManifestPath = fileURLToPath(
+  new URL("../fixtures/capabilities.controlled.yaml", import.meta.url),
+);
+const controlledHoldManifestPath = fileURLToPath(
+  new URL("../fixtures/capabilities.controlled-hold.yaml", import.meta.url),
+);
 
 export interface BenchmarkHarnessOptions {
   readonly scenario: BenchmarkScenario;
@@ -66,11 +61,12 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
   };
   const replayItems = buildReplayItems(scenario, configuration.coalesceMs);
   const annotated = new AnnotatedLlmClient(replayItems, scenario.memorySeed ?? []);
-  const client = options.liveLlm === undefined
-    ? annotated
-    : configuration.workerMode === "controlled"
-      ? new PlannerOverrideClient(options.liveLlm, annotated)
-      : options.liveLlm;
+  const client =
+    options.liveLlm === undefined
+      ? annotated
+      : configuration.workerMode === "controlled"
+        ? new PlannerOverrideClient(options.liveLlm, annotated)
+        : options.liveLlm;
 
   const eventLog = new TracedEventLog(recorder);
   const mindStates = new MemoryStateStore();
@@ -117,9 +113,10 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
       },
       onAbort: (actionId) => recorder.record("WORKER_ABORTED", { actionId }),
     });
-    const executor: CapabilityExecutor = scenario.controlledWorkerDelayMs === undefined
-      ? controlledExecutor
-      : new ForcedDelayCapabilityExecutor(controlledExecutor, scenario.controlledWorkerDelayMs);
+    const executor: CapabilityExecutor =
+      scenario.controlledWorkerDelayMs === undefined
+        ? controlledExecutor
+        : new ForcedDelayCapabilityExecutor(controlledExecutor, scenario.controlledWorkerDelayMs);
     registry.registerExecutor("local_ts", executor);
   } else {
     await registry.loadManifestFromYaml(`${rootDirectory}/config/capabilities.yaml`);
@@ -155,7 +152,10 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
   );
   const gateway = new TracedGateway(recorder, configuration.idlePushThresholdMs);
   const persona = await readFile(`${rootDirectory}/config/persona.md`, "utf8");
-  const talker = new TracedTalker(new LlmTalker({ client, cacheableSystemPrefix: persona }), recorder);
+  const talker = new TracedTalker(
+    new LlmTalker({ client, cacheableSystemPrefix: persona }),
+    recorder,
+  );
   let gate: DefaultSpeechGate;
   const sink: KernelEventSink = {
     onStanceReady: async (input) => {
@@ -246,12 +246,15 @@ class TracedSlowOrchestrator implements SlowOrchestrator {
     }
     const pendingMap = session;
     pendingMap.set(params.action.actionId, pending);
-    void pending.finally(() => {
-      if (pendingMap.get(params.action.actionId) === pending) pendingMap.delete(params.action.actionId);
-      if (pendingMap.size === 0 && this.#pendingBySession.get(params.sessionId) === pendingMap) {
-        this.#pendingBySession.delete(params.sessionId);
-      }
-    }).catch(() => undefined);
+    void pending
+      .finally(() => {
+        if (pendingMap.get(params.action.actionId) === pending)
+          pendingMap.delete(params.action.actionId);
+        if (pendingMap.size === 0 && this.#pendingBySession.get(params.sessionId) === pendingMap) {
+          this.#pendingBySession.delete(params.sessionId);
+        }
+      })
+      .catch(() => undefined);
     return pending;
   }
 
@@ -292,7 +295,10 @@ class TracedEventLog extends MemoryEventLog {
     return await this.#append(event, "CONTEXT_INJECTED");
   }
 
-  async #append(event: DomainEvent, traceType: "DOMAIN_EVENT" | "CONTEXT_INJECTED"): Promise<number> {
+  async #append(
+    event: DomainEvent,
+    traceType: "DOMAIN_EVENT" | "CONTEXT_INJECTED",
+  ): Promise<number> {
     const seqId = await super.append(event);
     const sequenced = { ...event, seqId } as DomainEvent;
     const turnId = "turnId" in event ? event.turnId : undefined;
@@ -323,7 +329,11 @@ class TracedStep0Router implements Step0Router {
       return decision;
     } catch (error) {
       this.recorder.record("STEP0_FINISHED", {
-        payload: { userText: params.userText, durationMs: elapsed(startedAt), error: errorText(error) },
+        payload: {
+          userText: params.userText,
+          durationMs: elapsed(startedAt),
+          error: errorText(error),
+        },
       });
       throw error;
     }
@@ -368,7 +378,10 @@ class TracedGateway implements ChannelGateway {
   private readonly inner: MockChannelGateway;
   private readonly openUtterances = new Set<string>();
 
-  public constructor(private readonly recorder: TraceRecorder, idlePushThresholdMs: number) {
+  public constructor(
+    private readonly recorder: TraceRecorder,
+    idlePushThresholdMs: number,
+  ) {
     this.idlePushThresholdMs = idlePushThresholdMs;
     this.inner = new MockChannelGateway({
       channelId: this.channelId,
@@ -458,7 +471,11 @@ class TracedSidecar implements CognitiveSidecar {
     this.recorder.record("PREFETCH_FINISHED", {
       ...(messageId === undefined ? {} : { messageId }),
       ...(turnId === undefined ? {} : { turnId }),
-      payload: { userText: input.userText, memories: [...memories], durationMs: elapsed(startedAt) },
+      payload: {
+        userText: input.userText,
+        memories: [...memories],
+        durationMs: elapsed(startedAt),
+      },
     });
     return memories;
   }
@@ -499,7 +516,9 @@ class ForcedDelayCapabilityExecutor implements CapabilityExecutor {
     return this.inner.listToolSchemas(spec, signal);
   }
 
-  public execute(input: Parameters<CapabilityExecutor["execute"]>[0]): ReturnType<CapabilityExecutor["execute"]> {
+  public execute(
+    input: Parameters<CapabilityExecutor["execute"]>[0],
+  ): ReturnType<CapabilityExecutor["execute"]> {
     return this.inner.execute({
       ...input,
       args: { ...input.args, delayMs: this.delayMs },

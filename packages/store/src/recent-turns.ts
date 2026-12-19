@@ -7,9 +7,7 @@ export function projectRecentTurns(
   events: readonly DomainEvent[],
   limit: number,
 ): readonly ConversationMessage[] {
-  const normalizedLimit = Number.isFinite(limit)
-    ? Math.max(0, Math.floor(limit))
-    : 0;
+  const normalizedLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
   if (normalizedLimit === 0) {
     return [];
   }

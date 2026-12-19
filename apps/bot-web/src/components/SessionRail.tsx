@@ -1,5 +1,5 @@
 import { Plus, SquareTerminal } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import type { SessionInfo } from "../types";
 import { CapabilityList } from "./CapabilityList";
@@ -19,6 +19,11 @@ export function SessionRail() {
   const { state, activate, createAndActivate } = useStore();
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState("");
+  const draftInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (creating) draftInputRef.current?.focus();
+  }, [creating]);
 
   const submitNew = () => {
     const id = draft.trim();
@@ -31,11 +36,7 @@ export function SessionRail() {
     <aside className="flex h-full w-[264px] shrink-0 flex-col border-r border-line bg-sidebar">
       {/* 品牌头 68px：月桂徽标 + 标题 + DEV 徽标（贴右）+ 工作区副标题 */}
       <header className="flex h-[68px] shrink-0 items-center gap-2.5 border-b border-line px-4">
-        <img
-          src="/assets/laurel-emblem.png"
-          alt=""
-          className="h-6 w-6 shrink-0 object-contain"
-        />
+        <img src="/assets/laurel-emblem.png" alt="" className="h-6 w-6 shrink-0 object-contain" />
         <div className="min-w-0 flex-1">
           <div className="truncate text-[16px] font-semibold leading-[1.25] tracking-[-0.015em] text-ink">
             chorus-bot
@@ -68,7 +69,7 @@ export function SessionRail() {
         {creating && (
           <div className="mb-2 flex gap-1.5">
             <input
-              autoFocus
+              ref={draftInputRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {

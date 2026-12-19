@@ -1,5 +1,10 @@
 import { aggregateMetrics, evaluateScenarioMetrics } from "./metrics.js";
-import type { AggregateGroup, AggregateMetrics, MetricEvaluation, ScenarioMetrics } from "./metrics.js";
+import type {
+  AggregateGroup,
+  AggregateMetrics,
+  MetricEvaluation,
+  ScenarioMetrics,
+} from "./metrics.js";
 import { evaluateRedlines } from "./redlines.js";
 import type { RedlineEvaluation } from "./redlines.js";
 import { countReviewedLabels } from "./golden-set.js";
@@ -72,24 +77,34 @@ export function buildBenchmarkReport(runs: readonly ScenarioRun[]): BenchmarkRep
     schemaVersion: BENCHMARK_SCHEMA_VERSION,
     generatedAt: new Date().toISOString(),
     runCount: runs.length,
-    runMode: runs.length === 0 ? "empty" : liveRunCount === 0 ? "annotated" : annotatedRunCount === 0 ? "live" : "mixed",
+    runMode:
+      runs.length === 0
+        ? "empty"
+        : liveRunCount === 0
+          ? "annotated"
+          : annotatedRunCount === 0
+            ? "live"
+            : "mixed",
     liveRunCount,
     annotatedRunCount,
     realScenarioCount: scenarios.filter((scenario) => scenario.provenance === "qqbot-dsh").length,
-    syntheticScenarioCount: scenarios.filter((scenario) => scenario.provenance === "synthetic").length,
+    syntheticScenarioCount: scenarios.filter((scenario) => scenario.provenance === "synthetic")
+      .length,
     reviewedLabelCount: countReviewedLabels(scenarios).reviewed,
     realLabelCount: countReviewedLabels(scenarios).total,
     aggregate: aggregateMetrics(evaluations),
     categories: BENCHMARK_CATEGORIES.map((category) => {
       const categoryEvaluations = evaluations.filter((item) => item.scenario.category === category);
       const categoryScenarios = new Map<string, BenchmarkScenario>();
-      for (const item of categoryEvaluations) categoryScenarios.set(item.scenario.scenarioId, item.scenario);
+      for (const item of categoryEvaluations)
+        categoryScenarios.set(item.scenario.scenarioId, item.scenario);
       const unique = [...categoryScenarios.values()];
       return {
         category,
         runCount: categoryEvaluations.length,
         realScenarioCount: unique.filter((scenario) => scenario.provenance === "qqbot-dsh").length,
-        syntheticScenarioCount: unique.filter((scenario) => scenario.provenance === "synthetic").length,
+        syntheticScenarioCount: unique.filter((scenario) => scenario.provenance === "synthetic")
+          .length,
         metrics: aggregateMetrics(categoryEvaluations),
       };
     }),
@@ -106,7 +121,9 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
     `- 场景运行数：**${report.runCount}**`,
     `- 场景来源（按 scenarioId 去重）：真实 qqbot-dsh **${report.realScenarioCount}**，合成 synthetic **${report.syntheticScenarioCount}**`,
     `- 真实标签人工复核：**${report.reviewedLabelCount} / ${report.realLabelCount}**`,
-    ...(liveModelDescription(report) === undefined ? [] : [`- live 模型：${liveModelDescription(report)}`]),
+    ...(liveModelDescription(report) === undefined
+      ? []
+      : [`- live 模型：${liveModelDescription(report)}`]),
     "",
     "> annotated 只回放黄金标签/预标注；姿态准确率与 FORBIDDEN 工具误触发率均标为 not_evaluated，绝不把标签回放当作模型能力。空样本同样不会被判为通过。",
     "",
@@ -153,10 +170,7 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
       lines.push("违规：无。", "");
       continue;
     }
-    lines.push(
-      "| 代码 | turnId | actionId | 说明 | evidence |",
-      "| --- | --- | --- | --- | --- |",
-    );
+    lines.push("| 代码 | turnId | actionId | 说明 | evidence |", "| --- | --- | --- | --- | --- |");
     for (const violation of run.redlines.violations) {
       lines.push(
         `| ${cell(violation.code)} | ${cell(violation.turnId ?? "—")} | ${cell(violation.actionId ?? "—")} | ${cell(violation.message)} | ${cell(violation.evidence ?? "—")} |`,
@@ -184,7 +198,9 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
 }
 
 function liveModelDescription(report: BenchmarkReport): string | undefined {
-  const configuration = report.runs.find((run) => run.configuration.llmModel !== undefined)?.configuration;
+  const configuration = report.runs.find(
+    (run) => run.configuration.llmModel !== undefined,
+  )?.configuration;
   if (configuration?.llmModel === undefined) return undefined;
   return configuration.llmBaseUrl === undefined
     ? configuration.llmModel
@@ -235,7 +251,9 @@ function appendTtftDetails(lines: string[], metrics: AggregateMetrics): void {
     "| --- | ---: | ---: |",
   );
   for (const bucket of metrics.ttftBuckets) {
-    lines.push(`| ${bucket.label} | ${bucket.sampleCount} | ${formatValue(bucket.ratio, "ratio")} |`);
+    lines.push(
+      `| ${bucket.label} | ${bucket.sampleCount} | ${formatValue(bucket.ratio, "ratio")} |`,
+    );
   }
   lines.push("");
 }
@@ -262,21 +280,31 @@ function statusLabel(status: "pass" | "fail" | "not_evaluated"): string {
 
 function runModeLabel(mode: BenchmarkReport["runMode"]): string {
   switch (mode) {
-    case "empty": return "无运行";
-    case "live": return "live（真实模型）";
-    case "annotated": return "annotated（标签回放）";
-    case "mixed": return "mixed（live + annotated）";
+    case "empty":
+      return "无运行";
+    case "live":
+      return "live（真实模型）";
+    case "annotated":
+      return "annotated（标签回放）";
+    case "mixed":
+      return "mixed（live + annotated）";
   }
 }
 
 function categoryLabel(category: BenchmarkCategory): string {
   switch (category) {
-    case "burst": return "连发聚合";
-    case "intent": return "意图与姿态";
-    case "preempt": return "抢占与取消";
-    case "memory": return "记忆";
-    case "idle": return "冷场与主动表达";
-    case "noise": return "噪声与忽略";
+    case "burst":
+      return "连发聚合";
+    case "intent":
+      return "意图与姿态";
+    case "preempt":
+      return "抢占与取消";
+    case "memory":
+      return "记忆";
+    case "idle":
+      return "冷场与主动表达";
+    case "noise":
+      return "噪声与忽略";
   }
 }
 

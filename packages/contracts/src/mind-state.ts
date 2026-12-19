@@ -25,11 +25,7 @@ export const LatencyTierSchema = z.enum(["FAST", "MEDIUM", "LONG"]);
 export type LatencyTier = z.infer<typeof LatencyTierSchema>;
 
 /** 主动表达机会的紧急程度。 */
-export const SparkUrgencySchema = z.enum([
-  "OPPORTUNISTIC",
-  "IDLE_PUSH",
-  "INTERRUPT",
-]);
+export const SparkUrgencySchema = z.enum(["OPPORTUNISTIC", "IDLE_PUSH", "INTERRUPT"]);
 export type SparkUrgency = z.infer<typeof SparkUrgencySchema>;
 
 /** 仍在执行的能力动作引用；只保留协调所需的最小信息。 */

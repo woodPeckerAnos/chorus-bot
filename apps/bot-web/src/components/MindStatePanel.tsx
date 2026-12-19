@@ -86,9 +86,7 @@ export function MindStatePanel() {
 
   return (
     <section className="rounded-card border border-line-card bg-surface px-[18px] py-4 shadow-card">
-      <h3 className="text-[13px] font-semibold leading-[1.35] text-ink">
-        MindState Projection
-      </h3>
+      <h3 className="text-[13px] font-semibold leading-[1.35] text-ink">MindState Projection</h3>
 
       {mindState === null ? (
         <p className="mt-2 text-[12px] text-muted">Not loaded yet</p>
@@ -101,7 +99,8 @@ export function MindStatePanel() {
             ) : (
               <div className="flex flex-col items-start gap-2">
                 {mindState.recalledMemories.slice(0, 8).map((memory, index) => (
-                  <Chip key={index} href={undefined} title={memory}>
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 记忆快照只有文本，复合键同时包含文本和位置。
+                  <Chip key={`${memory}:${index}`} href={undefined} title={memory}>
                     {memory}
                   </Chip>
                 ))}
@@ -132,7 +131,8 @@ export function MindStatePanel() {
               <SubHeading>Verified Facts</SubHeading>
               <div className="flex flex-col items-start gap-2">
                 {mindState.verifiedFacts.slice(-5).map((fact, index) => (
-                  <Chip key={index} href={undefined} title={fact}>
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 事实快照只有文本，复合键同时包含文本和位置。
+                  <Chip key={`${fact}:${index}`} href={undefined} title={fact}>
                     {fact}
                   </Chip>
                 ))}

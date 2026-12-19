@@ -15,16 +15,10 @@ export interface EventLogStore {
    * 返回最近的完整对话轮次，并在末尾保留尚未回答的用户消息。
    * limit 限制 BOT_SPOKE 完结的轮数，而不是简单的消息条数。
    */
-  listRecentTurns(
-    sessionId: string,
-    limit: number,
-  ): Promise<readonly ConversationMessage[]>;
+  listRecentTurns(sessionId: string, limit: number): Promise<readonly ConversationMessage[]>;
 
   /** 从断点之后续播；未传 fromSeqId 时返回该 session 的全部事件。 */
-  replay(
-    sessionId: string,
-    fromSeqId?: number,
-  ): Promise<readonly DomainEvent[]>;
+  replay(sessionId: string, fromSeqId?: number): Promise<readonly DomainEvent[]>;
 }
 
 export type MindStateUpdater = (

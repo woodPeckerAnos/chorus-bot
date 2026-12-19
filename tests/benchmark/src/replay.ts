@@ -86,7 +86,11 @@ export async function replayScenario(
     await waitForQuiescence();
     stopIdleTicker();
     if (config.llmMode === "annotated" && harness.annotated.remainingDecisionCount !== 0) {
-      reportLocalError(new Error(`还有 ${harness.annotated.remainingDecisionCount} 个标注决策未消费，回放调用数不匹配`));
+      reportLocalError(
+        new Error(
+          `还有 ${harness.annotated.remainingDecisionCount} 个标注决策未消费，回放调用数不匹配`,
+        ),
+      );
     }
   } finally {
     stopIdleTicker();
@@ -194,14 +198,17 @@ export async function replayScenario(
       });
     }
     // 不 await：后续消息必须能在本次 handleUserInput 完成前到达，才能保留真实连发竞态。
-    const input = harness.kernel.handleUserInput({
-      sessionId: scenario.sessionId,
-      turnId,
-      userText,
-      modality: "text",
-    }).then((stance: StanceFrame) => {
-      recorder.record("INPUT_FINISHED", { turnId, payload: { posture: stance.posture } });
-    }).catch((error: unknown) => reportLocalError(error, turnId));
+    const input = harness.kernel
+      .handleUserInput({
+        sessionId: scenario.sessionId,
+        turnId,
+        userText,
+        modality: "text",
+      })
+      .then((stance: StanceFrame) => {
+        recorder.record("INPUT_FINISHED", { turnId, payload: { posture: stance.posture } });
+      })
+      .catch((error: unknown) => reportLocalError(error, turnId));
     inputs.push(input);
   }
 
@@ -269,9 +276,11 @@ export async function replayScenario(
     const deadline = Date.now() + timeoutMs;
     let emptySince: number | undefined;
     while (Date.now() < deadline) {
-      if (harness.workers.listActiveActions(scenario.sessionId).length === 0
-        && harness.orchestrator.pendingForSession(scenario.sessionId) === 0
-        && harness.gateway.openUtteranceCount === 0) {
+      if (
+        harness.workers.listActiveActions(scenario.sessionId).length === 0 &&
+        harness.orchestrator.pendingForSession(scenario.sessionId) === 0 &&
+        harness.gateway.openUtteranceCount === 0
+      ) {
         emptySince ??= Date.now();
         if (Date.now() - emptySince >= 100) return;
       } else {

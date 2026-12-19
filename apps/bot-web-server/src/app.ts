@@ -58,11 +58,7 @@ import {
 import { EventBus } from "./event-bus.js";
 import { describeError, formatErrorForConsole } from "./errors.js";
 import { WebIngress } from "./ingress.js";
-import {
-  ReloadableModelRouter,
-  type LlmStatus,
-  type ReloadOutcome,
-} from "./reloadable-router.js";
+import { ReloadableModelRouter, type LlmStatus, type ReloadOutcome } from "./reloadable-router.js";
 import { TelemetryRecorder } from "./telemetry.js";
 import { WebChannelGateway } from "./web-channel.js";
 
@@ -153,18 +149,19 @@ const ACTIVE_SESSION_WINDOW_MS = 10 * 60 * 1_000;
 
 function logCapabilityHealth(summary: CapabilitiesStatusSummary): void {
   console.log(
-    `[mcp] 能力探活：HEALTHY ${summary.healthy} / DEGRADED ${summary.degraded}`
-      + ` / DISABLED ${summary.disabled}（共 ${summary.total}）`,
+    `[mcp] 能力探活：HEALTHY ${summary.healthy} / DEGRADED ${summary.degraded}` +
+      ` / DISABLED ${summary.disabled}（共 ${summary.total}）`,
   );
   for (const item of summary.items) {
     const mark = item.state === "HEALTHY" ? "✓" : item.state === "DEGRADED" ? "✗" : "–";
     const tools = item.state === "HEALTHY" ? ` tools: ${item.exposedTools.join(", ")}` : "";
-    const missing = item.missingEnvVars.length > 0
-      ? ` 缺少环境变量: ${item.missingEnvVars.join(", ")}`
-      : "";
+    const missing =
+      item.missingEnvVars.length > 0 ? ` 缺少环境变量: ${item.missingEnvVars.join(", ")}` : "";
     const reason = item.error === undefined ? "" : ` 原因: ${item.error}`;
     // 只打印变量名与脱敏后的原因摘要；密钥值永远不会出现在这里。
-    console.log(`  ${mark} ${item.capId} (${item.transportType}) ${item.state}${tools}${missing}${reason}`);
+    console.log(
+      `  ${mark} ${item.capId} (${item.transportType}) ${item.state}${tools}${missing}${reason}`,
+    );
   }
 }
 
@@ -181,37 +178,42 @@ function logCapabilityHealth(summary: CapabilitiesStatusSummary): void {
 export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
   await mkdir(options.dataDirectory, { recursive: true });
   const config = options.configDirectory;
-  const reportError = options.onError
-    ?? ((error: unknown) => console.error(formatErrorForConsole(error)));
+  const reportError =
+    options.onError ?? ((error: unknown) => console.error(formatErrorForConsole(error)));
 
   // 单步抛错/超时只记入 DisposeReport 并上报，绝不中断其余释放。
   const rootScope = new EffectScope("app:bot-web", {
     defaultStepTimeoutMs: 3_000,
     onCleanupError: (entry) => {
-      reportError(new Error(
-        `[scope:${entry.scopeName}/${entry.label}] 释放失败（${entry.reason}）`,
-        { cause: entry.error },
-      ));
+      reportError(
+        new Error(`[scope:${entry.scopeName}/${entry.label}] 释放失败（${entry.reason}）`, {
+          cause: entry.error,
+        }),
+      );
     },
   });
 
   try {
     // 启动时 fail-fast；运行期 models.yaml 变更后整体替换路由快照（见 ReloadableModelRouter）。
     const modelsPath = resolve(config, "models.yaml");
-    const llm: WebLlm = options.llm ?? await ReloadableModelRouter.load(modelsPath, {
-      watch: options.watchModels ?? true,
-      onReloaded: (profiles) => {
-        console.log(`[llm] ${modelsPath} 已变更，路由热重载生效：`);
-        for (const profile of profiles) {
-          console.log(
-            `  ${profile.profile} → ${profile.provider}/${profile.model} @ ${profile.baseUrl}（key: ${profile.apiKeyEnv}）`,
+    const llm: WebLlm =
+      options.llm ??
+      (await ReloadableModelRouter.load(modelsPath, {
+        watch: options.watchModels ?? true,
+        onReloaded: (profiles) => {
+          console.log(`[llm] ${modelsPath} 已变更，路由热重载生效：`);
+          for (const profile of profiles) {
+            console.log(
+              `  ${profile.profile} → ${profile.provider}/${profile.model} @ ${profile.baseUrl}（key: ${profile.apiKeyEnv}）`,
+            );
+          }
+        },
+        onReloadError: (error) => {
+          reportError(
+            new Error(`LLM 路由热重载失败，继续使用旧路由\n${formatErrorForConsole(error)}`),
           );
-        }
-      },
-      onReloadError: (error) => {
-        reportError(new Error(`LLM 路由热重载失败，继续使用旧路由\n${formatErrorForConsole(error)}`));
-      },
-    });
+        },
+      }));
     // llm 早于数据库创建（配置 fail-fast），释放却必须排在两个数据库之后：
     // 先占位登记，保证下面任何一步抛错都不漏掉文件监听，随后按最终顺序重排。
     const releaseLlmEarly = rootScope.onDispose("llm", () => llm.dispose());
@@ -313,10 +315,16 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       onTurnCommitted: (input) => {
         const commit = memory.onTurnCommitted(input);
         const settled = commit
-          .then(() => undefined, () => undefined)
-          .then(() => new Promise<void>((resolve) => {
-            setImmediate(resolve);
-          }));
+          .then(
+            () => undefined,
+            () => undefined,
+          )
+          .then(
+            () =>
+              new Promise<void>((resolve) => {
+                setImmediate(resolve);
+              }),
+          );
         inFlightCommits.add(settled);
         void settled.then(() => {
           inFlightCommits.delete(settled);
@@ -531,7 +539,11 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
     // ③ 后台驱动循环最后登记：interval 由作用域销毁时自动清除。
     const idleIntervalMs = options.idleTickIntervalMs ?? DEFAULT_IDLE_TICK_MS;
     if (idleIntervalMs > 0) {
-      rootScope.setInterval("idle-tick", () => void runIdleTick().catch(reportError), idleIntervalMs);
+      rootScope.setInterval(
+        "idle-tick",
+        () => void runIdleTick().catch(reportError),
+        idleIntervalMs,
+      );
     }
     // 登记在 interval 之后 → LIFO 下最先执行：等在途 tick 落定，
     // 避免它们在 SQLite 关闭后继续写入。
@@ -543,9 +555,9 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       const report = await rootScope.dispose("shutdown");
       // 单项失败已在 onCleanupError 里逐条上报；这里只留一句摘要便于发现。
       if (report.errors.length > 0) {
-        reportError(new Error(
-          `[scope:${report.scopeName}] 停机释放有 ${report.errors.length} 项失败或超时`,
-        ));
+        reportError(
+          new Error(`[scope:${report.scopeName}] 停机释放有 ${report.errors.length} 项失败或超时`),
+        );
       }
     };
 

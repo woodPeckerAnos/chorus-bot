@@ -113,12 +113,18 @@ export function validateScenario(value: unknown, location = "scenario"): Benchma
   }
   const scenarioId = string(record["scenarioId"], `${location}.scenarioId`);
   const category = enumValue(record["category"], BENCHMARK_CATEGORIES, `${location}.category`);
-  const provenance = enumValue(record["provenance"], ["qqbot-dsh", "synthetic"] as const, `${location}.provenance`);
+  const provenance = enumValue(
+    record["provenance"],
+    ["qqbot-dsh", "synthetic"] as const,
+    `${location}.provenance`,
+  );
   const messages = array(record["messages"], `${location}.messages`).map((item, index) =>
-    validateMessage(item, `${location}.messages[${index}]`)
+    validateMessage(item, `${location}.messages[${index}]`),
   );
   if (messages.length < 2 || messages.length > 30) {
-    throw new Error(`${location}.messages: 每段需保留 2 至 30 条原始消息（目标用户回合建议 5 至 15）`);
+    throw new Error(
+      `${location}.messages: 每段需保留 2 至 30 条原始消息（目标用户回合建议 5 至 15）`,
+    );
   }
   const messageIds = new Set<string>();
   let previousTimestamp: number | undefined;
@@ -130,15 +136,17 @@ export function validateScenario(value: unknown, location = "scenario"): Benchma
       const actualDelta = timestamp - previousTimestamp;
       if (actualDelta < 0) throw new Error(`${location}: 消息时间戳必须单调递增`);
       if (message.deltaMs !== actualDelta) {
-        throw new Error(`${location}.${message.id}: deltaMs=${message.deltaMs}，实际为 ${actualDelta}`);
+        throw new Error(
+          `${location}.${message.id}: deltaMs=${message.deltaMs}，实际为 ${actualDelta}`,
+        );
       }
     } else if (message.deltaMs !== 0) {
       throw new Error(`${location}.${message.id}: 首条消息 deltaMs 必须为 0`);
     }
     previousTimestamp = timestamp;
   }
-  const expectations = array(record["expectations"], `${location}.expectations`).map((item, index) =>
-    validateExpectation(item, `${location}.expectations[${index}]`)
+  const expectations = array(record["expectations"], `${location}.expectations`).map(
+    (item, index) => validateExpectation(item, `${location}.expectations[${index}]`),
   );
   const expectationIds = new Set<string>();
   for (const expectation of expectations) {
@@ -155,28 +163,38 @@ export function validateScenario(value: unknown, location = "scenario"): Benchma
       throw new Error(`${location}: 目标用户消息 ${message.id} 缺少标签`);
     }
   }
-  const memorySeed = record["memorySeed"] === undefined
-    ? undefined
-    : array(record["memorySeed"], `${location}.memorySeed`).map((item, index) => {
-        const seed = object(item, `${location}.memorySeed[${index}]`);
-        return {
-          userText: string(seed["userText"], `${location}.memorySeed[${index}].userText`),
-          actualBotSpokenText: string(seed["actualBotSpokenText"], `${location}.memorySeed[${index}].actualBotSpokenText`),
-        };
-      });
+  const memorySeed =
+    record["memorySeed"] === undefined
+      ? undefined
+      : array(record["memorySeed"], `${location}.memorySeed`).map((item, index) => {
+          const seed = object(item, `${location}.memorySeed[${index}]`);
+          return {
+            userText: string(seed["userText"], `${location}.memorySeed[${index}].userText`),
+            actualBotSpokenText: string(
+              seed["actualBotSpokenText"],
+              `${location}.memorySeed[${index}].actualBotSpokenText`,
+            ),
+          };
+        });
   const tailIdleMs = optionalNonNegativeNumber(record["tailIdleMs"], `${location}.tailIdleMs`);
-  const controlledManifest = record["controlledManifest"] === undefined
-    ? undefined
-    : enumValue(record["controlledManifest"], ["default", "hold"] as const, `${location}.controlledManifest`);
+  const controlledManifest =
+    record["controlledManifest"] === undefined
+      ? undefined
+      : enumValue(
+          record["controlledManifest"],
+          ["default", "hold"] as const,
+          `${location}.controlledManifest`,
+        );
   const controlledWorkerDelayMs = optionalNonNegativeNumber(
     record["controlledWorkerDelayMs"],
     `${location}.controlledWorkerDelayMs`,
   );
-  const sourceRefs = record["sourceRefs"] === undefined
-    ? undefined
-    : array(record["sourceRefs"], `${location}.sourceRefs`).map((item, index) =>
-        string(item, `${location}.sourceRefs[${index}]`)
-      );
+  const sourceRefs =
+    record["sourceRefs"] === undefined
+      ? undefined
+      : array(record["sourceRefs"], `${location}.sourceRefs`).map((item, index) =>
+          string(item, `${location}.sourceRefs[${index}]`),
+        );
   return {
     schemaVersion: BENCHMARK_SCHEMA_VERSION,
     scenarioId,
@@ -195,7 +213,9 @@ export function validateScenario(value: unknown, location = "scenario"): Benchma
 }
 
 export function goldenSetStats(scenarios: readonly BenchmarkScenario[]): GoldenSetStats {
-  const byCategory = Object.fromEntries(BENCHMARK_CATEGORIES.map((category) => [category, 0])) as Record<BenchmarkCategory, number>;
+  const byCategory = Object.fromEntries(
+    BENCHMARK_CATEGORIES.map((category) => [category, 0]),
+  ) as Record<BenchmarkCategory, number>;
   const byProvenance = { "qqbot-dsh": 0, synthetic: 0 };
   let messages = 0;
   for (const scenario of scenarios) {
@@ -209,43 +229,86 @@ export function goldenSetStats(scenarios: readonly BenchmarkScenario[]): GoldenS
 function validateMessage(value: unknown, location: string): BenchmarkMessage {
   const record = object(value, location);
   const timestamp = string(record["timestamp"], `${location}.timestamp`);
-  if (!Number.isFinite(Date.parse(timestamp))) throw new Error(`${location}.timestamp 不是有效时间`);
+  if (!Number.isFinite(Date.parse(timestamp)))
+    throw new Error(`${location}.timestamp 不是有效时间`);
   const base = {
     id: string(record["id"], `${location}.id`),
     timestamp,
     deltaMs: nonNegativeNumber(record["deltaMs"], `${location}.deltaMs`),
     senderId: string(record["senderId"], `${location}.senderId`),
-    senderRole: enumValue(record["senderRole"], ["target", "bot", "other"] as const, `${location}.senderRole`),
-    kind: enumValue(record["kind"], ["text", "image", "sticker", "reply", "mixed", "system"] as const, `${location}.kind`),
-    text: typeof record["text"] === "string" ? record["text"] : (() => { throw new Error(`${location}.text 必须是字符串`); })(),
-    address: enumValue(record["address"], ["private", "bot_mentioned", "group_unaddressed"] as const, `${location}.address`),
+    senderRole: enumValue(
+      record["senderRole"],
+      ["target", "bot", "other"] as const,
+      `${location}.senderRole`,
+    ),
+    kind: enumValue(
+      record["kind"],
+      ["text", "image", "sticker", "reply", "mixed", "system"] as const,
+      `${location}.kind`,
+    ),
+    text:
+      typeof record["text"] === "string"
+        ? record["text"]
+        : (() => {
+            throw new Error(`${location}.text 必须是字符串`);
+          })(),
+    address: enumValue(
+      record["address"],
+      ["private", "bot_mentioned", "group_unaddressed"] as const,
+      `${location}.address`,
+    ),
   };
   const replyToId = record["replyToId"];
-  return replyToId === undefined ? base : { ...base, replyToId: string(replyToId, `${location}.replyToId`) };
+  return replyToId === undefined
+    ? base
+    : { ...base, replyToId: string(replyToId, `${location}.replyToId`) };
 }
 
 function validateExpectation(value: unknown, location: string): TurnExpectation {
   const record = object(value, location);
-  const handling = enumValue(record["handling"], ["HANDLE", "IGNORE"] as const, `${location}.handling`);
-  const tool = enumValue(record["tool"], ["REQUIRED", "FORBIDDEN", "OPTIONAL"] as const, `${location}.tool`);
+  const handling = enumValue(
+    record["handling"],
+    ["HANDLE", "IGNORE"] as const,
+    `${location}.handling`,
+  );
+  const tool = enumValue(
+    record["tool"],
+    ["REQUIRED", "FORBIDDEN", "OPTIONAL"] as const,
+    `${location}.tool`,
+  );
   const postureValue = record["posture"];
-  const posture = postureValue === undefined
-    ? undefined
-    : enumValue(postureValue, ["DIRECT", "HOLD", "BRIDGE"] as const, `${location}.posture`);
-  if (handling === "HANDLE" && posture === undefined) throw new Error(`${location}: HANDLE 必须标注 posture`);
-  if (handling === "IGNORE" && posture !== undefined) throw new Error(`${location}: IGNORE 不得标注 posture`);
-  if (handling === "IGNORE" && tool !== "FORBIDDEN") throw new Error(`${location}: IGNORE 的 tool 必须为 FORBIDDEN`);
-  const expectedInterrupt = optionalBoolean(record["expectedInterrupt"], `${location}.expectedInterrupt`);
+  const posture =
+    postureValue === undefined
+      ? undefined
+      : enumValue(postureValue, ["DIRECT", "HOLD", "BRIDGE"] as const, `${location}.posture`);
+  if (handling === "HANDLE" && posture === undefined)
+    throw new Error(`${location}: HANDLE 必须标注 posture`);
+  if (handling === "IGNORE" && posture !== undefined)
+    throw new Error(`${location}: IGNORE 不得标注 posture`);
+  if (handling === "IGNORE" && tool !== "FORBIDDEN")
+    throw new Error(`${location}: IGNORE 的 tool 必须为 FORBIDDEN`);
+  const expectedInterrupt = optionalBoolean(
+    record["expectedInterrupt"],
+    `${location}.expectedInterrupt`,
+  );
   const expectedCancel = optionalBoolean(record["expectedCancel"], `${location}.expectedCancel`);
   if (handling === "IGNORE" && (expectedInterrupt !== undefined || expectedCancel !== undefined)) {
     throw new Error(`${location}: IGNORE 不得标注 expectedInterrupt/expectedCancel`);
   }
-  const capabilityIds = record["capabilityIds"] === undefined
-    ? undefined
-    : array(record["capabilityIds"], `${location}.capabilityIds`).map((item, index) => string(item, `${location}.capabilityIds[${index}]`));
-  const workerProfile = record["workerProfile"] === undefined
-    ? undefined
-    : enumValue(record["workerProfile"], ["FAST", "MEDIUM", "LONG", "TIMEOUT"] as const, `${location}.workerProfile`);
+  const capabilityIds =
+    record["capabilityIds"] === undefined
+      ? undefined
+      : array(record["capabilityIds"], `${location}.capabilityIds`).map((item, index) =>
+          string(item, `${location}.capabilityIds[${index}]`),
+        );
+  const workerProfile =
+    record["workerProfile"] === undefined
+      ? undefined
+      : enumValue(
+          record["workerProfile"],
+          ["FAST", "MEDIUM", "LONG", "TIMEOUT"] as const,
+          `${location}.workerProfile`,
+        );
   if (record["reviewed"] !== undefined && typeof record["reviewed"] !== "boolean") {
     throw new Error(`${location}.reviewed 必须是布尔值`);
   }
@@ -258,7 +321,9 @@ function validateExpectation(value: unknown, location: string): TurnExpectation 
     tool,
     ...(capabilityIds === undefined ? {} : { capabilityIds }),
     ...(workerProfile === undefined ? {} : { workerProfile }),
-    ...(typeof record["expectMemory"] === "boolean" ? { expectMemory: record["expectMemory"] } : {}),
+    ...(typeof record["expectMemory"] === "boolean"
+      ? { expectMemory: record["expectMemory"] }
+      : {}),
     ...(typeof record["remember"] === "boolean" ? { remember: record["remember"] } : {}),
     ...(typeof record["note"] === "string" ? { note: record["note"] } : {}),
     ...(typeof record["reviewed"] === "boolean" ? { reviewed: record["reviewed"] } : {}),
@@ -267,7 +332,8 @@ function validateExpectation(value: unknown, location: string): TurnExpectation 
 }
 
 function object(value: unknown, location: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${location} 必须是对象`);
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error(`${location} 必须是对象`);
   return value as Record<string, unknown>;
 }
 function array(value: unknown, location: string): unknown[] {
@@ -275,11 +341,13 @@ function array(value: unknown, location: string): unknown[] {
   return value;
 }
 function string(value: unknown, location: string): string {
-  if (typeof value !== "string" || value.length === 0) throw new Error(`${location} 必须是非空字符串`);
+  if (typeof value !== "string" || value.length === 0)
+    throw new Error(`${location} 必须是非空字符串`);
   return value;
 }
 function nonNegativeNumber(value: unknown, location: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Error(`${location} 必须是非负有限数`);
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
+    throw new Error(`${location} 必须是非负有限数`);
   return value;
 }
 function optionalNonNegativeNumber(value: unknown, location: string): number | undefined {
@@ -290,7 +358,12 @@ function optionalBoolean(value: unknown, location: string): boolean | undefined 
   if (typeof value !== "boolean") throw new Error(`${location} 必须是布尔值`);
   return value;
 }
-function enumValue<const T extends readonly string[]>(value: unknown, allowed: T, location: string): T[number] {
-  if (typeof value !== "string" || !allowed.includes(value)) throw new Error(`${location} 必须是 ${allowed.join("/")} 之一`);
+function enumValue<const T extends readonly string[]>(
+  value: unknown,
+  allowed: T,
+  location: string,
+): T[number] {
+  if (typeof value !== "string" || !allowed.includes(value))
+    throw new Error(`${location} 必须是 ${allowed.join("/")} 之一`);
   return value as T[number];
 }

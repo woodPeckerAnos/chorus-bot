@@ -78,7 +78,15 @@ export interface QqInputSpec {
 const ROLES = new Set(["user", "assistant", "system-note"] as const);
 
 function emptyStats(): QqParseStats {
-  return { files: 0, lines: 0, emptyLines: 0, validTurns: 0, badLines: 0, filteredRoles: 0, bytes: 0 };
+  return {
+    files: 0,
+    lines: 0,
+    emptyLines: 0,
+    validTurns: 0,
+    badLines: 0,
+    filteredRoles: 0,
+    bytes: 0,
+  };
 }
 
 function addStats(target: QqParseStats, source: QqParseStats): void {
@@ -136,11 +144,17 @@ export async function parseQqConversationStream(
     const speaker = record["speaker"];
     const text = record["text"];
     const ts = record["ts"];
-    const conversationKey = nonEmptyString(record["conversationKey"]) ?? nonEmptyString(record["groupOpenid"]);
+    const conversationKey =
+      nonEmptyString(record["conversationKey"]) ?? nonEmptyString(record["groupOpenid"]);
     if (
-      typeof role !== "string" || !ROLES.has(role as "user" | "assistant" | "system-note") ||
-      typeof speaker !== "string" || typeof text !== "string" ||
-      typeof ts !== "number" || !Number.isFinite(ts) || ts < 0 || !Number.isFinite(new Date(ts).getTime()) ||
+      typeof role !== "string" ||
+      !ROLES.has(role as "user" | "assistant" | "system-note") ||
+      typeof speaker !== "string" ||
+      typeof text !== "string" ||
+      typeof ts !== "number" ||
+      !Number.isFinite(ts) ||
+      ts < 0 ||
+      !Number.isFinite(new Date(ts).getTime()) ||
       conversationKey === undefined
     ) {
       stats.badLines += 1;
@@ -155,9 +169,10 @@ export async function parseQqConversationStream(
     order += 1;
     const replyToMsgId = nonEmptyString(record["replyToMsgId"]);
     const reference = record["reference"];
-    const referenceMessageId = typeof reference === "object" && reference !== null && !Array.isArray(reference)
-      ? nonEmptyString((reference as Record<string, unknown>)["messageId"])
-      : undefined;
+    const referenceMessageId =
+      typeof reference === "object" && reference !== null && !Array.isArray(reference)
+        ? nonEmptyString((reference as Record<string, unknown>)["messageId"])
+        : undefined;
     turns.push({
       role: role as QqConversationTurn["role"],
       speaker,
@@ -172,7 +187,12 @@ export async function parseQqConversationStream(
   };
 
   for await (const chunk of stream) {
-    const buffer = typeof chunk === "string" ? Buffer.from(chunk) : Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+    const buffer =
+      typeof chunk === "string"
+        ? Buffer.from(chunk)
+        : Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(chunk as Uint8Array);
     hash.update(buffer);
     bytes += buffer.byteLength;
     pending += decoder.write(buffer);
@@ -193,9 +213,11 @@ export async function readQqInput(spec: QqInputSpec): Promise<QqSourceData> {
   const path = resolve(spec.path);
   const metadata = await stat(path);
   const name = spec.name ?? basename(path);
-  if (!metadata.isFile() && !metadata.isDirectory()) throw new Error(`QQ 输入不是普通文件或目录: ${spec.path}`);
+  if (!metadata.isFile() && !metadata.isDirectory())
+    throw new Error(`QQ 输入不是普通文件或目录: ${spec.path}`);
   const fileNames = metadata.isDirectory() ? await listJsonlFiles(path) : [basename(path)];
-  if (metadata.isDirectory() && fileNames.length === 0) throw new Error(`QQ 导出目录没有 .jsonl 文件: ${spec.path}`);
+  if (metadata.isDirectory() && fileNames.length === 0)
+    throw new Error(`QQ 导出目录没有 .jsonl 文件: ${spec.path}`);
   const allTurns: QqConversationTurn[] = [];
   const files: QqFileDigest[] = [];
   const stats = emptyStats();
@@ -220,7 +242,9 @@ export async function readQqInput(spec: QqInputSpec): Promise<QqSourceData> {
   return {
     name,
     kind: metadata.isDirectory() ? "directory" : "file",
-    sha256: metadata.isFile() ? (files[0]?.sha256 ?? snapshot.digest("hex")) : snapshot.digest("hex"),
+    sha256: metadata.isFile()
+      ? (files[0]?.sha256 ?? snapshot.digest("hex"))
+      : snapshot.digest("hex"),
     files,
     stats,
     turns: allTurns,
@@ -256,7 +280,9 @@ export function groupQqConversations(sources: readonly QqSourceData[]): readonly
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, turns]) => ({
       key,
-      turns: turns.sort((left, right) => left.ts - right.ts || left.source.order - right.source.order),
+      turns: turns.sort(
+        (left, right) => left.ts - right.ts || left.source.order - right.source.order,
+      ),
     }));
 }
 

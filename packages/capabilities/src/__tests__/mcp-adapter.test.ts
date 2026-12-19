@@ -87,13 +87,15 @@ describe("McpAdapter", () => {
       transportFactory: () => ({}),
     });
 
-    await expect(adapter.execute({
-      actionId: "mcp-action",
-      spec: mcpSpec(),
-      toolName: "secret",
-      args: {},
-      signal: new AbortController().signal,
-    })).rejects.toBeInstanceOf(McpToolNotAllowedError);
+    await expect(
+      adapter.execute({
+        actionId: "mcp-action",
+        spec: mcpSpec(),
+        toolName: "secret",
+        args: {},
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toBeInstanceOf(McpToolNotAllowedError);
     expect(clients).toBe(0);
   });
 

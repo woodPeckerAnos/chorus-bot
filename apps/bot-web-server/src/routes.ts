@@ -159,9 +159,8 @@ export function createHttpApp(bot: WebBot): Hono {
   app.post("/api/sessions/:id/barge-in", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { actualSpokenText?: unknown };
     // 渠道实际已播文本优先；未传时由表达层回退到服务端已推送缓冲。
-    const actualSpokenText = typeof body.actualSpokenText === "string"
-      ? body.actualSpokenText
-      : undefined;
+    const actualSpokenText =
+      typeof body.actualSpokenText === "string" ? body.actualSpokenText : undefined;
     await bot.gate.onUserBargeIn(c.req.param("id"), actualSpokenText);
     return c.json({ ok: true });
   });
@@ -221,15 +220,20 @@ export function createHttpApp(bot: WebBot): Hono {
       try {
         const writeHeartbeat = (): void => {
           void stream
-            .writeSSE({ event: "heartbeat", data: JSON.stringify({ at: new Date().toISOString() }) })
+            .writeSSE({
+              event: "heartbeat",
+              data: JSON.stringify({ at: new Date().toISOString() }),
+            })
             .catch(() => undefined);
         };
         // 先订阅再写首帧：快照读取期间产生的事件不会丢。
-        connScope.effect("bus-subscribe", () => bot.bus.subscribe(sessionId, (event) => {
-          void stream
-            .writeSSE({ event: event.type, data: JSON.stringify(event) })
-            .catch(() => undefined);
-        }));
+        connScope.effect("bus-subscribe", () =>
+          bot.bus.subscribe(sessionId, (event) => {
+            void stream
+              .writeSSE({ event: event.type, data: JSON.stringify(event) })
+              .catch(() => undefined);
+          }),
+        );
         connScope.setInterval("sse-heartbeat", writeHeartbeat, 3000);
         stream.onAbort(() => void connScope.dispose("client disconnected"));
         // 连接后立即写首帧：开发代理（Vite）会缓冲响应头直到第一个数据块，

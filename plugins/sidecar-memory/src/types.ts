@@ -12,8 +12,8 @@ import type { WorkingCanvasLimitsInput } from "./working-canvas-manager.js";
 export const MEMORY_PREFETCH_BUDGET_MS = 80;
 
 /** 记忆侧车依赖的窄 LLM 接口：结构化整理 + 可选在线 Embedding。 */
-export type MemoryExtractionClient = Pick<LlmClient, "generateStructured">
-  & Partial<Pick<LlmClient, "embed" | "isEmbeddingConfigured">>;
+export type MemoryExtractionClient = Pick<LlmClient, "generateStructured"> &
+  Partial<Pick<LlmClient, "embed" | "isEmbeddingConfigured">>;
 
 export interface MemoryV2MindStateProjection {
   readonly priorityDirectives: readonly PriorityDirective[];
@@ -30,11 +30,7 @@ export interface MemoryV2MindStateProjection {
  * - `schemaFallback`：JSON 解析失败、Zod 校验失败或 LLM 调用异常降级。
  */
 export type CanvasEditOutcome =
-  | "applied"
-  | "intentionalNoOp"
-  | "hardLimitRollback"
-  | "replaceMiss"
-  | "schemaFallback";
+  "applied" | "intentionalNoOp" | "hardLimitRollback" | "replaceMiss" | "schemaFallback";
 
 /** 会话级自由画布累计运行态遥测快照。 */
 export interface CanvasSessionTelemetry {

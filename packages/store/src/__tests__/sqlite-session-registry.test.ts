@@ -99,12 +99,7 @@ describe("SqliteSessionRegistry", () => {
     insert.run("c", "2026-03-01T00:02:00.000Z", "2026-03-01T00:04:00.000Z");
     insert.run("d", "2026-03-01T00:03:00.000Z", "2026-03-01T00:04:00.000Z");
 
-    expect(current.list().map((session) => session.sessionId)).toEqual([
-      "a",
-      "b",
-      "d",
-      "c",
-    ]);
+    expect(current.list().map((session) => session.sessionId)).toEqual(["a", "b", "d", "c"]);
 
     database.close();
   });

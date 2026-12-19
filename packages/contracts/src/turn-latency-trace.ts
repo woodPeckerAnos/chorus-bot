@@ -21,10 +21,7 @@ export interface TurnLatencyTrace {
 
 const storage = new AsyncLocalStorage<TurnLatencyTrace>();
 
-export function createTurnLatencyTrace(
-  sessionId: string,
-  turnId: string,
-): TurnLatencyTrace {
+export function createTurnLatencyTrace(sessionId: string, turnId: string): TurnLatencyTrace {
   return {
     sessionId,
     turnId,

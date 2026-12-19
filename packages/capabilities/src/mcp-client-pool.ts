@@ -1,7 +1,10 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+/**
+ * MCP 客户端连接池模块入口。
+ *
+ * `McpClientPool` 按能力复用 MCP 客户端连接并管理调用、取消与关闭生命周期。
+ * 默认 transport/client、abort 竞态、连接描述与远端图片下载等底层辅助位于
+ * `./mcp-client-pool/support.ts`。
+ */
 import {
   EffectScope,
   resolveProbeTimeoutMs,
@@ -16,16 +19,22 @@ import { redactSecrets } from "./env-placeholder.js";
 import {
   McpToolNotAllowedError,
   mcpTransport,
-  processEnvironment,
   toolSchemas,
   type McpClientLike,
   type McpTransportConfig,
 } from "./mcp-adapter.js";
 import {
-  MAX_ARTIFACT_BYTES,
-  readMcpResult,
-  type ExtractedArtifact,
-} from "./mcp-result.js";
+  DEFAULT_CLOSE_TIMEOUT_MS,
+  defaultClient,
+  defaultPoolTransport,
+  describe,
+  downloadRemoteImage,
+  internalAbortError,
+  isAbortError,
+  isReadableStream,
+  raceWithAbort,
+} from "./mcp-client-pool/support.js";
+import { readMcpResult } from "./mcp-result.js";
 
 export interface McpClientPoolOptions {
   readonly clientFactory?: () => McpClientLike;
@@ -59,102 +68,6 @@ interface PooledConnection {
   transportClosed: boolean;
 }
 
-const DEFAULT_CLOSE_TIMEOUT_MS = 6_000;
-
-function describe(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return redactSecrets(message.length > 300 ? `${message.slice(0, 300)}…` : message);
-}
-
-function abortError(reason: unknown): Error {
-  const error = new Error(typeof reason === "string" && reason.length > 0 ? reason : "MCP 调用已取消");
-  error.name = "AbortError";
-  return error;
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
-/**
- * 子域销毁或探活限时造成的 abort 不能原样冒泡：execute / WorkerPool 一律把 AbortError
- * 当成“调用方取消”，会把连接故障伪装成 CANCELLED。只有调用方自己的信号才算取消，
- * 且必须真的由内部信号触发才改写，SDK 自身的 AbortError 保持原样。
- */
-function internalAbortError(
-  error: unknown,
-  scope: EffectScope,
-  probeSignal: AbortSignal | undefined,
-  probeTimeoutMs: number,
-  signal: AbortSignal | undefined,
-): unknown {
-  if (!isAbortError(error) || signal?.aborted) return error;
-  if (scope.signal.aborted) return new Error("MCP 连接已被销毁");
-  if (probeSignal?.aborted) return new Error(`探活超时（${probeTimeoutMs}ms）`);
-  return error;
-}
-
-/**
- * 取消时立即 settle，且永不采纳原 Promise 之后的滞回结果。
- *
- * 底层调用即使忽略 AbortSignal，它的 resolve/reject 也已被这里的 then 接管：
- * 既不会形成 unhandled rejection，也无法越过已经 settle 的 race。
- */
-function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (signal === undefined) return promise;
-  if (signal.aborted) {
-    void promise.catch(() => undefined);
-    return Promise.reject(abortError(signal.reason));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(abortError(signal.reason));
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-}
-
-function isReadableStream(value: unknown): value is NodeJS.ReadableStream {
-  return typeof value === "object" && value !== null
-    && typeof (value as { on?: unknown }).on === "function";
-}
-
-function defaultPoolTransport(spec: McpTransportConfig): unknown {
-  switch (spec.type) {
-    case "mcp_stdio":
-      // stderr 必须走管道：默认 inherit 会把子进程噪声直接灌进主进程终端。
-      return new StdioClientTransport({
-        command: spec.command,
-        args: [...spec.args],
-        env: { ...processEnvironment(), ...spec.env },
-        stderr: "pipe",
-      });
-    case "mcp_streamable_http":
-      return new StreamableHTTPClientTransport(new URL(spec.endpoint), {
-        requestInit: { ...(spec.headers ? { headers: spec.headers } : {}) },
-      });
-    case "mcp_sse":
-      return new SSEClientTransport(new URL(spec.endpoint), {
-        requestInit: { ...(spec.headers ? { headers: spec.headers } : {}) },
-      });
-  }
-}
-
-function defaultClient(): McpClientLike {
-  return new Client({
-    name: "@chorus-bot/capabilities",
-    version: "0.1.0",
-  }) as unknown as McpClientLike;
-}
-
 /**
  * 常驻 MCP 连接池：按 capId 复用已握手的 Client + Transport 与 tools/list 结果。
  *
@@ -179,8 +92,9 @@ export class McpClientPool implements CapabilityExecutor {
   public constructor(options: McpClientPoolOptions = {}) {
     this.#clientFactory = options.clientFactory ?? defaultClient;
     this.#transportFactory = options.transportFactory ?? defaultPoolTransport;
-    this.#diagnostics = options.diagnostics
-      ?? ((capId, message) => console.error(`[mcp:${capId}] ${redactSecrets(message)}`));
+    this.#diagnostics =
+      options.diagnostics ??
+      ((capId, message) => console.error(`[mcp:${capId}] ${redactSecrets(message)}`));
     this.#onConnectionLost = options.onConnectionLost;
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
     this.#fetchImpl = options.fetchImpl;
@@ -213,26 +127,32 @@ export class McpClientPool implements CapabilityExecutor {
     const transport = mcpTransport(spec);
     const allowed = new Set(transport.allowedTools);
     const probeTimeoutMs = resolveProbeTimeoutMs(spec);
-    return this.#withConnection(spec.capId, transport, probeTimeoutMs, signal, async (connection) => {
-      if (connection.tools !== undefined) {
-        return connection.tools;
-      }
-      // 探活与握手共享同一组信号：子域销毁（evict / 替换 / 连接丢失）必须能立刻中止 tools/list。
-      const probeSignal = this.#probeSignal(connection, probeTimeoutMs, signal);
-      let result: unknown;
-      try {
-        result = await raceWithAbort(
-          connection.client.listTools(undefined, { signal: probeSignal }),
-          probeSignal,
-        );
-      } catch (error) {
-        throw internalAbortError(error, connection.scope, probeSignal, probeTimeoutMs, signal);
-      }
-      // 只缓存 allowedTools 交集：manifest 之外的服务端工具永远不进入 Tier 2。
-      const tools = Object.freeze(toolSchemas(result, allowed));
-      connection.tools = tools;
-      return tools;
-    });
+    return this.#withConnection(
+      spec.capId,
+      transport,
+      probeTimeoutMs,
+      signal,
+      async (connection) => {
+        if (connection.tools !== undefined) {
+          return connection.tools;
+        }
+        // 探活与握手共享同一组信号：子域销毁（evict / 替换 / 连接丢失）必须能立刻中止 tools/list。
+        const probeSignal = this.#probeSignal(connection, probeTimeoutMs, signal);
+        let result: unknown;
+        try {
+          result = await raceWithAbort(
+            connection.client.listTools(undefined, { signal: probeSignal }),
+            probeSignal,
+          );
+        } catch (error) {
+          throw internalAbortError(error, connection.scope, probeSignal, probeTimeoutMs, signal);
+        }
+        // 只缓存 allowedTools 交集：manifest 之外的服务端工具永远不进入 Tier 2。
+        const tools = Object.freeze(toolSchemas(result, allowed));
+        connection.tools = tools;
+        return tools;
+      },
+    );
   }
 
   public async execute(input: {
@@ -281,12 +201,17 @@ export class McpClientPool implements CapabilityExecutor {
     const view = readMcpResult(result);
     let artifact = view.artifact;
     if (
-      artifact === undefined
-      && view.remoteImageUrl !== undefined
-      && input.spec.projectionRule.storeArtifact
+      artifact === undefined &&
+      view.remoteImageUrl !== undefined &&
+      input.spec.projectionRule.storeArtifact
     ) {
       // 第三方临时链接会过期：按配置转存本地，失败则退回 https 透传。
-      artifact = await this.#downloadRemoteImage(view.remoteImageUrl, input.signal);
+      artifact = await downloadRemoteImage(
+        view.remoteImageUrl,
+        input.signal,
+        this.#fetchImpl,
+        this.#diagnostics,
+      );
     }
     if (input.signal.aborted) {
       return McpClientPool.cancelled(input);
@@ -348,7 +273,13 @@ export class McpClientPool implements CapabilityExecutor {
       return await operation(connection);
     } catch (error) {
       // 先判定中止原因再销毁子域：销毁后 scope.signal 必然 aborted，会把探活超时误判成销毁。
-      const normalized = internalAbortError(error, connection.scope, undefined, probeTimeoutMs, signal);
+      const normalized = internalAbortError(
+        error,
+        connection.scope,
+        undefined,
+        probeTimeoutMs,
+        signal,
+      );
       // 调用方取消不拆共享连接（取消是按请求的）；真正的协议/连接错误才丢弃句柄。
       if (!signal?.aborted && !connection.closed) {
         connection.closed = true;
@@ -478,14 +409,22 @@ export class McpClientPool implements CapabilityExecutor {
    */
   #registerCleanup(connection: PooledConnection): void {
     const stepTimeoutMs = this.#closeTimeoutMs + 1_000;
-    connection.scope.onDispose("transport.close", async () => {
-      if (connection.transportClosed) return;
-      await this.#closeTransport(connection);
-    }, stepTimeoutMs);
-    connection.scope.onDispose("client.close", async () => {
-      if (connection.transportClosed) return;
-      await this.#closeClient(connection);
-    }, stepTimeoutMs);
+    connection.scope.onDispose(
+      "transport.close",
+      async () => {
+        if (connection.transportClosed) return;
+        await this.#closeTransport(connection);
+      },
+      stepTimeoutMs,
+    );
+    connection.scope.onDispose(
+      "client.close",
+      async () => {
+        if (connection.transportClosed) return;
+        await this.#closeClient(connection);
+      },
+      stepTimeoutMs,
+    );
   }
 
   #attachLifecycle(connection: PooledConnection): void {
@@ -591,39 +530,6 @@ export class McpClientPool implements CapabilityExecutor {
       process.kill(pid, "SIGKILL");
     } catch {
       // 进程已退出；无需处理。
-    }
-  }
-
-  async #downloadRemoteImage(
-    url: string,
-    signal: AbortSignal,
-  ): Promise<ExtractedArtifact | undefined> {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      return undefined;
-    }
-    // 协议白名单：只拉取 https，拒绝 file:/http: 等一切可能指向内网的协议。
-    if (parsed.protocol !== "https:") return undefined;
-    const fetchImpl = this.#fetchImpl ?? globalThis.fetch;
-    if (typeof fetchImpl !== "function") return undefined;
-    try {
-      const response = await fetchImpl(parsed, { signal, redirect: "follow" });
-      if (!response.ok) {
-        this.#diagnostics("remote-image", `下载失败：HTTP ${response.status}`);
-        return undefined;
-      }
-      const mimeType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
-      if (mimeType === undefined || !mimeType.startsWith("image/")) return undefined;
-      const declared = Number(response.headers.get("content-length") ?? "0");
-      if (Number.isFinite(declared) && declared > MAX_ARTIFACT_BYTES) return undefined;
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength === 0 || bytes.byteLength > MAX_ARTIFACT_BYTES) return undefined;
-      return { bytes, mimeType };
-    } catch (error) {
-      this.#diagnostics("remote-image", `下载失败：${describe(error)}`);
-      return undefined;
     }
   }
 

@@ -10,7 +10,12 @@ import {
 } from "@chorus-bot/llm";
 import { parse } from "yaml";
 
-const profiles: readonly ModelProfile[] = ["step0_fast", "slow_planner", "talker_chat", "sidecar_extract"];
+const profiles: readonly ModelProfile[] = [
+  "step0_fast",
+  "slow_planner",
+  "talker_chat",
+  "sidecar_extract",
+];
 
 const PROVIDERS: Readonly<Record<string, LlmProviderFactory>> = {
   openai: openAIProvider,
@@ -87,7 +92,11 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
 
   for (const profile of profiles) {
     const value = yamlProfiles[profile];
-    if (!isRecord(value) || typeof value["provider"] !== "string" || typeof value["model"] !== "string") {
+    if (
+      !isRecord(value) ||
+      typeof value["provider"] !== "string" ||
+      typeof value["model"] !== "string"
+    ) {
       problems.push(`${profile}：缺少有效的 provider / model`);
       continue;
     }
@@ -99,7 +108,9 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
     };
 
     if (!(config.provider in PROVIDERS)) {
-      problems.push(`${profile}：未注册的 provider "${config.provider}"（可选：${Object.keys(PROVIDERS).join(" / ")}）`);
+      problems.push(
+        `${profile}：未注册的 provider "${config.provider}"（可选：${Object.keys(PROVIDERS).join(" / ")}）`,
+      );
       continue;
     }
     if (config.model.trim().length === 0) {
@@ -123,7 +134,9 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
       if (isHttpUrl(normalized)) {
         baseUrl = normalized;
       } else {
-        problems.push(`${profile}：${config.baseUrlEnv ?? "baseUrl"} 不是合法的 http(s) URL（${configuredBaseUrl}）`);
+        problems.push(
+          `${profile}：${config.baseUrlEnv ?? "baseUrl"} 不是合法的 http(s) URL（${configuredBaseUrl}）`,
+        );
       }
     } else if (REQUIRES_EXPLICIT_BASE_URL.has(config.provider)) {
       problems.push(
@@ -136,7 +149,12 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
     }
 
     if (apiKey === undefined || config.apiKeyEnv === undefined || baseUrl === undefined) continue;
-    router.registerProfile(profile, { provider: config.provider, model: config.model, apiKey, baseUrl });
+    router.registerProfile(profile, {
+      provider: config.provider,
+      model: config.model,
+      apiKey,
+      baseUrl,
+    });
     resolved.push({
       profile,
       provider: config.provider,
@@ -150,24 +168,39 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
   // memory_embed 为可选档位：未配置 Key/URL 时静默跳过，不触发启动失败；
   // 记忆模块据此通过 router.isEmbeddingConfigured() 自动降级字面检索。
   const embedRaw = yamlProfiles["memory_embed"];
-  if (isRecord(embedRaw) && typeof embedRaw["provider"] === "string" && typeof embedRaw["model"] === "string") {
+  if (
+    isRecord(embedRaw) &&
+    typeof embedRaw["provider"] === "string" &&
+    typeof embedRaw["model"] === "string"
+  ) {
     const provider = embedRaw["provider"];
     const model = embedRaw["model"].trim();
     const apiKeyEnv = typeof embedRaw["apiKeyEnv"] === "string" ? embedRaw["apiKeyEnv"] : undefined;
-    const baseUrlEnv = typeof embedRaw["baseUrlEnv"] === "string" ? embedRaw["baseUrlEnv"] : undefined;
+    const baseUrlEnv =
+      typeof embedRaw["baseUrlEnv"] === "string" ? embedRaw["baseUrlEnv"] : undefined;
     const apiKey = readEnvironment(apiKeyEnv);
     const configuredBaseUrl = readEnvironment(baseUrlEnv);
-    const dimensions = typeof embedRaw["dimensions"] === "number" && Number.isFinite(embedRaw["dimensions"])
-      ? embedRaw["dimensions"]
-      : undefined;
-    const timeoutMs = typeof embedRaw["timeoutMs"] === "number" && Number.isFinite(embedRaw["timeoutMs"])
-      ? embedRaw["timeoutMs"]
-      : undefined;
-    if (provider in PROVIDERS && model.length > 0 && apiKey !== undefined && apiKeyEnv !== undefined) {
+    const dimensions =
+      typeof embedRaw["dimensions"] === "number" && Number.isFinite(embedRaw["dimensions"])
+        ? embedRaw["dimensions"]
+        : undefined;
+    const timeoutMs =
+      typeof embedRaw["timeoutMs"] === "number" && Number.isFinite(embedRaw["timeoutMs"])
+        ? embedRaw["timeoutMs"]
+        : undefined;
+    if (
+      provider in PROVIDERS &&
+      model.length > 0 &&
+      apiKey !== undefined &&
+      apiKeyEnv !== undefined
+    ) {
       const normalizedUrl = configuredBaseUrl?.replace(/\/+$/, "");
-      const baseUrl = normalizedUrl !== undefined && isHttpUrl(normalizedUrl)
-        ? normalizedUrl
-        : (!REQUIRES_EXPLICIT_BASE_URL.has(provider) ? VENDOR_DEFAULT_BASE_URLS[provider] : undefined);
+      const baseUrl =
+        normalizedUrl !== undefined && isHttpUrl(normalizedUrl)
+          ? normalizedUrl
+          : !REQUIRES_EXPLICIT_BASE_URL.has(provider)
+            ? VENDOR_DEFAULT_BASE_URLS[provider]
+            : undefined;
       if (baseUrl !== undefined) {
         router.registerProfile("memory_embed", {
           provider,

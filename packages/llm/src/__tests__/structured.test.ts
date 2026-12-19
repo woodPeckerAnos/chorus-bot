@@ -13,7 +13,7 @@ describe("structured output parsing", () => {
     ['{"answer":"plain","nested":{"count":1}}', "plain"],
     ['```json\n{"answer":"fenced","nested":{"count":2}}\n```', "fenced"],
     [
-      '示例 {not json}。答案是 {"answer":"brace } and \\\" quote","nested":{"count":3}}，以上。',
+      '示例 {not json}。答案是 {"answer":"brace } and \\" quote","nested":{"count":3}}，以上。',
       'brace } and " quote',
     ],
   ])("extracts JSON without greedy brace matching", (text, answer) => {
@@ -21,9 +21,9 @@ describe("structured output parsing", () => {
   });
 
   it("validates with Zod and retains the original response", () => {
-    expect(() => parseStructuredOutput('{"answer":"bad","nested":{"count":"three"}}', schema)).toThrow(
-      StructuredOutputError,
-    );
+    expect(() =>
+      parseStructuredOutput('{"answer":"bad","nested":{"count":"three"}}', schema),
+    ).toThrow(StructuredOutputError);
     try {
       parseStructuredOutput('{"answer":"bad","nested":{"count":"three"}}', schema);
     } catch (error) {
@@ -35,7 +35,9 @@ describe("structured output parsing", () => {
 
   it("supports asynchronous Zod refinements", async () => {
     const asyncSchema = z.object({ value: z.string().refine(async (value) => value === "ok") });
-    await expect(parseStructuredOutputAsync('prefix {"value":"ok"} suffix', asyncSchema)).resolves.toEqual({
+    await expect(
+      parseStructuredOutputAsync('prefix {"value":"ok"} suffix', asyncSchema),
+    ).resolves.toEqual({
       value: "ok",
     });
   });

@@ -27,8 +27,20 @@ function makeTurnPair(
   botText: string,
 ): readonly VoiceBaselineTurnEvent[] {
   return [
-    { sessionId, seq: index * 2 + 1, role: "user", text: userText, timestampMs: BASE_TS + offsetMs },
-    { sessionId, seq: index * 2 + 2, role: "bot", text: botText, timestampMs: BASE_TS + offsetMs + 1_000 },
+    {
+      sessionId,
+      seq: index * 2 + 1,
+      role: "user",
+      text: userText,
+      timestampMs: BASE_TS + offsetMs,
+    },
+    {
+      sessionId,
+      seq: index * 2 + 2,
+      role: "bot",
+      text: botText,
+      timestampMs: BASE_TS + offsetMs + 1_000,
+    },
   ];
 }
 
@@ -61,8 +73,20 @@ describe("A2: 零 LLM 语用健康度基线统计器（voice_baseline）", () =>
   it("场景 3：用户前第 2 条提及仍属回溯窗口（前 2 条用户发言），记为 lit", () => {
     const events: VoiceBaselineTurnEvent[] = [
       { sessionId: "s3", seq: 1, role: "user", text: "我家猫今天特别粘人", timestampMs: BASE_TS },
-      { sessionId: "s3", seq: 2, role: "user", text: "哈哈它还在打呼噜", timestampMs: BASE_TS + 2_000 },
-      { sessionId: "s3", seq: 3, role: "bot", text: "小猫打呼噜说明超级信任你呀", timestampMs: BASE_TS + 3_000 },
+      {
+        sessionId: "s3",
+        seq: 2,
+        role: "user",
+        text: "哈哈它还在打呼噜",
+        timestampMs: BASE_TS + 2_000,
+      },
+      {
+        sessionId: "s3",
+        seq: 3,
+        role: "bot",
+        text: "小猫打呼噜说明超级信任你呀",
+        timestampMs: BASE_TS + 3_000,
+      },
     ];
     const report = analyzeVoiceBaseline({ events, cues: ["猫"] });
     expect(report.totals.litCount).toBe(1);
@@ -100,7 +124,13 @@ describe("A2: 零 LLM 语用健康度基线统计器（voice_baseline）", () =>
       ...makeTurnPair("s6", 0, 0, "聊聊近况", "胶片相机最近拍出好片子了吗"),
       ...makeTurnPair("s6", 1, 2 * HOUR, "刚忙完", "胶片相机记得防潮哦"), // 2h -> within3h
       ...makeTurnPair("s6", 2, 2 * HOUR + 12 * HOUR, "喝茶中", "胶片相机洗出来了吗"), // 12h -> within1d
-      ...makeTurnPair("s6", 3, 2 * HOUR + 12 * HOUR + 96 * HOUR, "周末天气不错", "这么好的光线很适合带胶片相机出门扫街"), // 96h -> >72h good reunion
+      ...makeTurnPair(
+        "s6",
+        3,
+        2 * HOUR + 12 * HOUR + 96 * HOUR,
+        "周末天气不错",
+        "这么好的光线很适合带胶片相机出门扫街",
+      ), // 96h -> >72h good reunion
     ];
     const report = analyzeVoiceBaseline({ events, cues: ["胶片相机"] });
     expect(report.totals.badRepeat3hCount).toBe(1);
@@ -142,14 +172,26 @@ describe("A2: 零 LLM 语用健康度基线统计器（voice_baseline）", () =>
       // 画布经历压缩，移除了“马拉松”标题，改为其他内容
       sidecar.canvasManager.applyEdits({
         sessionId: "s7",
-        edits: [{ op: "replace", oldText: "## 运动目标\n- 马拉松：十月备赛", newText: "## 当前工作\n- 架构评审" }],
+        edits: [
+          {
+            op: "replace",
+            oldText: "## 运动目标\n- 马拉松：十月备赛",
+            newText: "## 当前工作\n- 架构评审",
+          },
+        ],
         triggerReason: "compact",
         triggerSeq: 2,
       });
       nowMs += 40 * 60 * 1_000;
       const events: VoiceBaselineTurnEvent[] = [
         ...makeTurnPair("s7", 0, 0, "今天天气不错", "适合跑个五公里备战马拉松"),
-        ...makeTurnPair("s7", 1, 40 * 60 * 1_000, "刚吃完午饭", "记得晚上拉伸一下，为马拉松保持状态"),
+        ...makeTurnPair(
+          "s7",
+          1,
+          40 * 60 * 1_000,
+          "刚吃完午饭",
+          "记得晚上拉伸一下，为马拉松保持状态",
+        ),
       ];
       // 传入冻结词表：即使画布已被压缩替换，统计器仍完整识别前后 2 次 un 与 1 次 3h 坏重复
       const report = analyzeVoiceBaseline({ events, cues: ["马拉松"] });
@@ -211,7 +253,13 @@ describe("A2: 零 LLM 语用健康度基线统计器（voice_baseline）", () =>
   it("场景 10：Priority 隔离区规则词条被自动豁免，不误计为普通记忆线索复读", () => {
     const events: VoiceBaselineTurnEvent[] = [
       ...makeTurnPair("s10", 0, 0, "今晚吃啥", "帮你避开花生，推荐清炒时蔬；顺便聊聊露营"),
-      ...makeTurnPair("s10", 1, 30 * 60 * 1_000, "再来点甜品", "放心不含花生，来碗绿豆汤；对了露营帐篷选好了吗"),
+      ...makeTurnPair(
+        "s10",
+        1,
+        30 * 60 * 1_000,
+        "再来点甜品",
+        "放心不含花生，来碗绿豆汤；对了露营帐篷选好了吗",
+      ),
     ];
     const report = analyzeVoiceBaseline({
       events,
@@ -229,7 +277,9 @@ describe("A2: 零 LLM 语用健康度基线统计器（voice_baseline）", () =>
   });
 
   it("场景 11：中英文混排标点断句正确切分首句与尾句（零 Intl.Segmenter）", () => {
-    const parts = splitSentences("Hello there! This is a detailed suggestion about coffee brewing. 记得控制水温在92度左右哦！");
+    const parts = splitSentences(
+      "Hello there! This is a detailed suggestion about coffee brewing. 记得控制水温在92度左右哦！",
+    );
     expect(parts).toEqual([
       "Hello there",
       "This is a detailed suggestion about coffee brewing",
@@ -239,8 +289,20 @@ describe("A2: 零 LLM 语用健康度基线统计器（voice_baseline）", () =>
 
   it("场景 12：跨会话完全隔离，不同会话的提及间隔与 7 日口癖窗口互不串扰", () => {
     const events: VoiceBaselineTurnEvent[] = [
-      ...makeTurnPair("session-A", 0, 0, "在干嘛", "要不要去听爵士乐黑胶唱片？这个周末很适合放空自己。"),
-      ...makeTurnPair("session-B", 0, 30 * 60 * 1_000, "在干嘛", "要不要去听爵士乐黑胶唱片？这个周末很适合放空自己。"),
+      ...makeTurnPair(
+        "session-A",
+        0,
+        0,
+        "在干嘛",
+        "要不要去听爵士乐黑胶唱片？这个周末很适合放空自己。",
+      ),
+      ...makeTurnPair(
+        "session-B",
+        0,
+        30 * 60 * 1_000,
+        "在干嘛",
+        "要不要去听爵士乐黑胶唱片？这个周末很适合放空自己。",
+      ),
     ];
     const report = analyzeVoiceBaseline({ events, cues: ["爵士乐"] });
     expect(report.totalSessions).toBe(2);
@@ -336,7 +398,9 @@ describe("A2: 零 LLM 语用健康度基线统计器（voice_baseline）", () =>
         ["bench:voice", "--", "--db", dbPath, "--out-dir", outDir, "--format", "json"],
         { cwd: repoRoot, encoding: "utf8" },
       );
-      const parsed = JSON.parse(cliOut.slice(cliOut.indexOf("{"))) as { totals: { badRepeat3hCount: number } };
+      const parsed = JSON.parse(cliOut.slice(cliOut.indexOf("{"))) as {
+        totals: { badRepeat3hCount: number };
+      };
       expect(parsed.totals.badRepeat3hCount).toBe(1);
 
       // 同时验证冻结词表 JSON 覆写
@@ -347,7 +411,9 @@ describe("A2: 零 LLM 语用健康度基线统计器（voice_baseline）", () =>
         ["bench:voice", "--", "--db", dbPath, "--cues", cuesFile, "--format", "json"],
         { cwd: repoRoot, encoding: "utf8" },
       );
-      const parsed2 = JSON.parse(cliOut2.slice(cliOut2.indexOf("{"))) as { monitoredCues: string[] };
+      const parsed2 = JSON.parse(cliOut2.slice(cliOut2.indexOf("{"))) as {
+        monitoredCues: string[];
+      };
       expect(parsed2.monitoredCues).toEqual(["摄影"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

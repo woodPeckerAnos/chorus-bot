@@ -53,9 +53,15 @@ function createKernel(registry: CapabilityRegistry, step0?: Step0Router) {
     eventLog,
     mindStates,
     registry,
-    step0: step0 ?? { decide: async () => { throw new Error("本测试不调用 Step0"); } },
+    step0: step0 ?? {
+      decide: async () => {
+        throw new Error("本测试不调用 Step0");
+      },
+    },
     orchestrator: {
-      spawnAction: async () => { throw new Error("本测试不调用慢核"); },
+      spawnAction: async () => {
+        throw new Error("本测试不调用慢核");
+      },
       cancelActions: async () => undefined,
     },
     sink: {
@@ -135,14 +141,16 @@ describe("MindState 有界环形覆盖", () => {
 });
 
 describe("Step 0 不可用能力清单", () => {
-  const unavailable: readonly Tier1RouterCard[] = [{
-    capId: "creative_image_gen",
-    domain: "图像创作",
-    summaryForRouter: "绘制插画",
-    latencyTier: "LONG",
-    defaultPosture: "BRIDGE",
-    holdFallbackMs: 0,
-  }];
+  const unavailable: readonly Tier1RouterCard[] = [
+    {
+      capId: "creative_image_gen",
+      domain: "图像创作",
+      summaryForRouter: "绘制插画",
+      latencyTier: "LONG",
+      defaultPosture: "BRIDGE",
+      holdFallbackMs: 0,
+    },
+  ];
 
   const directDecision: Step0Decision = {
     intentNature: "CHAT_OR_VENT",

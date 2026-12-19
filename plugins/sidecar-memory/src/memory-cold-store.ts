@@ -165,20 +165,24 @@ export class MemoryColdStore {
     if (input.corroboratesNodeId !== undefined && input.corroboratesNodeId.trim().length > 0) {
       const targetId = input.corroboratesNodeId.trim();
       const updated = this.#db.transaction(() => {
-        const existing = this.#db.prepare(`
+        const existing = this.#db
+          .prepare(`
           SELECT evidence_turn_ids_json
           FROM memory_nodes
           WHERE node_id = ? AND session_id = ?
-        `).get(targetId, input.sessionId) as { evidence_turn_ids_json?: string } | undefined;
+        `)
+          .get(targetId, input.sessionId) as { evidence_turn_ids_json?: string } | undefined;
         if (existing?.evidence_turn_ids_json === undefined) return false;
 
         const turnIds = new Set(parseTurnIds(existing.evidence_turn_ids_json));
         turnIds.add(input.turnId);
-        this.#db.prepare(`
+        this.#db
+          .prepare(`
           UPDATE memory_nodes
           SET evidence_turn_ids_json = ?
           WHERE node_id = ? AND session_id = ?
-        `).run(JSON.stringify([...turnIds]), targetId, input.sessionId);
+        `)
+          .run(JSON.stringify([...turnIds]), targetId, input.sessionId);
         return true;
       });
       if (updated) {
@@ -196,26 +200,28 @@ export class MemoryColdStore {
     const createdAt = this.#now().toISOString();
 
     this.#db.transaction(() => {
-      this.#db.prepare(`
+      this.#db
+        .prepare(`
         INSERT INTO memory_nodes (
           node_id, session_id, content, evidence_quote, context_brief,
           evidence_turn_ids_json, embedding_model, embedding_dim, embedding_blob,
           created_seq, event_time, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        nodeId,
-        input.sessionId,
-        content,
-        input.evidenceQuote.trim(),
-        input.contextBrief?.trim() || null,
-        JSON.stringify([input.turnId]),
-        embedded?.model ?? null,
-        embedded?.dimensions ?? null,
-        embedded !== null ? float32ToBlob(embedded.vector) : null,
-        input.createdSeq,
-        input.eventTime?.trim() || null,
-        createdAt,
-      );
+      `)
+        .run(
+          nodeId,
+          input.sessionId,
+          content,
+          input.evidenceQuote.trim(),
+          input.contextBrief?.trim() || null,
+          JSON.stringify([input.turnId]),
+          embedded?.model ?? null,
+          embedded?.dimensions ?? null,
+          embedded !== null ? float32ToBlob(embedded.vector) : null,
+          input.createdSeq,
+          input.eventTime?.trim() || null,
+          createdAt,
+        );
     });
 
     return { accepted: true, nodeId, corroborated: false };
@@ -237,24 +243,28 @@ export class MemoryColdStore {
     const createdAt = this.#now().toISOString();
 
     return this.#db.transaction(() => {
-      const exists = this.#db.prepare(`
+      const exists = this.#db
+        .prepare(`
         SELECT 1 AS found FROM memory_nodes WHERE node_id = ? AND session_id = ?
-      `).get(input.targetNodeId, input.sessionId) as { found?: number } | undefined;
+      `)
+        .get(input.targetNodeId, input.sessionId) as { found?: number } | undefined;
       if (exists?.found !== 1) return null;
 
-      this.#db.prepare(`
+      this.#db
+        .prepare(`
         INSERT INTO memory_annotations (
           annotation_id, session_id, target_node_id, note, source_turn_id, created_seq, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        annotationId,
-        input.sessionId,
-        input.targetNodeId,
-        note,
-        input.sourceTurnId,
-        input.createdSeq,
-        createdAt,
-      );
+      `)
+        .run(
+          annotationId,
+          input.sessionId,
+          input.targetNodeId,
+          note,
+          input.sourceTurnId,
+          input.createdSeq,
+          createdAt,
+        );
 
       return Object.freeze({
         annotationId,
@@ -274,13 +284,15 @@ export class MemoryColdStore {
     if (nodeIds.length === 0) return [];
     const results: RecalledMemoryNode[] = [];
     for (const nodeId of nodeIds) {
-      const row = this.#db.prepare(`
+      const row = this.#db
+        .prepare(`
         SELECT node_id, session_id, content, evidence_quote, context_brief,
                evidence_turn_ids_json, embedding_model, embedding_dim, embedding_blob,
                created_seq, event_time, created_at
         FROM memory_nodes
         WHERE session_id = ? AND node_id = ?
-      `).get(sessionId, nodeId) as unknown as MemoryNodeRow | undefined;
+      `)
+        .get(sessionId, nodeId) as unknown as MemoryNodeRow | undefined;
       if (row === undefined) continue;
       const annotations = this.#listAnnotations(row.node_id);
       results.push(this.#toRecalledNode(row, annotations, 1));
@@ -305,27 +317,31 @@ export class MemoryColdStore {
 
     // 在线 Embedding 请求始终发生在读取数据库之前，且完全在事务之外。
     const queryEmbedded = await this.#tryEmbed(query, input.signal);
-    const mode: MemoryRecallPayload["mode"] = queryEmbedded !== null
-      ? "hybrid_online"
-      : "literal_fallback";
+    const mode: MemoryRecallPayload["mode"] =
+      queryEmbedded !== null ? "hybrid_online" : "literal_fallback";
 
-    const rows = input.maxCreatedSeq === undefined
-      ? (this.#db.prepare(`
+    const rows =
+      input.maxCreatedSeq === undefined
+        ? (this.#db
+            .prepare(`
           SELECT node_id, session_id, content, evidence_quote, context_brief,
                  evidence_turn_ids_json, embedding_model, embedding_dim, embedding_blob,
                  created_seq, event_time, created_at
           FROM memory_nodes
           WHERE session_id = ?
           ORDER BY created_seq DESC
-        `).all(input.sessionId) as unknown as readonly MemoryNodeRow[])
-      : (this.#db.prepare(`
+        `)
+            .all(input.sessionId) as unknown as readonly MemoryNodeRow[])
+        : (this.#db
+            .prepare(`
           SELECT node_id, session_id, content, evidence_quote, context_brief,
                  evidence_turn_ids_json, embedding_model, embedding_dim, embedding_blob,
                  created_seq, event_time, created_at
           FROM memory_nodes
           WHERE session_id = ? AND created_seq <= ?
           ORDER BY created_seq DESC
-        `).all(input.sessionId, input.maxCreatedSeq) as unknown as readonly MemoryNodeRow[]);
+        `)
+            .all(input.sessionId, input.maxCreatedSeq) as unknown as readonly MemoryNodeRow[]);
 
     if (rows.length === 0) {
       return Object.freeze({ query, mode, nodes: [] });
@@ -343,9 +359,9 @@ export class MemoryColdStore {
 
       let semanticScore: number | null = null;
       if (
-        queryEmbedded !== null
-        && row.embedding_model === queryEmbedded.model
-        && row.embedding_dim === queryEmbedded.dimensions
+        queryEmbedded !== null &&
+        row.embedding_model === queryEmbedded.model &&
+        row.embedding_dim === queryEmbedded.dimensions
       ) {
         const nodeVector = blobToFloat32(row.embedding_blob, row.embedding_dim);
         if (nodeVector !== null) {
@@ -359,9 +375,10 @@ export class MemoryColdStore {
     if (mode === "literal_fallback") {
       const matched = candidates
         .filter((item) => item.literalScore > 0)
-        .sort((left, right) =>
-          right.literalScore - left.literalScore
-          || Number(right.row.created_seq) - Number(left.row.created_seq),
+        .sort(
+          (left, right) =>
+            right.literalScore - left.literalScore ||
+            Number(right.row.created_seq) - Number(left.row.created_seq),
         )
         .slice(0, topK)
         .map((item) => this.#toRecalledNode(item.row, item.annotations, item.literalScore));
@@ -390,36 +407,35 @@ export class MemoryColdStore {
       .map((item) => {
         const sRank = semanticRanks.get(item.row.node_id);
         const lRank = literalRanks.get(item.row.node_id);
-        const rrf = (sRank === undefined ? 0 : this.#rrfSemanticWeight / (RRF_K + sRank))
-          + (lRank === undefined ? 0 : this.#rrfLiteralWeight / (RRF_K + lRank));
+        const rrf =
+          (sRank === undefined ? 0 : this.#rrfSemanticWeight / (RRF_K + sRank)) +
+          (lRank === undefined ? 0 : this.#rrfLiteralWeight / (RRF_K + lRank));
         return { ...item, rrf };
       })
       .filter((item) => item.rrf > 0)
-      .sort((left, right) =>
-        right.rrf - left.rrf
-        || (right.semanticScore ?? -1) - (left.semanticScore ?? -1)
-        || Number(right.row.created_seq) - Number(left.row.created_seq),
+      .sort(
+        (left, right) =>
+          right.rrf - left.rrf ||
+          (right.semanticScore ?? -1) - (left.semanticScore ?? -1) ||
+          Number(right.row.created_seq) - Number(left.row.created_seq),
       )
       .slice(0, topK)
       .map((item) =>
-        this.#toRecalledNode(
-          item.row,
-          item.annotations,
-          item.rrf,
-          item.semanticScore ?? undefined,
-        ),
+        this.#toRecalledNode(item.row, item.annotations, item.rrf, item.semanticScore ?? undefined),
       );
 
     return Object.freeze({ query, mode, nodes: Object.freeze(fused) });
   }
 
   #listAnnotations(nodeId: string): readonly MemoryAnnotationView[] {
-    const rows = this.#db.prepare(`
+    const rows = this.#db
+      .prepare(`
       SELECT annotation_id, session_id, target_node_id, note, source_turn_id, created_seq, created_at
       FROM memory_annotations
       WHERE target_node_id = ?
       ORDER BY created_seq ASC, rowid ASC
-    `).all(nodeId) as unknown as readonly AnnotationRow[];
+    `)
+      .all(nodeId) as unknown as readonly AnnotationRow[];
     return Object.freeze(rows.map(toAnnotationView));
   }
 
@@ -447,11 +463,15 @@ export class MemoryColdStore {
   async #tryEmbed(
     text: string,
     signal: AbortSignal | undefined,
-  ): Promise<{ readonly vector: Float32Array; readonly model: string; readonly dimensions: number } | null> {
+  ): Promise<{
+    readonly vector: Float32Array;
+    readonly model: string;
+    readonly dimensions: number;
+  } | null> {
     if (
-      this.#embedClient === undefined
-      || this.#embedClient.embed === undefined
-      || !(this.#embedClient.isEmbeddingConfigured?.() ?? false)
+      this.#embedClient === undefined ||
+      this.#embedClient.embed === undefined ||
+      !(this.#embedClient.isEmbeddingConfigured?.() ?? false)
     ) {
       return null;
     }

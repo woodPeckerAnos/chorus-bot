@@ -18,7 +18,8 @@ import {
 
 describe("preprocessForMemory", () => {
   it("完整剥离历史连发 envelope，普通编号列表保持原样", () => {
-    const wrapped = "「用户连发多条，合并处理：\n1. [[USER]] 以后叫我小林\n2. [[USER]] 我长期偏好简短回答」";
+    const wrapped =
+      "「用户连发多条，合并处理：\n1. [[USER]] 以后叫我小林\n2. [[USER]] 我长期偏好简短回答」";
     expect(preprocessForMemory(wrapped)).toMatchObject({
       ownUtterance: "以后叫我小林\n我长期偏好简短回答",
       quotedContext: "",
@@ -95,9 +96,7 @@ describe("estimateCanvasTokens (language-agnostic, zero Intl.Segmenter)", () => 
     const dir = path.dirname(fileURLToPath(import.meta.url));
     const source = readFileSync(path.join(dir, "..", "text.ts"), "utf8");
     // 剥离注释后严禁出现 Intl.Segmenter 调用
-    const codeOnly = source
-      .replace(/\/\*[\s\S]*?\*\//gu, "")
-      .replace(/\/\/.*$/gmu, "");
+    const codeOnly = source.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/\/\/.*$/gmu, "");
     expect(codeOnly).not.toContain("Segmenter");
   });
 });
@@ -113,7 +112,9 @@ describe("V2.2b truncateCanvasTextByTokens & chapterSummary guardrail (140 token
     expect(tokens).toBeGreaterThan(80);
     expect(tokens).toBeLessThanOrEqual(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS);
 
-    expect(truncateCanvasTextByTokens(summaryWithin140, DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS)).toBe(summaryWithin140);
+    expect(truncateCanvasTextByTokens(summaryWithin140, DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS)).toBe(
+      summaryWithin140,
+    );
     expect(sanitizeChapterSummary(summaryWithin140)).toBe(summaryWithin140);
     expect(sanitizeChapterSummary(summaryWithin140)).not.toMatch(/…$/u);
   });
@@ -131,8 +132,12 @@ describe("V2.2b truncateCanvasTextByTokens & chapterSummary guardrail (140 token
 
     expect(estimateCanvasTokens(overLimit)).toBeGreaterThan(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS);
     const expectedClean = `${sentence1} ${sentence2}`;
-    expect(estimateCanvasTokens(expectedClean)).toBeGreaterThanOrEqual(Math.ceil(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS * 0.65));
-    expect(estimateCanvasTokens(expectedClean)).toBeLessThanOrEqual(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS);
+    expect(estimateCanvasTokens(expectedClean)).toBeGreaterThanOrEqual(
+      Math.ceil(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS * 0.65),
+    );
+    expect(estimateCanvasTokens(expectedClean)).toBeLessThanOrEqual(
+      DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS,
+    );
 
     const truncated = truncateCanvasTextByTokens(overLimit, DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS);
     expect(truncated).toBe(expectedClean);

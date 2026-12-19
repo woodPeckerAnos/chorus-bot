@@ -38,8 +38,18 @@ const stance: StanceFrame = {
   holdTimeoutMs: 0,
   interruptCurrentSpeech: false,
   inflightActions: [
-    { actionId: "act_search_1", capId: "realtime_search", intent: "gold drivers", etaTier: "MEDIUM" },
-    { actionId: "act_image_1", capId: "creative_image_gen", intent: "golden rocket", etaTier: "LONG" },
+    {
+      actionId: "act_search_1",
+      capId: "realtime_search",
+      intent: "gold drivers",
+      etaTier: "MEDIUM",
+    },
+    {
+      actionId: "act_image_1",
+      capId: "creative_image_gen",
+      intent: "golden rocket",
+      etaTier: "LONG",
+    },
   ],
   missingCapabilities: [],
   forbidClaimingIncapacity: true,

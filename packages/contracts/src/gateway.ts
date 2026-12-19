@@ -26,9 +26,6 @@ export interface ChannelGateway {
   idlePushThresholdMs: number;
   beginUtterance(utteranceId: string, turnId: string): Promise<void>;
   pushChunk(chunk: OutboundSpeechChunk): Promise<void>;
-  abortUtterance(
-    utteranceId: string,
-    reason: string,
-  ): Promise<SpeechDeliveryResult>;
+  abortUtterance(utteranceId: string, reason: string): Promise<SpeechDeliveryResult>;
   finishUtterance(utteranceId: string): Promise<SpeechDeliveryResult>;
 }

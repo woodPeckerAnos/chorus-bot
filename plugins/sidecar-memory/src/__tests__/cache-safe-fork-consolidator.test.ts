@@ -13,7 +13,9 @@ import {
 } from "../index.js";
 
 function queryCount(db: MemoryDatabase, table: string): number {
-  const row = db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as { cnt?: number } | undefined;
+  const row = db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as
+    | { cnt?: number }
+    | undefined;
   return Number(row?.cnt ?? 0);
 }
 
@@ -25,7 +27,11 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
       {
         name: "recall_memories",
         description: "Recall archived cold-store memories",
-        inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+        inputSchema: {
+          type: "object",
+          properties: { query: { type: "string" } },
+          required: ["query"],
+        },
       },
     ];
 
@@ -54,7 +60,8 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
 
       const stablePrefix = {
         cacheableSystemPrefix: "STATIC_PERSONA_V2_2",
-        prioritySystemContext: "# Priority 最高优先硬约束（用户/系统显式钉选，严禁违背）\n1. [USER_EXPLICIT] 不吃花生",
+        prioritySystemContext:
+          "# Priority 最高优先硬约束（用户/系统显式钉选，严禁违背）\n1. [USER_EXPLICIT] 不吃花生",
         messages: [
           { role: "user" as const, content: "我喜欢喝浅烘耶加雪菲" },
           { role: "assistant" as const, content: "收到，记下你的咖啡偏好了。" },
@@ -92,10 +99,19 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
       ]);
       // 前 4 条消息严格对应 persona → priority → user → assistant，第 5 条为末尾追加的 user 整理指令
       expect(wire.messages).toHaveLength(5);
-      expect(wire.messages[0]).toEqual({ role: "system", content: stablePrefix.cacheableSystemPrefix });
-      expect(wire.messages[1]).toEqual({ role: "system", content: stablePrefix.prioritySystemContext });
+      expect(wire.messages[0]).toEqual({
+        role: "system",
+        content: stablePrefix.cacheableSystemPrefix,
+      });
+      expect(wire.messages[1]).toEqual({
+        role: "system",
+        content: stablePrefix.prioritySystemContext,
+      });
       expect(wire.messages[2]).toEqual({ role: "user", content: "我喜欢喝浅烘耶加雪菲" });
-      expect(wire.messages[3]).toEqual({ role: "assistant", content: "收到，记下你的咖啡偏好了。" });
+      expect(wire.messages[3]).toEqual({
+        role: "assistant",
+        content: "收到，记下你的咖啡偏好了。",
+      });
       expect(wire.messages[4]?.["role"]).toBe("user");
       expect(String(wire.messages[4]?.["content"] ?? "")).toContain("[meter] active_page:");
     } finally {
@@ -113,11 +129,13 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
         if (callIdx === 1) {
           // 首次主动 seal_and_fork 但 carryOverMarkdown 超过 forkCarryOverMaxTokens（80 tokens）
           return JSON.stringify({
-            canvasEdits: [{
-              op: "seal_and_fork",
-              chapterSummary: "Ch.1 涵盖早期旅行与露营准备",
-              carryOverMarkdown: "这是一个明显超过起步上限的搬家式续写草稿。".repeat(8),
-            }],
+            canvasEdits: [
+              {
+                op: "seal_and_fork",
+                chapterSummary: "Ch.1 涵盖早期旅行与露营准备",
+                carryOverMarkdown: "这是一个明显超过起步上限的搬家式续写草稿。".repeat(8),
+              },
+            ],
             referencedNodeIdsToAdd: [],
             archiveNodes: [],
             annotateNodes: [],
@@ -125,11 +143,13 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
         }
         // 第 2 次轻装精简重试收敛至起步上限以内
         return JSON.stringify({
-          canvasEdits: [{
-            op: "seal_and_fork",
-            chapterSummary: "Ch.1 涵盖早期旅行与露营准备",
-            carryOverMarkdown: "## 当前待办\n- 确认周五出发时间",
-          }],
+          canvasEdits: [
+            {
+              op: "seal_and_fork",
+              chapterSummary: "Ch.1 涵盖早期旅行与露营准备",
+              carryOverMarkdown: "## 当前待办\n- 确认周五出发时间",
+            },
+          ],
         });
       },
     });
@@ -191,12 +211,13 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
     const errors: unknown[] = [];
 
     const llm = new FakeLlmClient({
-      onStreamChat: (req) => (async function* () {
-        yield '{"canvasEdits":[';
-        controller.abort(new Error("Simulated abort during fork"));
-        req.signal?.throwIfAborted();
-        yield "]}" ;
-      })(),
+      onStreamChat: (req) =>
+        (async function* () {
+          yield '{"canvasEdits":[';
+          controller.abort(new Error("Simulated abort during fork"));
+          req.signal?.throwIfAborted();
+          yield "]}";
+        })(),
     });
 
     try {
@@ -281,11 +302,13 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
         if (callIdx === 1) {
           // 首轮主动翻页：1300 > 1000，被拦截并触发第 1 次轻装重试
           return JSON.stringify({
-            canvasEdits: [{
-              op: "seal_and_fork",
-              chapterSummary: "Ch.1 Epoch 1 进展总结",
-              carryOverMarkdown: draft1300,
-            }],
+            canvasEdits: [
+              {
+                op: "seal_and_fork",
+                chapterSummary: "Ch.1 Epoch 1 进展总结",
+                carryOverMarkdown: draft1300,
+              },
+            ],
             referencedNodeIdsToAdd: [],
             archiveNodes: [],
             annotateNodes: [],
@@ -294,20 +317,24 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
         if (callIdx === 2) {
           // 第 1 次轻装重试：1150 仍 > 1000，严守 1000 线不放行，触发第 2 次（末次）轻装重试
           return JSON.stringify({
-            canvasEdits: [{
-              op: "seal_and_fork",
-              chapterSummary: "Ch.1 Epoch 1 进展总结",
-              carryOverMarkdown: draft1150,
-            }],
+            canvasEdits: [
+              {
+                op: "seal_and_fork",
+                chapterSummary: "Ch.1 Epoch 1 进展总结",
+                carryOverMarkdown: draft1150,
+              },
+            ],
           });
         }
         // 第 2 次（末次）轻装重试：1120 落在 (1000, 1200] 兜底起步区间内，允许成功落盘零回滚
         return JSON.stringify({
-          canvasEdits: [{
-            op: "seal_and_fork",
-            chapterSummary: "Ch.1 Epoch 1 进展总结（完整吸收本段 Epoch 进展）",
-            carryOverMarkdown: draft1120,
-          }],
+          canvasEdits: [
+            {
+              op: "seal_and_fork",
+              chapterSummary: "Ch.1 Epoch 1 进展总结（完整吸收本段 Epoch 进展）",
+              carryOverMarkdown: draft1120,
+            },
+          ],
         });
       },
     });
@@ -355,15 +382,25 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
       // 且包含 V2.2b 完整连续时间跨度边界（上一章终点或 Ch.1 时当前活跃页最早日期）与 chapterSummary Token 预算说明
       expect(capturedUserFeedbacks[0]).toContain("epoch shown above has formally ended");
       expect(capturedUserFeedbacks[0]).toContain("chapterSummary");
-      expect(capturedUserFeedbacks[0]).toContain("complete continuous time span from the end of the latest entry in `archivedChapters`");
-      expect(capturedUserFeedbacks[0]).toContain("earliest date/conversation recorded on the current Active Working Canvas");
+      expect(capturedUserFeedbacks[0]).toContain(
+        "complete continuous time span from the end of the latest entry in `archivedChapters`",
+      );
+      expect(capturedUserFeedbacks[0]).toContain(
+        "earliest date/conversation recorded on the current Active Working Canvas",
+      );
       expect(capturedUserFeedbacks[0]).toContain("recommended <= 110 tokens");
-      expect(capturedUserFeedbacks[0]).toContain("do NOT need to invoke `seal_and_fork` on every epoch");
+      expect(capturedUserFeedbacks[0]).toContain(
+        "do NOT need to invoke `seal_and_fork` on every epoch",
+      );
       expect(capturedUserFeedbacks[1]).toContain("attempt 1/2");
       expect(capturedUserFeedbacks[1]).toContain("formally ended");
       expect(capturedUserFeedbacks[1]).toContain("absorbed into `chapterSummary`");
-      expect(capturedUserFeedbacks[1]).toContain("complete continuous time span from the end of the latest entry in `archivedChapters`");
-      expect(capturedUserFeedbacks[1]).toContain("earliest date/conversation recorded on the current Active Working Canvas");
+      expect(capturedUserFeedbacks[1]).toContain(
+        "complete continuous time span from the end of the latest entry in `archivedChapters`",
+      );
+      expect(capturedUserFeedbacks[1]).toContain(
+        "earliest date/conversation recorded on the current Active Working Canvas",
+      );
       expect(capturedUserFeedbacks[1]).toContain("recommended <= 110 tokens");
       expect(capturedUserFeedbacks[1]).toContain("over_by: 300 tokens");
       expect(capturedUserFeedbacks[2]).toContain("attempt 2/2");
@@ -389,15 +426,18 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
       const llm = new FakeLlmClient({
         onStreamChat: () => {
           callIdx += 1;
-          const draft = callIdx < 3
-            ? makeAsciiTokens(1400, `draft-${callIdx}`)
-            : makeAsciiTokens(finalTokens, `draft-final-${finalTokens}`);
+          const draft =
+            callIdx < 3
+              ? makeAsciiTokens(1400, `draft-${callIdx}`)
+              : makeAsciiTokens(finalTokens, `draft-final-${finalTokens}`);
           return JSON.stringify({
-            canvasEdits: [{
-              op: "seal_and_fork",
-              chapterSummary: "Ch.1 章节摘要",
-              carryOverMarkdown: draft,
-            }],
+            canvasEdits: [
+              {
+                op: "seal_and_fork",
+                chapterSummary: "Ch.1 章节摘要",
+                carryOverMarkdown: draft,
+              },
+            ],
             referencedNodeIdsToAdd: [],
             archiveNodes: [],
             annotateNodes: [],
@@ -468,11 +508,13 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
       onStructured: () => {
         structuredCalls += 1;
         return {
-          canvasEdits: [{
-            op: "seal_and_fork",
-            chapterSummary: "Ch.1 单 Session 摘要",
-            carryOverMarkdown: draft1120,
-          }],
+          canvasEdits: [
+            {
+              op: "seal_and_fork",
+              chapterSummary: "Ch.1 单 Session 摘要",
+              carryOverMarkdown: draft1120,
+            },
+          ],
           referencedNodeIdsToAdd: [],
           archiveNodes: [],
           annotateNodes: [],

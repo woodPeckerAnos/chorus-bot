@@ -18,11 +18,9 @@ if (existsSync(envPath)) {
 }
 
 // 根包未直接依赖 zod；复用仓库导出的 Schema，只保留 canvasEdits 外层结构与 replace 分支。
-const CanvasReplaceCheckSchema = AutonomousMemoryPlanSchema
-  .pick({ canvasEdits: true })
-  .extend({
-    canvasEdits: CanvasEditOpSchema.options[0].array(),
-  });
+const CanvasReplaceCheckSchema = AutonomousMemoryPlanSchema.pick({ canvasEdits: true }).extend({
+  canvasEdits: CanvasEditOpSchema.options[0].array(),
+});
 
 async function withRetry<T>(label: string, operation: () => Promise<T>, attempts = 2): Promise<T> {
   let lastError: unknown;
@@ -66,9 +64,8 @@ async function main() {
     throw new Error("isEmbeddingConfigured() 为 false，请检查 CHORUS_EMBED_API_KEY / models.yaml");
   }
   const t0 = performance.now();
-  const emb = await withRetry(
-    "embed()",
-    () => llm.embed({
+  const emb = await withRetry("embed()", () =>
+    llm.embed({
       profile: "memory_embed",
       input: ["最近迷上了浅烘耶加雪菲手冲", "明天去买点咖啡豆"],
     }),
@@ -172,14 +169,13 @@ async function main() {
   let hits = 0;
   for (const [index, task] of tasks.entries()) {
     const current = canvasMgr.getCurrentSnapshot(sessionId);
-    const plan = await withRetry(
-      `generateStructured() Round ${index + 1}`,
-      () => llm.generateStructured({
+    const plan = await withRetry(`generateStructured() Round ${index + 1}`, () =>
+      llm.generateStructured({
         profile: "sidecar_extract",
         schema: CanvasReplaceCheckSchema,
         schemaName: "canvas_replace_check",
         systemPrompt:
-          "你是画布编辑器。仅输出严格 JSON，使用 replace 操作局部修改画布：canvasEdits 中每项必须为 {\"op\":\"replace\",\"oldText\":\"...\",\"newText\":\"...\"}；oldText 必须与当前画布中的原文逐字一致（含标点与缩进），只改与变更需求直接相关的片段。",
+          '你是画布编辑器。仅输出严格 JSON，使用 replace 操作局部修改画布：canvasEdits 中每项必须为 {"op":"replace","oldText":"...","newText":"..."}；oldText 必须与当前画布中的原文逐字一致（含标点与缩进），只改与变更需求直接相关的片段。',
         messages: [
           {
             role: "user",
@@ -200,13 +196,14 @@ async function main() {
         edits: plan.canvasEdits,
       });
       if (!res.ok) {
-        const detail = res.reason === "old_text_not_found"
-          ? `missingOldText=${JSON.stringify(res.missingOldText)}`
-          : res.reason === "hard_limit_exceeded"
-            ? `tokens=${res.currentTokens}/${res.hardLimitTokens} (chars=${res.currentChars})`
-            : res.reason === "fork_carry_over_limit_exceeded"
-              ? `carryOverTokens=${res.proposedTokens}/${res.limitTokens} (overBy=${res.overByTokens})`
-              : `duplicateBy=${res.duplicateBy}, existingCh=${res.existingChapterIndex}`;
+        const detail =
+          res.reason === "old_text_not_found"
+            ? `missingOldText=${JSON.stringify(res.missingOldText)}`
+            : res.reason === "hard_limit_exceeded"
+              ? `tokens=${res.currentTokens}/${res.hardLimitTokens} (chars=${res.currentChars})`
+              : res.reason === "fork_carry_over_limit_exceeded"
+                ? `carryOverTokens=${res.proposedTokens}/${res.limitTokens} (overBy=${res.overByTokens})`
+                : `duplicateBy=${res.duplicateBy}, existingCh=${res.existingChapterIndex}`;
         console.warn(
           `Round ${index + 1}: MISS -> ${res.reason} (${detail})\n模型给出的 canvasEdits:`,
           JSON.stringify(plan.canvasEdits),
@@ -214,7 +211,9 @@ async function main() {
         continue;
       }
       if (res.changed) hits++;
-      console.log(`Round ${index + 1}: PASS (changed=${res.changed}, version=${res.snapshot.canvasVersion})`);
+      console.log(
+        `Round ${index + 1}: PASS (changed=${res.changed}, version=${res.snapshot.canvasVersion})`,
+      );
     } catch (err) {
       console.warn(
         `Round ${index + 1}: MISS ->`,

@@ -76,12 +76,7 @@ describe("turn latency trace", () => {
     releaseFirst();
     await expect(firstResult).resolves.toBe("turn-1");
 
-    expect(order).toEqual([
-      "turn-1:start",
-      "turn-2:start",
-      "turn-2:end",
-      "turn-1:end",
-    ]);
+    expect(order).toEqual(["turn-1:start", "turn-2:start", "turn-2:end", "turn-1:end"]);
     expect(getCurrentTurnTrace()).toBeUndefined();
   });
 

@@ -1,7 +1,4 @@
-import {
-  getCurrentTurnTrace,
-  type TurnLatencyTrace,
-} from "@chorus-bot/contracts";
+import { getCurrentTurnTrace, type TurnLatencyTrace } from "@chorus-bot/contracts";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { describe, expect, it } from "vitest";
 import { ttftBucket } from "../benchmark/src/metrics.js";

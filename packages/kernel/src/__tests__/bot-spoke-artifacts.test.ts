@@ -13,9 +13,15 @@ function createKernel() {
     eventLog,
     mindStates,
     registry,
-    step0: { decide: async () => { throw new Error("本测试不调用 Step0"); } },
+    step0: {
+      decide: async () => {
+        throw new Error("本测试不调用 Step0");
+      },
+    },
     orchestrator: {
-      spawnAction: async () => { throw new Error("本测试不调用慢核"); },
+      spawnAction: async () => {
+        throw new Error("本测试不调用慢核");
+      },
       cancelActions: async () => undefined,
     },
     sink: {
@@ -39,10 +45,13 @@ function spark(overrides: Partial<SparkItem> & { sparkId: string }): SparkItem {
 async function botSpokeEvents(
   eventLog: MemoryEventLog,
   sessionId: string,
-): Promise<readonly Extract<Awaited<ReturnType<MemoryEventLog["replay"]>>[number], { type: "BOT_SPOKE" }>[]> {
+): Promise<
+  readonly Extract<Awaited<ReturnType<MemoryEventLog["replay"]>>[number], { type: "BOT_SPOKE" }>[]
+> {
   const events = await eventLog.replay(sessionId);
-  return events.filter((event): event is Extract<typeof event, { type: "BOT_SPOKE" }> =>
-    event.type === "BOT_SPOKE");
+  return events.filter(
+    (event): event is Extract<typeof event, { type: "BOT_SPOKE" }> => event.type === "BOT_SPOKE",
+  );
 }
 
 describe("SilentKernel BOT_SPOKE 固化 artifactUrls", () => {
@@ -67,7 +76,15 @@ describe("SilentKernel BOT_SPOKE 固化 artifactUrls", () => {
       turnId: "turn-1",
       actualSpokenText: "插画好了，给你看看。",
       wasInterrupted: false,
-      consumedSparkIds: ["spark-1", "spark-2", "spark-3", "spark-4", "spark-5", "spark-6", "spark-7"],
+      consumedSparkIds: [
+        "spark-1",
+        "spark-2",
+        "spark-3",
+        "spark-4",
+        "spark-5",
+        "spark-6",
+        "spark-7",
+      ],
     });
 
     const spoken = await botSpokeEvents(eventLog, sessionId);

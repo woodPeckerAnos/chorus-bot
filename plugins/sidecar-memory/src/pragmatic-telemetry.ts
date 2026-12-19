@@ -7,9 +7,34 @@ const MAX_CUE_KEYS = 24;
 const MAX_STORED_EVENTS = 128;
 
 const CUE_STOP_WORDS = new Set([
-  "记忆", "画布", "摘要", "记录", "备注", "说明", "其他", "当前", "最近", "信息",
-  "偏好", "习惯", "事实", "约束", "规则", "背景", "事项", "主题", "内容", "细节",
-  "user", "bot", "note", "notes", "summary", "context", "info", "other",
+  "记忆",
+  "画布",
+  "摘要",
+  "记录",
+  "备注",
+  "说明",
+  "其他",
+  "当前",
+  "最近",
+  "信息",
+  "偏好",
+  "习惯",
+  "事实",
+  "约束",
+  "规则",
+  "背景",
+  "事项",
+  "主题",
+  "内容",
+  "细节",
+  "user",
+  "bot",
+  "note",
+  "notes",
+  "summary",
+  "context",
+  "info",
+  "other",
 ]);
 
 interface MentionEvent {
@@ -33,11 +58,11 @@ function parseMentionEvents(json: string): MentionEvent[] {
     const events: MentionEvent[] = [];
     for (const item of parsed) {
       if (
-        typeof item === "object"
-        && item !== null
-        && typeof (item as Record<string, unknown>)["ts"] === "number"
-        && ((item as Record<string, unknown>)["by"] === "user"
-          || (item as Record<string, unknown>)["by"] === "bot")
+        typeof item === "object" &&
+        item !== null &&
+        typeof (item as Record<string, unknown>)["ts"] === "number" &&
+        ((item as Record<string, unknown>)["by"] === "user" ||
+          (item as Record<string, unknown>)["by"] === "bot")
       ) {
         events.push({
           ts: (item as Record<string, unknown>)["ts"] as number,
@@ -154,14 +179,17 @@ export class PragmaticTelemetryTracker {
         const botMentioned = containsCue(input.actualBotSpokenText, cueKey);
         if (!userMentioned && !botMentioned) continue;
 
-        const existing = this.#db.prepare(`
+        const existing = this.#db
+          .prepare(`
           SELECT session_id, cue_key, last_mentioned_at, last_mentioned_seq, last_initiated_by, mention_timestamps_json
           FROM memory_pragmatics
           WHERE session_id = ? AND cue_key = ?
-        `).get(input.sessionId, cueKey) as unknown as PragmaticRow | undefined;
+        `)
+          .get(input.sessionId, cueKey) as unknown as PragmaticRow | undefined;
 
-        const events = (existing === undefined ? [] : parseMentionEvents(existing.mention_timestamps_json))
-          .filter((event) => event.ts >= cutoff7d);
+        const events = (
+          existing === undefined ? [] : parseMentionEvents(existing.mention_timestamps_json)
+        ).filter((event) => event.ts >= cutoff7d);
 
         if (userMentioned) events.push({ ts: nowMs, by: "user" });
         if (botMentioned) events.push({ ts: nowMs, by: "bot" });
@@ -170,7 +198,8 @@ export class PragmaticTelemetryTracker {
         const initiatedBy: "user" | "bot" = userMentioned ? "user" : "bot";
         const trimmed = events.slice(-MAX_STORED_EVENTS);
 
-        this.#db.prepare(`
+        this.#db
+          .prepare(`
           INSERT INTO memory_pragmatics (
             session_id, cue_key, last_mentioned_at, last_mentioned_seq, last_initiated_by, mention_timestamps_json
           ) VALUES (?, ?, ?, ?, ?, ?)
@@ -179,14 +208,8 @@ export class PragmaticTelemetryTracker {
             last_mentioned_seq = excluded.last_mentioned_seq,
             last_initiated_by = excluded.last_initiated_by,
             mention_timestamps_json = excluded.mention_timestamps_json
-        `).run(
-          input.sessionId,
-          cueKey,
-          nowIso,
-          input.seq,
-          initiatedBy,
-          JSON.stringify(trimmed),
-        );
+        `)
+          .run(input.sessionId, cueKey, nowIso, input.seq, initiatedBy, JSON.stringify(trimmed));
       }
     });
 
@@ -208,14 +231,18 @@ export class PragmaticTelemetryTracker {
 
     const items: PragmaticTelemetryItem[] = [];
     for (const cueKey of cueKeys) {
-      const row = this.#db.prepare(`
+      const row = this.#db
+        .prepare(`
         SELECT session_id, cue_key, last_mentioned_at, last_mentioned_seq, last_initiated_by, mention_timestamps_json
         FROM memory_pragmatics
         WHERE session_id = ? AND cue_key = ?
-      `).get(sessionId, cueKey) as unknown as PragmaticRow | undefined;
+      `)
+        .get(sessionId, cueKey) as unknown as PragmaticRow | undefined;
 
       if (row === undefined) continue;
-      const events7d = parseMentionEvents(row.mention_timestamps_json).filter((event) => event.ts >= cutoff7d);
+      const events7d = parseMentionEvents(row.mention_timestamps_json).filter(
+        (event) => event.ts >= cutoff7d,
+      );
       if (events7d.length === 0) continue;
 
       let mentionsInLast3h = 0;
@@ -227,14 +254,16 @@ export class PragmaticTelemetryTracker {
         }
       }
 
-      items.push(Object.freeze({
-        cueKey,
-        mentionsInLast3h,
-        botMentionsInLast3h,
-        mentionsInLast7d: events7d.length,
-        ...(row.last_mentioned_at !== null ? { lastMentionedAt: row.last_mentioned_at } : {}),
-        ...(row.last_initiated_by !== null ? { lastInitiatedBy: row.last_initiated_by } : {}),
-      }));
+      items.push(
+        Object.freeze({
+          cueKey,
+          mentionsInLast3h,
+          botMentionsInLast3h,
+          mentionsInLast7d: events7d.length,
+          ...(row.last_mentioned_at !== null ? { lastMentionedAt: row.last_mentioned_at } : {}),
+          ...(row.last_initiated_by !== null ? { lastInitiatedBy: row.last_initiated_by } : {}),
+        }),
+      );
     }
 
     return Object.freeze(items);

@@ -1,5 +1,10 @@
 import type { Posture } from "@chorus-bot/contracts";
-import type { BenchmarkMessage, BenchmarkScenario, TurnExpectation, WorkerProfile } from "./schema.js";
+import type {
+  BenchmarkMessage,
+  BenchmarkScenario,
+  TurnExpectation,
+  WorkerProfile,
+} from "./schema.js";
 
 export interface ReplayItem {
   readonly kind: "HANDLE" | "IGNORE" | "CONTEXT";
@@ -24,11 +29,16 @@ export function replayDelay(
  * 默认一消息一 Turn。开启聚合时，仅合并相邻、同发送者、间隔不超窗口的 HANDLE
  * 消息；最后一个分片到达后再等待一个完整防抖窗，IGNORE/上下文消息会切断分组。
  */
-export function buildReplayItems(scenario: BenchmarkScenario, coalesceMs: number): readonly ReplayItem[] {
-  if (!Number.isFinite(coalesceMs) || coalesceMs < 0) throw new RangeError("coalesceMs 必须是非负有限数");
+export function buildReplayItems(
+  scenario: BenchmarkScenario,
+  coalesceMs: number,
+): readonly ReplayItem[] {
+  if (!Number.isFinite(coalesceMs) || coalesceMs < 0)
+    throw new RangeError("coalesceMs 必须是非负有限数");
   const expectations = new Map(scenario.expectations.map((item) => [item.messageId, item]));
   const firstTimestamp = Date.parse(scenario.messages[0]?.timestamp ?? "");
-  if (!Number.isFinite(firstTimestamp)) throw new Error(`场景 ${scenario.scenarioId} 没有有效首条消息`);
+  if (!Number.isFinite(firstTimestamp))
+    throw new Error(`场景 ${scenario.scenarioId} 没有有效首条消息`);
   const original: ReplayItem[] = scenario.messages.map((message) => {
     const offsetMs = Date.parse(message.timestamp) - firstTimestamp;
     if (message.senderRole !== "target") return { kind: "CONTEXT", offsetMs, messages: [message] };
@@ -58,7 +68,9 @@ export function buildReplayItems(scenario: BenchmarkScenario, coalesceMs: number
         expectation: merged,
       };
     } else {
-      grouped.push(item.kind === "HANDLE" ? { ...item, offsetMs: item.offsetMs + coalesceMs } : item);
+      grouped.push(
+        item.kind === "HANDLE" ? { ...item, offsetMs: item.offsetMs + coalesceMs } : item,
+      );
     }
   }
   return grouped
@@ -68,11 +80,19 @@ export function buildReplayItems(scenario: BenchmarkScenario, coalesceMs: number
 }
 
 export function logicalTurnText(messages: readonly BenchmarkMessage[]): string {
-  return messages.map((message) => message.text.trim()).filter((text) => text.length > 0).join("\n");
+  return messages
+    .map((message) => message.text.trim())
+    .filter((text) => text.length > 0)
+    .join("\n");
 }
 
 const POSTURE_PRIORITY: Readonly<Record<Posture, number>> = { DIRECT: 1, HOLD: 2, BRIDGE: 3 };
-const PROFILE_PRIORITY: Readonly<Record<WorkerProfile, number>> = { FAST: 1, MEDIUM: 2, LONG: 3, TIMEOUT: 4 };
+const PROFILE_PRIORITY: Readonly<Record<WorkerProfile, number>> = {
+  FAST: 1,
+  MEDIUM: 2,
+  LONG: 3,
+  TIMEOUT: 4,
+};
 
 /**
  * 聚合后的逻辑 Turn 只有一个姿态/工具期望。规则固定如下，单分片时是恒等映射：
@@ -85,15 +105,22 @@ export function mergeTurnExpectations(expectations: readonly TurnExpectation[]):
   const first = expectations[0];
   if (first === undefined) throw new Error("至少需要一个标签才能合并");
   if (expectations.length === 1) return first;
-  const postures = expectations.map((item) => item.posture).filter(isPosture)
+  const postures = expectations
+    .map((item) => item.posture)
+    .filter(isPosture)
     .sort((left, right) => POSTURE_PRIORITY[right] - POSTURE_PRIORITY[left]);
   const required = expectations.filter((item) => item.tool === "REQUIRED");
-  const tool = required.length > 0
-    ? "REQUIRED"
-    : expectations.some((item) => item.tool === "OPTIONAL") ? "OPTIONAL" : "FORBIDDEN";
+  const tool =
+    required.length > 0
+      ? "REQUIRED"
+      : expectations.some((item) => item.tool === "OPTIONAL")
+        ? "OPTIONAL"
+        : "FORBIDDEN";
   const capabilityIds = [...new Set(required.flatMap((item) => item.capabilityIds ?? []))];
   const profileSource = required.length > 0 ? required : expectations;
-  const profiles = profileSource.map((item) => item.workerProfile).filter(isProfile)
+  const profiles = profileSource
+    .map((item) => item.workerProfile)
+    .filter(isProfile)
     .sort((left, right) => PROFILE_PRIORITY[right] - PROFILE_PRIORITY[left]);
   const notes = [...new Set(expectations.map((item) => item.note).filter(isString))];
   return {
@@ -135,7 +162,8 @@ function isString(value: string | undefined): value is string {
  */
 export function shouldDispatchToKernel(message: BenchmarkMessage): boolean {
   if (message.address === "group_unaddressed") return false;
-  if (message.kind === "image" || message.kind === "sticker" || message.kind === "system") return false;
+  if (message.kind === "image" || message.kind === "sticker" || message.kind === "system")
+    return false;
   const lines = message.text.split(/\r?\n/u);
   const ownText = /^\[(?:引用|转发消息)\]/u.test(lines[0]?.trim() ?? "")
     ? lines.slice(1).join("\n")
@@ -147,7 +175,11 @@ export function shouldDispatchToKernel(message: BenchmarkMessage): boolean {
   return actionableText.length > 0;
 }
 
-function canCoalesce(previous: ReplayItem | undefined, next: ReplayItem, coalesceMs: number): boolean {
+function canCoalesce(
+  previous: ReplayItem | undefined,
+  next: ReplayItem,
+  coalesceMs: number,
+): boolean {
   if (previous?.kind !== "HANDLE" || next.kind !== "HANDLE") return false;
   const previousMessage = previous.messages.at(-1);
   const nextMessage = next.messages[0];

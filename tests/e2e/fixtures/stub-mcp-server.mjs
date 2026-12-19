@@ -22,9 +22,10 @@ const ALL_TOOLS = [
 
 const delayMs = Number(process.env["STUB_MCP_DELAY_MS"] ?? "0");
 const toolOverride = process.env["STUB_MCP_TOOLS"];
-const tools = toolOverride === undefined
-  ? ALL_TOOLS
-  : ALL_TOOLS.filter((tool) => toolOverride.split(",").includes(tool.name));
+const tools =
+  toolOverride === undefined
+    ? ALL_TOOLS
+    : ALL_TOOLS.filter((tool) => toolOverride.split(",").includes(tool.name));
 
 function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -77,7 +78,11 @@ reader.on("line", (line) => {
       send({
         jsonrpc: "2.0",
         id: message.id,
-        result: { content: [{ type: "text", text: `检索结果：${String(message.params?.arguments?.query ?? "")}` }] },
+        result: {
+          content: [
+            { type: "text", text: `检索结果：${String(message.params?.arguments?.query ?? "")}` },
+          ],
+        },
       });
     };
     if (delayMs > 0) setTimeout(respond, delayMs);

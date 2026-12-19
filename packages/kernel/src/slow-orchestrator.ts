@@ -42,7 +42,11 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
   }): Promise<void> {
     const { action, onWorkerUpdate } = params;
     const spec = this.registry.getSpec(action.capId);
-    const plan: ActivePlan = { controller: new AbortController(), capId: action.capId, cancelled: false };
+    const plan: ActivePlan = {
+      controller: new AbortController(),
+      capId: action.capId,
+      cancelled: false,
+    };
     this.plans.set(action.actionId, plan);
 
     try {
@@ -85,9 +89,10 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
         this.assertToolAllowed(spec, call.name);
         const isFinal = index === response.toolCalls.length - 1;
         // memory_recall 属于会话作用域内检索：若模型未显式填写 sessionId，由编排层自动补齐当前会话。
-        const effectiveArgs = action.capId === "memory_recall" && typeof call.arguments["sessionId"] !== "string"
-          ? { ...call.arguments, sessionId: params.sessionId }
-          : call.arguments;
+        const effectiveArgs =
+          action.capId === "memory_recall" && typeof call.arguments["sessionId"] !== "string"
+            ? { ...call.arguments, sessionId: params.sessionId }
+            : call.arguments;
         const update = await this.runOneTool({
           sessionId: params.sessionId,
           actionId: action.actionId,
@@ -133,16 +138,18 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
   }
 
   public async cancelActions(actionIds: readonly string[], reason: string): Promise<void> {
-    await Promise.all(actionIds.map(async (actionId) => {
-      const plan = this.plans.get(actionId);
-      if (plan !== undefined) {
-        // 先打取消标记再 abort：即使底层 MCP 忽略 AbortSignal，后续步骤与迟到回执
-        // 也不会继续进入内核。WorkerPool 另有墓碑，构成双重防护。
-        plan.cancelled = true;
-        plan.controller.abort(reason);
-      }
-      await this.workers.cancel(actionId, reason);
-    }));
+    await Promise.all(
+      actionIds.map(async (actionId) => {
+        const plan = this.plans.get(actionId);
+        if (plan !== undefined) {
+          // 先打取消标记再 abort：即使底层 MCP 忽略 AbortSignal，后续步骤与迟到回执
+          // 也不会继续进入内核。WorkerPool 另有墓碑，构成双重防护。
+          plan.cancelled = true;
+          plan.controller.abort(reason);
+        }
+        await this.workers.cancel(actionId, reason);
+      }),
+    );
   }
 
   private async loadSchemas(
@@ -153,7 +160,9 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
     const cached = this.schemaCache.get(spec.capId);
     if (cached !== undefined) return cached;
 
-    const loading = this.registry.getExecutor(spec.capId).listToolSchemas(spec, signal)
+    const loading = this.registry
+      .getExecutor(spec.capId)
+      .listToolSchemas(spec, signal)
       .then((schemas) => schemas.filter((schema) => allowed.has(schema.name)));
     this.schemaCache.set(spec.capId, loading);
     try {
@@ -183,12 +192,13 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
         plan.controller.signal.removeEventListener("abort", onAbort);
         resolve(update);
       };
-      const onAbort = (): void => finish({
-        actionId: params.actionId,
-        capId: params.spec.capId,
-        status: "CANCELLED",
-        summary: String(plan.controller.signal.reason ?? "动作已取消。"),
-      });
+      const onAbort = (): void =>
+        finish({
+          actionId: params.actionId,
+          capId: params.spec.capId,
+          status: "CANCELLED",
+          summary: String(plan.controller.signal.reason ?? "动作已取消。"),
+        });
       plan.controller.signal.addEventListener("abort", onAbort, { once: true });
 
       try {
@@ -233,6 +243,8 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError"
-    || error instanceof Error && error.name === "AbortError";
+  return (
+    (error instanceof DOMException && error.name === "AbortError") ||
+    (error instanceof Error && error.name === "AbortError")
+  );
 }

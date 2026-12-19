@@ -14,39 +14,66 @@ const scenario: BenchmarkScenario = {
   description: "3.5 秒中查必须先 HOLD 降级，再补发受控事实",
   messages: [
     {
-      id: "query", timestamp: "2026-01-01T00:00:00.000Z", deltaMs: 0,
-      senderId: "u1", senderRole: "target", kind: "text", text: "最近那个新游戏风评咋样", address: "private",
+      id: "query",
+      timestamp: "2026-01-01T00:00:00.000Z",
+      deltaMs: 0,
+      senderId: "u1",
+      senderRole: "target",
+      kind: "text",
+      text: "最近那个新游戏风评咋样",
+      address: "private",
     },
     {
-      id: "old-bot", timestamp: "2026-01-01T00:00:00.010Z", deltaMs: 10,
-      senderId: "bot", senderRole: "bot", kind: "text", text: "历史回复不参与本轮生成", address: "private",
+      id: "old-bot",
+      timestamp: "2026-01-01T00:00:00.010Z",
+      deltaMs: 10,
+      senderId: "bot",
+      senderRole: "bot",
+      kind: "text",
+      text: "历史回复不参与本轮生成",
+      address: "private",
     },
   ],
-  expectations: [{
-    messageId: "query", handling: "HANDLE", posture: "HOLD", tool: "REQUIRED",
-    capabilityIds: ["realtime_search"], workerProfile: "MEDIUM",
-  }],
+  expectations: [
+    {
+      messageId: "query",
+      handling: "HANDLE",
+      posture: "HOLD",
+      tool: "REQUIRED",
+      capabilityIds: ["realtime_search"],
+      workerProfile: "MEDIUM",
+    },
+  ],
 };
 
 describe("HOLD 时间轴回放", () => {
   it("1800ms 降级一次，3.5s DONE 后补发 DIRECT", async () => {
     const run = await replayScenario(scenario, {
       configuration: {
-        llmMode: "annotated", workerMode: "controlled", coalesceMs: 0,
-        longGapThresholdMs: 30_000, compressedGapMs: 20_000, idlePushThresholdMs: 15_000,
+        llmMode: "annotated",
+        workerMode: "controlled",
+        coalesceMs: 0,
+        longGapThresholdMs: 30_000,
+        compressedGapMs: 20_000,
+        idlePushThresholdMs: 15_000,
         idleTickIntervalMs: 1_000,
       },
       settleTimeoutMs: 6000,
     });
     expect(run.errors).toEqual([]);
-    const talkerPostures = run.timeline.filter((event) => event.type === "TALKER_STARTED")
-      .map((event) => (event.payload?.["stance"] as { posture?: string }).posture);
+    const talkerPostures = run.timeline
+      .filter((event) => event.type === "TALKER_STARTED")
+      .map((event) => (event.payload?.["stance"] as { posture?: string } | undefined)?.posture);
     expect(talkerPostures).toEqual(["BRIDGE", "DIRECT"]);
-    const botTexts = run.domainEvents.filter((event) => event.type === "BOT_SPOKE")
-      .map((event) => event.type === "BOT_SPOKE" ? event.actualSpokenText : "");
+    const botTexts = run.domainEvents
+      .filter((event) => event.type === "BOT_SPOKE")
+      .map((event) => (event.type === "BOT_SPOKE" ? event.actualSpokenText : ""));
     expect(botTexts.join("\n")).toContain("受控检索结果");
-    const bridge = run.timeline.find((event) => event.type === "TALKER_STARTED"
-      && (event.payload?.["stance"] as { posture?: string }).posture === "BRIDGE");
+    const bridge = run.timeline.find(
+      (event) =>
+        event.type === "TALKER_STARTED" &&
+        (event.payload?.["stance"] as { posture?: string } | undefined)?.posture === "BRIDGE",
+    );
     expect(bridge?.tMs).toBeGreaterThanOrEqual(1750);
     expect(bridge?.tMs).toBeLessThan(2600);
   }, 8000);
@@ -56,8 +83,12 @@ describe("HOLD 时间轴回放", () => {
     if (probe === undefined) throw new Error("HOLD probe missing");
     const run = await replayScenario(probe, {
       configuration: {
-        llmMode: "annotated", workerMode: "controlled", coalesceMs: 0,
-        longGapThresholdMs: 30_000, compressedGapMs: 20_000, idlePushThresholdMs: 15_000,
+        llmMode: "annotated",
+        workerMode: "controlled",
+        coalesceMs: 0,
+        longGapThresholdMs: 30_000,
+        compressedGapMs: 20_000,
+        idlePushThresholdMs: 15_000,
         idleTickIntervalMs: 1_000,
       },
       settleTimeoutMs: 8_000,

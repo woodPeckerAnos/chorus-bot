@@ -1,3 +1,6 @@
+/**
+ * `@chorus-bot/speech` 公共入口：统一导出 SpeechGate、Talker 与输出守卫实现。
+ */
 export * from "./speech-gate.js";
 export * from "./talker.js";
 export * from "./output-gate/output-guard.js";

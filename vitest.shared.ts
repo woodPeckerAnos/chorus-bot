@@ -12,14 +12,29 @@ export default defineConfig({
       { find: /^@chorus-bot\/contracts$/, replacement: source("contracts") },
       { find: /^@chorus-bot\/llm$/, replacement: source("llm") },
       { find: /^@chorus-bot\/store$/, replacement: source("store") },
-      { find: /^@chorus-bot\/capabilities\/testing$/, replacement: `${root}packages/capabilities/src/testing.ts` },
+      {
+        find: /^@chorus-bot\/capabilities\/testing$/,
+        replacement: `${root}packages/capabilities/src/testing.ts`,
+      },
       { find: /^@chorus-bot\/capabilities$/, replacement: source("capabilities") },
       { find: /^@chorus-bot\/kernel$/, replacement: source("kernel") },
-      { find: /^@chorus-bot\/speech\/testing$/, replacement: `${root}packages/speech/src/testing.ts` },
+      {
+        find: /^@chorus-bot\/speech\/testing$/,
+        replacement: `${root}packages/speech/src/testing.ts`,
+      },
       { find: /^@chorus-bot\/speech$/, replacement: source("speech") },
-      { find: /^@chorus-bot\/plugin-memory$/, replacement: `${root}plugins/sidecar-memory/src/index.ts` },
-      { find: /^@chorus-bot\/plugin-emotion$/, replacement: `${root}plugins/sidecar-emotion/src/index.ts` },
-      { find: /^@chorus-bot\/plugin-trigger$/, replacement: `${root}plugins/trigger-scheduler/src/index.ts` },
+      {
+        find: /^@chorus-bot\/plugin-memory$/,
+        replacement: `${root}plugins/sidecar-memory/src/index.ts`,
+      },
+      {
+        find: /^@chorus-bot\/plugin-emotion$/,
+        replacement: `${root}plugins/sidecar-emotion/src/index.ts`,
+      },
+      {
+        find: /^@chorus-bot\/plugin-trigger$/,
+        replacement: `${root}plugins/trigger-scheduler/src/index.ts`,
+      },
     ],
   },
   test: {

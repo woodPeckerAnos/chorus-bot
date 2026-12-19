@@ -333,10 +333,7 @@ export function openChorusDatabase(databasePath: string): SqliteDatabase {
  * 建表 DDL。PRAGMA 不支持参数绑定，表名只能拼接，因此调用方必须传入
  * 编译期常量表名，绝不能把外部输入塞进来。
  */
-export function readTableColumnNames(
-  database: SqliteDatabase,
-  table: string,
-): readonly string[] {
+export function readTableColumnNames(database: SqliteDatabase, table: string): readonly string[] {
   const rows = database.prepare(`PRAGMA table_info(${table});`).all();
   return rows.map((row) => String(row.name));
 }

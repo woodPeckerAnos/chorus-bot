@@ -6,7 +6,12 @@ import { FakeLlmClient, type ModelProfile, type StreamChatRequest } from "@choru
 import { LlmConfigError, type ResolvedProfile } from "../model-router.js";
 import { ReloadableModelRouter, type RouterSnapshot } from "../reloadable-router.js";
 
-const PROFILES: readonly ModelProfile[] = ["step0_fast", "slow_planner", "talker_chat", "sidecar_extract"];
+const PROFILES: readonly ModelProfile[] = [
+  "step0_fast",
+  "slow_planner",
+  "talker_chat",
+  "sidecar_extract",
+];
 
 const REQUEST: StreamChatRequest = {
   profile: "talker_chat",
