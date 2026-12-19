@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  CanvasEditOpSchema,
   MemoryAnnotationViewSchema,
   MemoryRecallPayloadSchema,
   MindStateSchema,
   PragmaticTelemetryItemSchema,
   PriorityDirectiveSchema,
   RecalledMemoryNodeSchema,
+  WorkingCanvasChapterSchema,
   WorkingCanvasProjectionSchema,
 } from "../index.js";
 
@@ -86,5 +88,50 @@ describe("V2 memory contracts", () => {
     expect(v1Parsed.priorityDirectives).toEqual([]);
     expect(v1Parsed.workingCanvas).toBeUndefined();
     expect(v1Parsed.pragmaticTelemetry).toEqual([]);
+  });
+
+  it("parses CanvasEditOpSchema including seal_and_fork and WorkingCanvasChapterSchema", () => {
+    const now = "2026-12-19T00:00:00.000Z";
+    const forkOp = CanvasEditOpSchema.parse({
+      op: "seal_and_fork",
+      chapterSummary: "Jan-Mar 2022: Initial setup and pottery class.",
+      carryOverMarkdown: "- Active Page 2: Preparing for autumn marathon.",
+    });
+    expect(forkOp.op).toBe("seal_and_fork");
+
+    // 空 chapterSummary 必须被拒绝
+    expect(() => CanvasEditOpSchema.parse({
+      op: "seal_and_fork",
+      chapterSummary: "   ",
+      carryOverMarkdown: "next page",
+    })).toThrow();
+
+    const chapter = WorkingCanvasChapterSchema.parse({
+      id: 1,
+      sessionId: "s-1",
+      chapterIndex: 1,
+      summary: "Jan-Mar 2022: Initial setup.",
+      archivedMarkdown: "- Full page 1 notes",
+      sourceSnapshotVersion: 4,
+      estimatedTokens: 850,
+      createdAt: now,
+    });
+    expect(chapter.chapterIndex).toBe(1);
+
+    const canvas = WorkingCanvasProjectionSchema.parse({
+      canvasVersion: 5,
+      sha256Hash: "deadbeef",
+      contentMarkdown: "## Archived Chapters (Cold Store Index)\n- [Ch.1] Jan-Mar 2022\n\n## Active Working Canvas (Page 2)\n- Active",
+      charCount: 112,
+      hardLimitChars: 8000,
+      estimatedTokens: 32,
+      activePageTokens: 8,
+      archivedChapterCount: 1,
+      hardLimitTokens: 2000,
+      referencedNodeIds: ["n1"],
+      updatedAt: now,
+    });
+    expect(canvas.archivedChapterCount).toBe(1);
+    expect(canvas.activePageTokens).toBe(8);
   });
 });
