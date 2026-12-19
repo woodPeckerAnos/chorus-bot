@@ -51,6 +51,8 @@ export interface LocomoCliArgs {
   readonly dataPath?: string;
   readonly runs: readonly BenchmarkRunId[];
   readonly conversations?: string;
+  /** 逗号分隔的目标 sample_id 白名单（如 `conv-42,conv-47`），优先级高于 `--conversations`。 */
+  readonly sampleIds?: string;
   readonly consolidateMode: ConsolidateMode;
   readonly resume: boolean;
   readonly dualJudge: boolean;
@@ -67,6 +69,7 @@ export function parseLocomoCliArgs(argv: readonly string[]): LocomoCliArgs {
   let dataPath: string | undefined;
   let runs: BenchmarkRunId[] = ["0", "A", "B"];
   let conversations: string | undefined;
+  let sampleIds: string | undefined;
   let consolidateMode: ConsolidateMode = "session";
   let resume = false;
   let dualJudge = false;
@@ -90,6 +93,7 @@ export function parseLocomoCliArgs(argv: readonly string[]): LocomoCliArgs {
         "  --data <path>                 LoCoMo 数据集路径（默认 data/locomo10.json 或 LOCOMO_DATA_PATH）",
         "  --runs 0,A,B                  要运行的对照组（默认 0,A,B）",
         "  --conversations <N|ids>       前 N 段对话（如 2 跑 Pilot）或逗号分隔 sample_id 列表",
+        "  --sample-ids <ids>            逗号分隔的精确 sample_id 白名单（例如 conv-42,conv-47）",
         "  --consolidate session|turn    画布整理粒度：session（默认）或 turn（every_n_turns）",
         "  --resume                      启用 SQLite 建库与每对话 QA 产物断点续跑",
         "  --dual-judge                  启用异构第二裁判对分层抽样 200 题交叉盲评（需配置 LOCOMO_SECONDARY_JUDGE_*）",
@@ -114,6 +118,9 @@ export function parseLocomoCliArgs(argv: readonly string[]): LocomoCliArgs {
       i += 1;
     } else if (arg === "--conversations" && next !== undefined) {
       conversations = next;
+      i += 1;
+    } else if (arg === "--sample-ids" && next !== undefined) {
+      sampleIds = next;
       i += 1;
     } else if (arg === "--consolidate" && next !== undefined) {
       const v = next.trim().toLowerCase();
@@ -156,6 +163,7 @@ export function parseLocomoCliArgs(argv: readonly string[]): LocomoCliArgs {
     ...(dataPath !== undefined ? { dataPath } : {}),
     runs,
     ...(conversations !== undefined ? { conversations } : {}),
+    ...(sampleIds !== undefined ? { sampleIds } : {}),
     consolidateMode,
     resume,
     dualJudge,
@@ -346,7 +354,7 @@ async function main(): Promise<void> {
     throw error;
   }
 
-  const selectedSamples = selectConversations(dataset.samples, args.conversations);
+  const selectedSamples = selectConversations(dataset.samples, args.sampleIds ?? args.conversations);
   const pricingTable = loadPricingTable(args.pricingPath);
   const ledger = new CostLedger();
   const live = await createTrackedLiveRouter(ledger);
@@ -407,7 +415,7 @@ async function main(): Promise<void> {
         verifiedEmbedModel = dbHandle.summary.embedModel;
       }
       console.log(
-        `[locomo] 建库完成：coldWindows=${dbHandle.summary.coldWindowCount} (cache=${dbHandle.summary.coldIngestedFromCache}), canvasCache=${dbHandle.summary.canvasIngestedFromCache}, finalCanvasChars=${dbHandle.summary.v2CanvasStats?.finalCanvasChars ?? 0}`,
+        `[locomo] 建库完成：coldWindows=${dbHandle.summary.coldWindowCount} (cache=${dbHandle.summary.coldIngestedFromCache}), canvasCache=${dbHandle.summary.canvasIngestedFromCache}, finalCanvasChars=${dbHandle.summary.v2CanvasStats?.finalCanvasChars ?? 0}, chapters=${dbHandle.summary.v2CanvasStats?.chapterCount ?? 0} (voluntary=${dbHandle.summary.v2CanvasStats?.voluntaryForkCount ?? 0}, safetyValve=${dbHandle.summary.v2CanvasStats?.safetyValveForkCount ?? 0}), rollbacks=${dbHandle.summary.v2CanvasStats?.hardLimitRollbackCount ?? 0}`,
       );
     }
 

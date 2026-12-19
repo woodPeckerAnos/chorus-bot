@@ -137,6 +137,9 @@ export function buildReportFromArtifacts(options: BuildReportOptions): LocomoBen
       const totalStable = canvasStatsList.reduce((sum, s) => sum + s.sha256StableCount, 0);
       const safetyValveRetryCount = canvasStatsList.reduce((sum, s) => sum + (s.safetyValveRetryCount ?? 0), 0);
       const safetyValveRescuedCount = canvasStatsList.reduce((sum, s) => sum + (s.safetyValveRescuedCount ?? 0), 0);
+      const chapterCount = canvasStatsList.reduce((sum, s) => sum + (s.chapterCount ?? 0), 0);
+      const voluntaryForkCount = canvasStatsList.reduce((sum, s) => sum + (s.voluntaryForkCount ?? 0), 0);
+      const safetyValveForkCount = canvasStatsList.reduce((sum, s) => sum + (s.safetyValveForkCount ?? 0), 0);
       const outcomeBreakdown = Object.freeze({
         applied: canvasStatsList.reduce((sum, s) => sum + (s.appliedCount ?? s.sha256ChangedCount), 0),
         intentionalNoOp: canvasStatsList.reduce((sum, s) => sum + (s.intentionalNoOpCount ?? s.sha256StableCount), 0),
@@ -155,6 +158,9 @@ export function buildReportFromArtifacts(options: BuildReportOptions): LocomoBen
         meanFinalCanvasChars,
         safetyValveRetryCount,
         safetyValveRescuedCount,
+        chapterCount,
+        voluntaryForkCount,
+        safetyValveForkCount,
         outcomeBreakdown,
         sha256StableRatio: totalConsolidations > 0 ? round4(totalStable / totalConsolidations) : 0,
         literalFallbackCount,
@@ -376,6 +382,9 @@ export function formatLocomoReportMarkdown(report: LocomoBenchmarkReport): strin
       `| 多跳（2 跳）触发占比 | ${pct(m.multiHop2Rate)} |`,
       `| 离线画布整理总轮次（Sessions） | ${m.totalConsolidations} |`,
       `| 画布 \`COMPACT\` 总次数 | ${m.totalCompactCount} |`,
+      `| 已封存章节总数（\`chapterCount\`） | ${m.chapterCount} |`,
+      `| 模型主动翻页次数（\`voluntaryForkCount\`） | ${m.voluntaryForkCount} |`,
+      `| 安全阀兜底翻页次数（\`safetyValveForkCount\`） | ${m.safetyValveForkCount} |`,
       `| 安全阀原地重试（触发 / 救回） | ${m.safetyValveRetryCount} / ${m.safetyValveRescuedCount} |`,
       `| 硬安全阀越界次数（预期 0） | ${m.totalHardLimitBreaches} |`,
       `| 最终画布平均规模 | ${m.meanFinalCanvasTokens} tokens / ${m.meanFinalCanvasChars} chars |`,

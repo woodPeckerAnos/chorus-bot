@@ -418,9 +418,10 @@ export async function ingestLocomoConversation(
     if (resume && existingMeta?.canvas_ingested === 1 && v2CanvasStats !== undefined) {
       canvasIngestedFromCache = true;
     } else {
-      // 重置该对话的历史画布快照与轮次表，保证干净可复现。
+      // 重置该对话的历史画布快照、章节归档与轮次表，保证干净可复现。
       db.transaction(() => {
         db.prepare("DELETE FROM working_canvas_snapshots WHERE session_id = ?").run(sessionId);
+        db.prepare("DELETE FROM working_canvas_chapters WHERE session_id = ?").run(sessionId);
         db.prepare("DELETE FROM memory_turns WHERE session_id = ?").run(sessionId);
         db.prepare("DELETE FROM memory_pragmatics WHERE session_id = ?").run(sessionId);
         db.prepare("DELETE FROM miss_recall_audits WHERE session_id = ?").run(sessionId);
@@ -579,6 +580,7 @@ export async function ingestLocomoConversation(
       const finalCanvasTokens = finalSnapshot === undefined
         ? 0
         : (finalSnapshot.estimatedTokens ?? estimateCanvasTokens(finalSnapshot.contentMarkdown));
+      const canvasTelemetry = sidecar.getCanvasTelemetry(sessionId);
 
       v2CanvasStats = Object.freeze({
         consolidateMode,
@@ -601,6 +603,9 @@ export async function ingestLocomoConversation(
         schemaFallbackCount,
         safetyValveRetryCount,
         safetyValveRescuedCount,
+        chapterCount: canvasTelemetry.chapterCount,
+        voluntaryForkCount: canvasTelemetry.voluntaryForkCount,
+        safetyValveForkCount: canvasTelemetry.safetyValveForkCount,
         archivedBySidecarCount,
         annotatedBySidecarCount,
         warnings: Object.freeze(warnings),

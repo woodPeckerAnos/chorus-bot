@@ -143,6 +143,10 @@ export interface V2CanvasIngestionStats {
   /** 安全阀原地重试触发总次数与成功救回次数。 */
   readonly safetyValveRetryCount?: number;
   readonly safetyValveRescuedCount?: number;
+  /** V2.1.3 写满翻页遥测：已封存章节数、模型主动翻页次数、安全阀接管兜底翻页次数。 */
+  readonly chapterCount?: number;
+  readonly voluntaryForkCount?: number;
+  readonly safetyValveForkCount?: number;
   readonly archivedBySidecarCount: number;
   readonly annotatedBySidecarCount: number;
   readonly warnings: readonly string[];
@@ -344,6 +348,9 @@ export interface RunAggregateSummary {
     readonly meanFinalCanvasChars: number;
     readonly safetyValveRetryCount: number;
     readonly safetyValveRescuedCount: number;
+    readonly chapterCount: number;
+    readonly voluntaryForkCount: number;
+    readonly safetyValveForkCount: number;
     readonly outcomeBreakdown: {
       readonly applied: number;
       readonly intentionalNoOp: number;

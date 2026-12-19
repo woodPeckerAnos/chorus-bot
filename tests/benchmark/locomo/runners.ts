@@ -465,6 +465,8 @@ export async function runConversationExperiment(
   workingCanvasSnapshot = currentCanvas?.contentMarkdown ?? "";
   const workingCanvasMeta = Object.freeze({
     currentTokens: currentCanvas?.estimatedTokens ?? 0,
+    activePageTokens: currentCanvas?.activePageTokens ?? currentCanvas?.estimatedTokens ?? 0,
+    archivedChapterCount: currentCanvas?.archivedChapterCount ?? 0,
     hardLimitTokens: currentCanvas?.hardLimitTokens ?? canvasManager.limits.hardLimitTokens,
     currentChars: currentCanvas?.charCount ?? 0,
     hardLimitChars: currentCanvas?.hardLimitChars ?? canvasManager.limits.hardLimitTokens * 4,
