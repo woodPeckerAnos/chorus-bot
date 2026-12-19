@@ -141,3 +141,49 @@ export const MemoryRecallPayloadSchema = z.object({
   nodes: z.array(RecalledMemoryNodeSchema).readonly().default([]),
 });
 export type MemoryRecallPayload = z.infer<typeof MemoryRecallPayloadSchema>;
+
+/**
+ * 记忆整理执行策略（V2.2 双模式并存，默认严格保持 `"sidecar_async"` 不变）：
+ * - `"sidecar_async"`：V2.1.3a 既有异构小模型异步旁路整理；
+ * - `"talker_cache_safe_fork"`：V2.2 同模型 Cache-Safe Fork 全局整理（复用主 Talker 热前缀）。
+ */
+export const ConsolidationStrategySchema = z.enum([
+  "sidecar_async",
+  "talker_cache_safe_fork",
+]);
+export type ConsolidationStrategy = z.infer<typeof ConsolidationStrategySchema>;
+
+/**
+ * 判断 Unicode 码点是否属于 CJK 统一表意字符或全角标点/符号区间。
+ * 纯码点区间判断，零外部依赖、零 Intl.Segmenter。
+ */
+function isCjkOrFullwidthCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x3000 && cp <= 0x303f)
+    || (cp >= 0x3040 && cp <= 0x30ff)
+    || (cp >= 0x3400 && cp <= 0x4dbf)
+    || (cp >= 0x4e00 && cp <= 0x9fff)
+    || (cp >= 0xf900 && cp <= 0xfaff)
+    || (cp >= 0xfe30 && cp <= 0xfe4f)
+    || (cp >= 0xff00 && cp <= 0xffef)
+    || (cp >= 0x20000 && cp <= 0x2fa1f)
+  );
+}
+
+/**
+ * 纯确定性、语言无关的画布与对话窗口 Token 估算器（零外部依赖、零 Intl.Segmenter）。
+ *
+ * 计权口径：
+ * - CJK 统一表意字符与全角标点按 `1.0` token/char（4 个 1/4 token 单位）计权；
+ * - ASCII 与其他字符按 `0.25` token/char（1 个 1/4 token 单位）计权；
+ * - 总计向上取整（`Math.ceil`），供工作记忆画布与前台 Epoch 翻页门控共同复用。
+ */
+export function estimateCanvasTokens(text: string): number {
+  if (text.length === 0) return 0;
+  let quarterTokens = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    quarterTokens += isCjkOrFullwidthCodePoint(cp) ? 4 : 1;
+  }
+  return Math.ceil(quarterTokens / 4);
+}

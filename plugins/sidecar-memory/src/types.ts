@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type {
+  ConsolidationStrategy,
   PragmaticTelemetryItem,
   PriorityDirective,
   WorkingCanvasProjection,
@@ -68,6 +69,12 @@ export interface MemorySidecarOptions {
   /** 独立数据库路径，默认为 `:memory:`；若同时传入 `database` 则以 `database` 为准。 */
   readonly databasePath?: string;
   readonly llmClient?: MemoryExtractionClient;
+  /**
+   * 记忆整理策略开关（V2.2 双模式并存，默认 `"sidecar_async"`，零破坏 V2.1.3a 既有行为）：
+   * - `"sidecar_async"`：沿用既有异构小模型异步旁路整理；
+   * - `"talker_cache_safe_fork"`：交由同模型 `CacheSafeForkConsolidator` 复用主 Talker 热前缀整理。
+   */
+  readonly consolidationStrategy?: ConsolidationStrategy;
   /** 工作记忆自由画布三档弹性 Token 水位 + 翻页新页起步物理上限（默认 target=900, soft=1200, hard=2000, forkCarryOverMax=1000）。 */
   readonly canvasLimits?: WorkingCanvasLimitsInput;
   /** 安全阀超限原地收缩最大重试次数（默认 1；超限耗尽后自动转入安全阀翻页交接）。 */

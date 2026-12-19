@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type {
   CognitiveSidecar,
+  ConsolidationStrategy,
   MemoryRecallPayload,
   RecalledMemoryNode,
   WorkingCanvasChapter,
@@ -79,7 +80,7 @@ function normalizeRawCanvasEdit(raw: unknown): unknown {
 }
 
 /** 归一化包含 `canvasEdits` 数组的模型原始 JSON 输出，防止 `type`/`op` 键名漂移触发 `schemaFallback`。 */
-function normalizeRawCanvasEditsContainer(raw: unknown): unknown {
+export function normalizeRawCanvasEditsContainer(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return raw;
   }
@@ -93,12 +94,12 @@ function normalizeRawCanvasEditsContainer(raw: unknown): unknown {
   return raw;
 }
 
-const PlannerOutputDecodeSchema = z.preprocess(
+export const PlannerOutputDecodeSchema = z.preprocess(
   normalizeRawCanvasEditsContainer,
   AutonomousMemoryPlanSchema,
 );
 
-const CompactionPlanSchema = z.preprocess(
+export const CompactionPlanSchema = z.preprocess(
   normalizeRawCanvasEditsContainer,
   z.object({
     canvasEdits: z.array(CanvasEditOpSchema).min(1),
@@ -117,7 +118,7 @@ const SealAndForkOpSchema = z.object({
  * - 容错格式：若模型在 `json_object` 模式下直接顶层输出 `{"op":"seal_and_fork","chapterSummary":"...","carryOverMarkdown":"..."}`
  *   （或用 `type` 代替 `op`），自动归一化为单元素 `canvasEdits` 数组，彻底消灭非必要的解析失败。
  */
-const ForkHandoffPlanSchema = z.preprocess((raw) => {
+export const ForkHandoffPlanSchema = z.preprocess((raw) => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return raw;
   }
@@ -185,14 +186,14 @@ interface SafetyValveApplyOutcome {
 }
 
 /** 构造翻页成功后的客观释放量回执，例如：`forked Ch.3 (1910 -> 640 tokens, freed 1270 tokens)`。 */
-function formatForkReceipt(chapterIndex: number, prevTokens: number, nextTokens: number, suffix = ""): string {
+export function formatForkReceipt(chapterIndex: number, prevTokens: number, nextTokens: number, suffix = ""): string {
   const freed = prevTokens - nextTokens;
   const freedLabel = freed >= 0 ? `freed ${freed} tokens` : `delta +${Math.abs(freed)} tokens`;
   return `forked Ch.${chapterIndex} (${prevTokens} -> ${nextTokens} tokens, ${freedLabel})${suffix}`;
 }
 
 /** 提取最近 N 条已封存章节（若总数不足 N 条则返回全量），供模型看清 `Ch.K` 覆盖边界、避免套娃重复摘要。 */
-function selectRecentArchivedChapters(
+export function selectRecentArchivedChapters(
   chapters: readonly WorkingCanvasChapter[],
   limit: number = RECENT_ARCHIVED_CHAPTERS_CONTEXT_LIMIT,
 ): readonly { readonly chapterIndex: number; readonly summary: string }[] {
@@ -212,7 +213,7 @@ function selectRecentArchivedChapters(
  * - `last_edit`：上一轮客观编辑/翻页释放量回执。
  * 纯客观数值与事实反馈，不包含任何机械指令或增删规则清单。
  */
-function formatCanvasMeterLine(input: {
+export function formatCanvasMeterLine(input: {
   readonly activePageTokens: number;
   readonly targetTokens: number;
   readonly hardLimitTokens: number;
@@ -271,6 +272,8 @@ function buildPlannerSystemPrompt(limits: WorkingCanvasLimits, overSoftLimit: bo
  */
 export class MemorySidecar implements CognitiveSidecar {
   public readonly sidecarId = "memory";
+  /** 记忆整理策略（V2.2 默认 `"sidecar_async"`，零破坏既有行为）。 */
+  public readonly consolidationStrategy: ConsolidationStrategy;
 
   readonly #db: MemoryDatabase;
   readonly #llmClient: MemorySidecarOptions["llmClient"];
@@ -295,6 +298,7 @@ export class MemorySidecar implements CognitiveSidecar {
   #disposed = false;
 
   public constructor(options: MemorySidecarOptions = {}) {
+    this.consolidationStrategy = options.consolidationStrategy ?? "sidecar_async";
     this.#now = options.now ?? (() => new Date());
     this.#llmClient = options.llmClient;
     this.#maxInPlaceShrinkRetries = Math.max(

@@ -1,3 +1,7 @@
+import { estimateCanvasTokens } from "@chorus-bot/contracts";
+
+export { estimateCanvasTokens };
+
 /**
  * V2 记忆入口清洗、原文归属校验与零依赖字面检索评分（严格零 Intl.Segmenter、零语义分类枚举）。
  */
@@ -146,26 +150,6 @@ function isCjkOrFullwidthCodePoint(cp: number): boolean {
     || (cp >= 0xff00 && cp <= 0xffef) // 全角 ASCII 与全角标点
     || (cp >= 0x20000 && cp <= 0x2fa1f) // CJK 统一表意字符扩展 B–G 及兼容补充
   );
-}
-
-/**
- * 纯确定性、语言无关的画布 Token 估算器（零外部依赖、零 Intl.Segmenter）。
- *
- * 计权口径：
- * - CJK 统一表意字符与全角标点按 `1.0` token/char（4 个 1/4 token 单位）计权；
- * - ASCII 与其他字符按 `0.25` token/char（1 个 1/4 token 单位）计权；
- * - 总计向上取整（`Math.ceil`），使用整数累加避免浮点舍入误差。
- *
- * 使中文与英文画布拥有接近一致的信息承载容量，消除裸字符上限下英文被压扁 2/3 的量纲扭曲。
- */
-export function estimateCanvasTokens(text: string): number {
-  if (text.length === 0) return 0;
-  let quarterTokens = 0;
-  for (const ch of text) {
-    const cp = ch.codePointAt(0) ?? 0;
-    quarterTokens += isCjkOrFullwidthCodePoint(cp) ? 4 : 1;
-  }
-  return Math.ceil(quarterTokens / 4);
 }
 
 /**

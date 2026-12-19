@@ -1,7 +1,8 @@
-import type { MindState, StanceFrame } from "@chorus-bot/contracts";
+import type { MindState, PriorityDirective, StanceFrame } from "@chorus-bot/contracts";
 import type {
   LlmClient,
   LlmMessage,
+  LlmToolDefinition,
   StreamChatRequest,
 } from "@chorus-bot/llm";
 import type {
@@ -22,13 +23,57 @@ export interface LlmTalkerOptions {
   readonly cacheableSystemPrefix?: string;
   /** cacheableSystemPrefix 的语义别名；同时提供时以前者为准。 */
   readonly persona?: string;
+  /** 可选工具定义列表；与同模型 Cache-Safe Fork 整理共享同一份字节一致定义。 */
+  readonly tools?: readonly LlmToolDefinition[];
   readonly temperature?: number;
   readonly maxOutputTokens?: number;
+}
+
+/**
+ * 主 Talker 与同模型 Cache-Safe Fork 整理共享的稳定前缀构造入参（单一事实源）。
+ */
+export interface TalkerStablePrefixInput {
+  readonly cacheableSystemPrefix: string;
+  readonly priorityDirectives: readonly PriorityDirective[];
+  readonly recentTurns: readonly SpeechConversationTurn[];
+  readonly tools?: readonly LlmToolDefinition[];
+}
+
+/**
+ * Wire 层 100% 字节一致的稳定前缀结构：
+ * `persona (system) → priorityDirectives (system, 可选) → committed recentTurns` + `tools`。
+ */
+export interface TalkerStablePrefix {
+  readonly cacheableSystemPrefix: string;
+  readonly prioritySystemContext?: string;
+  readonly messages: readonly LlmMessage[];
+  readonly tools?: readonly LlmToolDefinition[];
+}
+
+/**
+ * 前缀单一事实源（无副作用纯函数）：
+ * 同时供主回复（`LlmTalker.buildLlmRequest`）与同模型 Fork 整理（`CacheSafeForkConsolidator`）调用，
+ * 保证两者在 Wire 层的 `persona → priorityDirectives → committed recentTurns` 与 `tools` 定义
+ * 100% 逐字节一致，最大化上游 Prompt Prefix-Cache 命中率。
+ */
+export function buildTalkerStablePrefix(input: TalkerStablePrefixInput): TalkerStablePrefix {
+  const prioritySystemContext = buildPrioritySystemContextFromDirectives(input.priorityDirectives);
+  const messages: readonly LlmMessage[] = input.recentTurns.map((turn) => ({
+    role: turn.role,
+    content: turn.text,
+  }));
+  return {
+    cacheableSystemPrefix: input.cacheableSystemPrefix,
+    ...(prioritySystemContext !== undefined ? { prioritySystemContext } : {}),
+    messages,
+    ...(input.tools !== undefined ? { tools: input.tools } : {}),
+  };
 }
 
 /** 把静态 persona 与每个 turn 的认知快照严格分开的 Talker。 */
 export class LlmTalker implements Talker {
   public readonly cacheableSystemPrefix: string;
+  public readonly tools: readonly LlmToolDefinition[] | undefined;
   private readonly client: LlmClient;
   private readonly temperature: number | undefined;
   private readonly maxOutputTokens: number | undefined;
@@ -37,17 +82,18 @@ export class LlmTalker implements Talker {
   public constructor(
     client: LlmClient,
     cacheableSystemPrefix: string,
-    options?: Pick<LlmTalkerOptions, "temperature" | "maxOutputTokens">,
+    options?: Pick<LlmTalkerOptions, "temperature" | "maxOutputTokens" | "tools">,
   );
   public constructor(
     optionsOrClient: LlmTalkerOptions | LlmClient,
     cacheableSystemPrefix?: string,
-    extra: Pick<LlmTalkerOptions, "temperature" | "maxOutputTokens"> = {},
+    extra: Pick<LlmTalkerOptions, "temperature" | "maxOutputTokens" | "tools"> = {},
   ) {
     if ("streamChat" in optionsOrClient) {
       this.client = optionsOrClient;
       this.cacheableSystemPrefix =
         cacheableSystemPrefix ?? DEFAULT_CACHEABLE_SYSTEM_PREFIX;
+      this.tools = extra.tools;
       this.temperature = extra.temperature;
       this.maxOutputTokens = extra.maxOutputTokens;
     } else {
@@ -56,9 +102,23 @@ export class LlmTalker implements Talker {
         optionsOrClient.cacheableSystemPrefix ??
         optionsOrClient.persona ??
         DEFAULT_CACHEABLE_SYSTEM_PREFIX;
+      this.tools = optionsOrClient.tools;
       this.temperature = optionsOrClient.temperature;
       this.maxOutputTokens = optionsOrClient.maxOutputTokens;
     }
+  }
+
+  /** 基于当前 MindState 与已提交 recentTurns 构造与主回复 100% 字节一致的稳定前缀，供 Fork 整理直接复用。 */
+  public buildStablePrefix(
+    mindState: Pick<MindState, "priorityDirectives">,
+    recentTurns: readonly SpeechConversationTurn[],
+  ): TalkerStablePrefix {
+    return buildTalkerStablePrefix({
+      cacheableSystemPrefix: this.cacheableSystemPrefix,
+      priorityDirectives: mindState.priorityDirectives,
+      recentTurns,
+      ...(this.tools !== undefined ? { tools: this.tools } : {}),
+    });
   }
 
   public async *streamReply(request: TalkerRequest): AsyncIterable<string> {
@@ -76,19 +136,22 @@ export class LlmTalker implements Talker {
 
   /** 公开纯构造过程，便于测试缓存边界与 posture 提示，不需要真实模型。 */
   public buildLlmRequest(request: TalkerRequest): StreamChatRequest {
-    const prioritySystemContext = buildPrioritySystemContext(request.mindState);
+    const stablePrefix = this.buildStablePrefix(request.mindState, request.recentTurns);
     return {
       profile: "talker_chat",
       disableReasoning: true,
       // KV Cache 保护顺序：1. 静态 persona → 2. 低频 Priority 护栏 → 3. recentTurns → 4. 动态尾部
-      cacheableSystemPrefix: this.cacheableSystemPrefix,
-      ...(prioritySystemContext !== undefined ? { prioritySystemContext } : {}),
+      cacheableSystemPrefix: stablePrefix.cacheableSystemPrefix,
+      ...(stablePrefix.prioritySystemContext !== undefined
+        ? { prioritySystemContext: stablePrefix.prioritySystemContext }
+        : {}),
       dynamicSystemContext: buildDynamicSystemContext(
         request.stance,
         request.mindState,
       ),
       dynamicContextAtTail: true,
-      messages: buildMessages(request.recentTurns, request.userText, request.stance),
+      messages: appendCurrentTurnMessage(stablePrefix.messages, request.userText, request.stance),
+      ...(stablePrefix.tools !== undefined ? { tools: stablePrefix.tools } : {}),
       ...(this.temperature !== undefined
         ? { temperature: this.temperature }
         : {}),
@@ -104,17 +167,23 @@ export class LlmTalker implements Talker {
  * 组装低频变动的 Priority 护栏上下文（仅在存在生效规则时返回）。
  * 明确标注为最高优先硬约束，独立于模型自主整理的自由画布。
  */
-export function buildPrioritySystemContext(mindState: MindState): string | undefined {
-  if (mindState.priorityDirectives.length === 0) {
+export function buildPrioritySystemContextFromDirectives(
+  priorityDirectives: readonly PriorityDirective[],
+): string | undefined {
+  if (priorityDirectives.length === 0) {
     return undefined;
   }
   const lines = [
     "# Priority 最高优先硬约束（用户/系统显式钉选，严禁违背）",
-    ...mindState.priorityDirectives.map((directive, index) =>
+    ...priorityDirectives.map((directive, index) =>
       `${index + 1}. [${directive.source}] ${directive.ruleText}`,
     ),
   ];
   return lines.join("\n");
+}
+
+export function buildPrioritySystemContext(mindState: MindState): string | undefined {
+  return buildPrioritySystemContextFromDirectives(mindState.priorityDirectives);
 }
 
 export function buildDynamicSystemContext(
@@ -223,15 +292,12 @@ function slotInstruction(mindState: MindState): string {
   return `可用槽位仅有：${names.map((name) => `{{${name}}}`).join("、")}。引用时必须逐字使用这些名字。`;
 }
 
-function buildMessages(
-  recentTurns: readonly SpeechConversationTurn[],
+function appendCurrentTurnMessage(
+  committedMessages: readonly LlmMessage[],
   userText: string | undefined,
   stance: StanceFrame,
 ): readonly LlmMessage[] {
-  const messages: LlmMessage[] = recentTurns.map((turn) => ({
-    role: turn.role,
-    content: turn.text,
-  }));
+  const messages: LlmMessage[] = [...committedMessages];
   if (userText !== undefined && userText.length > 0) {
     // EventLog 在调用 SpeechGate 前已提交本轮 USER_INPUT；若 recentTurns 尾部已包含同条用户消息，
     // 不再重复追加，避免重复 user 帧既污染上下文又在下一轮击穿 KV-Cache 字节前缀。

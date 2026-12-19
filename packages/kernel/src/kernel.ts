@@ -10,6 +10,7 @@ import {
   SparkUrgencySchema,
   WorkingCanvasProjectionSchema,
   type CognitiveSidecar,
+  type ConsolidationStrategy,
   type DomainEvent,
   type MindState,
   type PragmaticTelemetryItem,
@@ -30,6 +31,25 @@ import type {
   Step0Router,
 } from "./silent-kernel.js";
 
+/**
+ * 同模型 Cache-Safe Fork 异步整理回调契约（由组合根桥接 `CacheSafeForkConsolidator`）。
+ * 内核不反向依赖 `speech` 或具体插件包，仅在 `BOT_SPOKE` 提交后趁热异步触发，
+ * 绝不写入 `BOT_SPOKE` 事件，也绝不污染 `recentTurns`。
+ */
+export interface ForkConsolidationTriggerInput {
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly botSpokeSeqId: number;
+  readonly userText: string;
+  readonly actualBotSpokenText: string;
+  readonly mindState: MindState;
+  readonly signal?: AbortSignal;
+}
+
+export type ForkConsolidationHandler = (
+  input: ForkConsolidationTriggerInput,
+) => Promise<Readonly<Record<string, unknown>> | void>;
+
 export interface SilentKernelOptions {
   readonly eventLog: EventLogStore;
   readonly mindStates: MindStateStore;
@@ -37,6 +57,17 @@ export interface SilentKernelOptions {
   readonly orchestrator: SlowOrchestrator;
   readonly registry: CapabilityRegistry;
   readonly sink: KernelEventSink;
+  /**
+   * 记忆整理执行策略（V2.2 双模式并存，默认 `"sidecar_async"` 零破坏 V2.1.3a 默认行为）：
+   * - `"sidecar_async"`：沿用所有已注册 sidecar 的 `onTurnCommitted` 异步旁路；
+   * - `"talker_cache_safe_fork"`：在 `BOT_SPOKE` 落账后立即异步触发 `onForkConsolidate`，
+   *   复用主 Talker 上游 KV Cache 热窗口（仍允许非记忆侧车如 emotion 正常运行）。
+   */
+  readonly consolidationStrategy?: ConsolidationStrategy;
+  /** `consolidationStrategy === "talker_cache_safe_fork"` 时的异步整理钩子。 */
+  readonly onForkConsolidate?: ForkConsolidationHandler;
+  /** 可选停机/作用域取消信号，透传至异步 Fork 整理以保证优雅中止与 Fail-Closed。 */
+  readonly consolidationSignal?: AbortSignal;
   readonly prefetchTimeoutMs?: number;
   readonly now?: () => Date;
   readonly createId?: () => string;
@@ -70,6 +101,9 @@ export class DefaultSilentKernel implements SilentKernel {
   private readonly orchestrator: SlowOrchestrator;
   private readonly registry: CapabilityRegistry;
   private readonly sink: KernelEventSink;
+  private readonly consolidationStrategy: ConsolidationStrategy;
+  private readonly onForkConsolidate: ForkConsolidationHandler | undefined;
+  private readonly consolidationSignal: AbortSignal | undefined;
   private readonly prefetchTimeoutMs: number;
   private readonly now: () => Date;
   private readonly createId: () => string;
@@ -111,6 +145,9 @@ export class DefaultSilentKernel implements SilentKernel {
     this.orchestrator = options.orchestrator;
     this.registry = options.registry;
     this.sink = options.sink;
+    this.consolidationStrategy = options.consolidationStrategy ?? "sidecar_async";
+    this.onForkConsolidate = options.onForkConsolidate;
+    this.consolidationSignal = options.consolidationSignal;
     this.prefetchTimeoutMs = options.prefetchTimeoutMs ?? 80;
     this.now = options.now ?? (() => new Date());
     this.createId = options.createId ?? (() => randomUUID());
@@ -370,7 +407,7 @@ export class DefaultSilentKernel implements SilentKernel {
         : collectArtifactUrls(await this.mindStates.get(params.sessionId), params.consumedSparkIds);
       // 只接收 ChannelGateway 确认的实际文本。Talker 的 raw draft 从不调用此入口，
       // 语音 barge-in 时此处拿到的是截断后的 actualSpokenText，保证记忆与事实源一致。
-      await this.append({
+      const botSpokeSeqId = await this.append({
         type: "BOT_SPOKE",
         eventId: this.createId(),
         sessionId: params.sessionId,
@@ -389,9 +426,42 @@ export class DefaultSilentKernel implements SilentKernel {
       }
 
       const userText = await this.findUserText(params.sessionId, params.turnId);
+      const useForkStrategy =
+        this.consolidationStrategy === "talker_cache_safe_fork"
+        && this.onForkConsolidate !== undefined;
+
+      // V2.2 趁热触发同模型 Cache-Safe Fork 整理：紧跟 BOT_SPOKE 落账后立即异步启动，
+      // 抢占上游 KV Cache 热窗口；绝不写入 BOT_SPOKE，也绝不污染 recentTurns。
+      if (useForkStrategy && !(this.consolidationSignal?.aborted ?? false)) {
+        const latestMindState = await this.mindStates.get(params.sessionId);
+        void this.onForkConsolidate!({
+          sessionId: params.sessionId,
+          turnId: params.turnId,
+          botSpokeSeqId,
+          userText,
+          actualBotSpokenText: params.actualSpokenText,
+          mindState: latestMindState,
+          ...(this.consolidationSignal !== undefined ? { signal: this.consolidationSignal } : {}),
+        }).then(async (patch) => {
+          if (patch === undefined || Object.keys(patch).length === 0) return;
+          const v2Projection = extractV2Projection(patch);
+          if (v2Projection === undefined) return;
+          await this.mindStates.update(params.sessionId, (current) => ({
+            ...current,
+            priorityDirectives: v2Projection.priorityDirectives,
+            ...(v2Projection.workingCanvas !== undefined ? { workingCanvas: v2Projection.workingCanvas } : {}),
+            pragmaticTelemetry: v2Projection.pragmaticTelemetry,
+          }));
+        }).catch(this.onBackgroundError);
+      }
+
       // 长期记忆提取属于事后侧车，不阻塞下一拍。其补丁写入自己的 emotionalState
       // 命名空间，侧车不能修改 verifiedFacts、pendingSparks 等内核权威字段。
+      // 当启用 talker_cache_safe_fork 时仅跳过 memory 侧车的重复整理，其余侧车（如 emotion）照常运行。
       for (const sidecar of this.registry.listSidecars()) {
+        if (useForkStrategy && sidecar.sidecarId === "memory") {
+          continue;
+        }
         void sidecar.onTurnCommitted({
           sessionId: params.sessionId,
           userText,

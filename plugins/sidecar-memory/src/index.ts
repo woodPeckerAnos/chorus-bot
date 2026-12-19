@@ -1,9 +1,26 @@
 export {
+  buildForkConsolidationUserMessage,
+  CacheSafeForkConsolidator,
+  extractTrailingJsonWithSchema,
+  type CacheSafeForkConsolidatorOptions,
+  type ForkAccumulatedUsage,
+  type ForkConsolidateInput,
+  type ForkConsolidationResult,
+  type ForkStablePrefix,
+} from "./cache-safe-fork-consolidator.js";
+export {
   AutonomousMemoryPlanSchema,
+  CompactionPlanSchema,
   DEFAULT_MAX_IN_PLACE_SHRINK_RETRIES,
   DEFAULT_MAX_SAFETY_RETRIES,
+  ForkHandoffPlanSchema,
+  formatCanvasMeterLine,
+  formatForkReceipt,
   MemorySidecar,
+  normalizeRawCanvasEditsContainer,
+  PlannerOutputDecodeSchema,
   RECENT_ARCHIVED_CHAPTERS_CONTEXT_LIMIT,
+  selectRecentArchivedChapters,
   type AutonomousMemoryPlan,
 } from "./memory-sidecar.js";
 export {
