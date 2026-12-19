@@ -260,9 +260,17 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
         emptyPlan({
           canvasEdits: [{ op: "append", newText: "超长内容".repeat(30) }],
         }),
-        // 触发 1 次收缩重试，仍超硬上限 -> 拒绝并保留原快照
+        // 触发 1 次原地收缩重试，仍超硬上限
         {
           canvasEdits: [{ op: "append", newText: "还是超长".repeat(25) }],
+        },
+        // 转入 1 次安全阀翻页交接，carryOverMarkdown 依然超硬上限 -> 整体回滚零脏写
+        {
+          canvasEdits: [{
+            op: "seal_and_fork",
+            chapterSummary: "饮食过敏记录",
+            carryOverMarkdown: "翻页交接也超限".repeat(25),
+          }],
         },
       ],
     });
@@ -363,7 +371,7 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
             overSoftLimit: boolean;
           };
         };
-        expect(payload.meter).toMatch(/^\[meter\] canvas: \d+ \/ 90 target tokens/);
+        expect(payload.meter).toMatch(/^\[meter\] active_page_tokens: \d+ \/ 90 target/);
         expect(payload.sessionTimestamp).toMatch(/^2026-12-/);
         expect(payload.currentCanvas.hardLimitTokens).toBe(hardLimitTokens);
 
@@ -534,10 +542,10 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
     });
 
     expect(seenMeters).toHaveLength(2);
-    expect(seenMeters[0]).toBe("[meter] canvas: 0 / 50 target tokens (0%, safety_valve: 150) | cold_store: 2 nodes | last_edit: none");
+    expect(seenMeters[0]).toBe("[meter] active_page_tokens: 0 / 50 target (0%, safety_valve: 150) | archived_chapters: 0 | cold_store: 2 nodes | last_edit: none");
     const expectedPct = Math.round((elasticTokens / 50) * 100);
     expect(seenMeters[1]).toBe(
-      `[meter] canvas: ${elasticTokens} / 50 target tokens (${expectedPct}%, safety_valve: 150) | cold_store: 2 nodes | last_edit: applied (0 -> ${elasticTokens} tokens)`,
+      `[meter] active_page_tokens: ${elasticTokens} / 50 target (${expectedPct}%, safety_valve: 150) | archived_chapters: 0 | cold_store: 2 nodes | last_edit: applied (0 -> ${elasticTokens} tokens)`,
     );
   });
 
@@ -615,9 +623,19 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
     const llm = new FakeLlmClient({
       onStructured: (req) => {
         if (req.schemaName === "chorus_canvas_compaction") {
-          // 2 次安全阀原地重试均故意继续超限，触发 hardLimitRollback
+          // 2 次安全阀原地重试均故意继续超限
           return {
             canvasEdits: [{ op: "rewrite", content: "超安全阀重试依然过长".repeat(40) }],
+          };
+        }
+        if (req.schemaName === "chorus_canvas_fork") {
+          // 安全阀翻页交接也故意继续超限 -> 整体回滚，触发 hardLimitRollback
+          return {
+            canvasEdits: [{
+              op: "seal_and_fork",
+              chapterSummary: "Initial chapter summary",
+              carryOverMarkdown: "翻页交接依然超过安全阀".repeat(30),
+            }],
           };
         }
         callIdx += 1;
@@ -696,6 +714,9 @@ describe("WorkingCanvasManager 3-tier watermarks, compaction retry & rollback", 
       schemaFallback: 1,
       safetyValveRetryCount: 2,
       safetyValveRescuedCount: 0,
+      chapterCount: 0,
+      voluntaryForkCount: 0,
+      safetyValveForkCount: 0,
     });
   });
 });

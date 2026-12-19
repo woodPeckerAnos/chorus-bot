@@ -1,5 +1,6 @@
 export {
   AutonomousMemoryPlanSchema,
+  DEFAULT_MAX_IN_PLACE_SHRINK_RETRIES,
   DEFAULT_MAX_SAFETY_RETRIES,
   MemorySidecar,
   type AutonomousMemoryPlan,

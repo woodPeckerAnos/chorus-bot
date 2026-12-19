@@ -46,6 +46,12 @@ export interface CanvasSessionTelemetry {
   readonly schemaFallback: number;
   readonly safetyValveRetryCount: number;
   readonly safetyValveRescuedCount: number;
+  /** 当前会话在 `working_canvas_chapters` 中已封存的历史章节总数。 */
+  readonly chapterCount: number;
+  /** 模型在常规整理中主动发起 `seal_and_fork` 并成功落盘的次数。 */
+  readonly voluntaryForkCount: number;
+  /** 常规编辑与原地收缩重试仍超限后，由安全阀翻页交接（`safetyValveFork`）接管并成功救回的次数。 */
+  readonly safetyValveForkCount: number;
 }
 
 export interface MemorySidecarOptions {
@@ -54,9 +60,11 @@ export interface MemorySidecarOptions {
   /** 独立数据库路径，默认为 `:memory:`；若同时传入 `database` 则以 `database` 为准。 */
   readonly databasePath?: string;
   readonly llmClient?: MemoryExtractionClient;
-  /** 工作记忆自由画布三档弹性 Token 水位（默认 target=900, soft=1200, hard=2000）。 */
+  /** 工作记忆自由画布三档弹性 Token 水位（默认 target=900, soft=1200, hard=2000，仅约束当前活跃页）。 */
   readonly canvasLimits?: WorkingCanvasLimitsInput;
-  /** 安全阀超限原地裁切最大重试次数（默认 2）。 */
+  /** 安全阀超限原地收缩最大重试次数（默认 1；超限耗尽后自动转入 1 次 `safetyValveFork` 翻页交接）。 */
+  readonly maxInPlaceShrinkRetries?: number;
+  /** @deprecated 请改用 `maxInPlaceShrinkRetries`（等价别名，默认 1）。 */
   readonly maxSafetyRetries?: number;
   /** 在线 Embedding 单次请求超时（毫秒，默认 1000）。 */
   readonly embedTimeoutMs?: number;
@@ -81,6 +89,10 @@ export interface MemoryCommitPatch {
   readonly canvasVersion: number;
   readonly canvasUpdated: boolean;
   readonly canvasCompacted: boolean;
+  readonly canvasForked: boolean;
+  readonly voluntaryForked: boolean;
+  readonly safetyValveForked: boolean;
+  readonly chapterCount: number;
   readonly canvasOutcome: CanvasEditOutcome;
   readonly safetyValveRetries: number;
   readonly safetyValveRescued: boolean;
