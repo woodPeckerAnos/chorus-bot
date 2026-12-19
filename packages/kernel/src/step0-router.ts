@@ -251,7 +251,7 @@ export class DefaultStep0Router implements Step0Router {
           "明确否定旧请求（如“不对”“不是这个”“还是改成/改为”）后再提出新可执行请求属于改口：interruptCurrentSpeech=true，actionsToCancel 列出仍活跃的旧任务，同时保留新请求动作。单独说“重新”“再次”或重复同一请求不属于改口：仅当旧任务仍活跃时才取消它并 interruptCurrentSpeech=true；旧任务已结束时不得取消、不得打断。",
           "actionId 必须稳定且唯一，intent 是用户可理解的短意图。缺少能力时填 missingCapabilities，绝不可建议前台声称‘没有这个功能’。",
           "unavailableCapabilities 列出当前已登记但暂不可用的能力（探活失败、缺密钥或已禁用）。用户明确要求这些能力时：不得规划动作（actionsToSpawn=[]），posture=DIRECT，把对应 capId 填入 missingCapabilities，suggestedAngle 提示坦诚说明该能力暂时不可用。",
-          "若 capabilityCards 中包含 memory_recall：当用户追问过往历史细节、过往约定或演进背景，且 workingCanvas 中只有简短线索或未覆盖该细节时，可立项 memory_recall（posture=HOLD）；若 workingCanvas 已完整包含答案，或只是普通闲聊/吐槽，则不要误触发 memory_recall。",
+          "若 capabilityCards 中包含 memory_recall，请遵守双存储客观物理分工：workingCanvas 与 Archived Chapters 是有损压缩的导航视图，记录最新演进状态与宏观时间脉络；底层冷库（经 memory_recall 检索）保存无损逐字原文、完整事件清单、精确时间戳与发言人归属。时间维上，若最新演进状态与早期某条原话存在状态变更冲突，以时间戳更新的证据为准；保真维上，画布或章节目录未提及某早期细节并不代表该事件未发生，当需要核实精确日期、专有名词、发言人归属、具体细节或跨时段完整清单时，应优先立项 memory_recall（posture=HOLD）查阅冷库原文，而不是仅凭有损摘要直接断言或抢答；若是普通闲聊/吐槽，则不要误触发 memory_recall。",
           "suggestedAngle 给拟人表达一个简短角度，不要生成最终答案。",
         ].join("\n"),
         messages: [{

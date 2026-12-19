@@ -160,6 +160,9 @@ describe("LlmTalker", () => {
     expect(request.prioritySystemContext).toContain("严禁推荐任何含花生的菜品");
     expect(request.dynamicContextAtTail).toBe(true);
     expect(request.dynamicSystemContext).toContain("工作记忆画布");
+    expect(request.dynamicSystemContext).toContain("记忆存储物理分工");
+    expect(request.dynamicSystemContext).toContain("时间戳更新的证据为准");
+    expect(request.dynamicSystemContext).toContain("不代表该事件未发生");
     expect(request.dynamicSystemContext).toContain("喜欢清淡川菜");
     expect(request.dynamicSystemContext).toContain("客观语用遥测");
     expect(request.dynamicSystemContext).toContain("近3小时提及 3 次");

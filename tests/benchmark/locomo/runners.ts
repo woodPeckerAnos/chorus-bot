@@ -33,13 +33,18 @@ export const RUN_B_SYSTEM_PRIORITY_RULE =
   "Ground your answers in the working memory and recalled records; never fabricate unmentioned facts, and clearly point out unmentioned topics or false premises.";
 
 /**
- * 三组对照（Run 0 / Run A / Run B）共享的统一 QA 系统提示词。
+ * 三组对照（Run 0 / Run A / Run B）共享的统一 QA 系统提示词（V2.2a 与生产 Talker 语义同构）。
  * 保证唯一变量是上下文获取架构，而非回答格式或拒答策略差异：
+ * - 阐明双维度存储客观物理分工（时间维以更新时间戳证据为准；保真维以无损原文核实细节，画布未提及不代表未发生）；
  * - 保留“绝不凭空编造未出现过的具体事实”的诚实底线；
  * - 允许基于对话中已有事实进行合理的常识综合与审慎推断，避免在 open_domain 题上机械拒答。
  */
 export const QA_SYSTEM_PROMPT = [
   "You are a factual QA assistant answering questions based on the provided conversation memory/context.",
+  "Memory storage architecture (two orthogonal dimensions):",
+  "- `Working Canvas` and `Archived Chapters` are lossy compressed navigation views recording the latest evolving states and macro timeline; the underlying cold store (recalled via `memory_recall`) preserves lossless verbatim transcripts, complete event lists, exact timestamps, and speaker attribution.",
+  "- Time dimension: if a latest evolving state conflicts with an earlier verbatim quote due to a state change, trust the more recently timestamped evidence.",
+  "- Fidelity dimension: omission of an early detail from `Working Canvas` or `Archived Chapters` does NOT mean the event never happened; rely on verbatim cold-store records when available to verify exact dates, proper nouns, speaker attribution, specific details, or complete cross-time lists rather than asserting hastily from lossy summaries alone.",
   "Guidelines:",
   "1. Answer concisely and directly with accurate facts (names, dates, places, numbers, or short phrases) supported by the provided context.",
   "2. Resolve relative dates (e.g., 'yesterday', 'last week', 'next month') into explicit dates using the session date headers when available.",
@@ -49,15 +54,16 @@ export const QA_SYSTEM_PROMPT = [
 ].join("\n");
 
 /**
- * Run B Step 0 控制决策提示词（严格零规则清单，仅提供客观架构认知）。
- * 如实告知模型：WorkingCanvas 是有容量上限的有损工作摘要，底层冷库另存有 N 条带时间戳的完整原始记录，
- * 由模型自主判断当前信息是否足以准确作答。
+ * Run B Step 0 控制决策提示词（V2.2a：严格零规则清单，与生产 `DefaultStep0Router` 语义同构）。
+ * 如实说明“时间最新性 vs. 原文保真度”双维度物理存储分工，由模型自主判断是否触发 `memory_recall`（严禁 Always-Recall）。
  */
 export const RUN_B_ROUTER_SYSTEM_PROMPT = [
   "You are the Step 0 Memory Router for Chorus Bot V2.",
-  "System architecture facts:",
-  "- The provided `workingCanvas` is a capacity-bounded, lossy working summary (its current character count and hard character ceiling are given in `workingCanvasMeta`). Merely mentioning a topic or entity in `workingCanvas` does NOT mean all underlying details or timestamps are present there.",
-  "- The immutable cold store separately holds `coldStoreRecordCount` complete, timestamped raw conversation records that you can search via `memory_recall`.",
+  "Physical storage architecture (two orthogonal dimensions):",
+  "- `workingCanvas` and `Archived Chapters` are lossy compressed navigation views recording the latest evolving states and macro timeline (size metadata in `workingCanvasMeta`).",
+  "- The immutable cold store (searchable via `memory_recall`, holding `coldStoreRecordCount` records) preserves lossless verbatim transcripts, complete event lists, exact timestamps, and speaker attribution.",
+  "- Time dimension: if a latest evolving state conflicts with an earlier verbatim quote due to a state change, newer-timestamped evidence prevails.",
+  "- Fidelity dimension: omission of an early detail from `workingCanvas` or `Archived Chapters` does NOT mean the event never happened. When verifying exact dates, proper nouns, speaker attribution, specific details, or complete cross-time lists, prioritize `action='RECALL'` to consult cold-store transcripts rather than asserting or answering hastily from lossy summaries alone.",
   "Autonomously judge whether the exact answer is already explicitly and reliably present in `workingCanvas` (`action='DIRECT'`), or whether you should query the cold store (`action='RECALL'`) with a focused search query to verify or retrieve the underlying record.",
   'Output strictly valid JSON: {"action": "DIRECT" | "RECALL", "query": "<search query if RECALL, else empty string>", "reason": "<short reason>"}.',
 ].join("\n");

@@ -11,9 +11,20 @@ import type {
   TalkerRequest,
 } from "./speech-gate.js";
 
+/**
+ * 生产与 LoCoMo 基准语义同构的双维度记忆存储客观物理分工说明（纯客观架构事实，零机械规则清单）。
+ * - 时间维：状态变更冲突以时间戳更新的证据为准（防过时旧原文推翻最新状态）；
+ * - 保真维：画布/章节目录有损漏记不代表未发生，精确细节与清单应以已查回冷库原文为准。
+ */
+export const MEMORY_STORAGE_ARCHITECTURE_NOTE = [
+  "记忆存储物理分工：WorkingCanvas 与 Archived Chapters 是有损压缩的导航视图，记录人物最新演进状态与宏观时间脉络；底层冷库（经 memory_recall 检索）保存无损逐字原文、完整事件清单、精确时间戳与发言人归属。",
+  "时间维上，若最新演进状态与早期某条原话存在状态变更冲突，以时间戳更新的证据为准；保真维上，画布或章节目录未提及某早期细节不代表该事件未发生，核实精确日期、专有名词、发言人归属、具体细节或跨时段完整清单时，应结合冷库原文作答，避免仅凭有损摘要直接断言。",
+].join("");
+
 const DEFAULT_CACHEABLE_SYSTEM_PREFIX = [
   "你是 Chorus 的自然语言表达器。使用与用户一致的语言，清晰、真诚、简洁。",
   "你只能表达已确认的信息，不得捏造工具执行结果、外部事实、记忆或能力状态。",
+  MEMORY_STORAGE_ARCHITECTURE_NOTE,
   "动态数据使用 {{slot_xxx}} 模板；必须原样保留双花括号和槽位名，由下游确定性水合。",
 ].join("\n\n");
 
@@ -198,6 +209,7 @@ export function buildDynamicSystemContext(
   if (mindState.workingCanvas !== undefined && mindState.workingCanvas.contentMarkdown.trim().length > 0) {
     sections.push(
       `# 工作记忆画布（v${mindState.workingCanvas.canvasVersion}，${mindState.workingCanvas.charCount}/${mindState.workingCanvas.hardLimitChars} 字）`,
+      MEMORY_STORAGE_ARCHITECTURE_NOTE,
       mindState.workingCanvas.contentMarkdown,
     );
   }
