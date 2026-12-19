@@ -351,12 +351,20 @@ describe("CacheSafeForkConsolidator (V2.2 同模型热前缀整理)", () => {
       expect(queryCount(db, "working_canvas_chapters")).toBe(1);
       expect(queryCount(db, "memory_nodes")).toBe(0);
 
-      // 校验首轮指令与轻装重试反馈均包含“整段 Epoch 已完结、原文已在冷库、进展可吸收进 chapterSummary”的客观说明
+      // 校验首轮指令与轻装重试反馈均包含“整段 Epoch 已完结、原文已在冷库、进展可吸收进 chapterSummary”的客观说明，
+      // 且包含 V2.2b 完整连续时间跨度边界（上一章终点或 Ch.1 时当前活跃页最早日期）与 chapterSummary Token 预算说明
       expect(capturedUserFeedbacks[0]).toContain("epoch shown above has formally ended");
       expect(capturedUserFeedbacks[0]).toContain("chapterSummary");
+      expect(capturedUserFeedbacks[0]).toContain("complete continuous time span from the end of the latest entry in `archivedChapters`");
+      expect(capturedUserFeedbacks[0]).toContain("earliest date/conversation recorded on the current Active Working Canvas");
+      expect(capturedUserFeedbacks[0]).toContain("recommended <= 110 tokens");
+      expect(capturedUserFeedbacks[0]).toContain("do NOT need to invoke `seal_and_fork` on every epoch");
       expect(capturedUserFeedbacks[1]).toContain("attempt 1/2");
       expect(capturedUserFeedbacks[1]).toContain("formally ended");
       expect(capturedUserFeedbacks[1]).toContain("absorbed into `chapterSummary`");
+      expect(capturedUserFeedbacks[1]).toContain("complete continuous time span from the end of the latest entry in `archivedChapters`");
+      expect(capturedUserFeedbacks[1]).toContain("earliest date/conversation recorded on the current Active Working Canvas");
+      expect(capturedUserFeedbacks[1]).toContain("recommended <= 110 tokens");
       expect(capturedUserFeedbacks[1]).toContain("over_by: 300 tokens");
       expect(capturedUserFeedbacks[2]).toContain("attempt 2/2");
       expect(capturedUserFeedbacks[2]).toContain("over_by: 150 tokens");

@@ -22,10 +22,18 @@ export const DEFAULT_CANVAS_HARD_LIMIT_TOKENS = 2_000;
 export const DEFAULT_FORK_CARRY_OVER_RATIO = 0.5;
 
 /**
- * 单条章节摘要的宽松物理 Token 护栏：
- * 确保 `## Archived Chapters (Cold Store Index)` 只读目录永远保持轻量指针形态，不失控膨胀。
+ * 单条章节摘要的建议长度预算（V2.2b）：
+ * 在 `seal_and_fork` 契约说明中向模型客观透出（1–2 句完整短句，建议 `<= 110 tokens`，含精确起止日期与核心事件锚点），
+ * 为 `DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS (140)` 物理护栏留出自然缓冲，从源头避免触发截断。
  */
-export const DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS = 100;
+export const DEFAULT_CHAPTER_SUMMARY_RECOMMENDED_TOKENS = 110;
+
+/**
+ * 单条章节摘要的宽松物理 Token 护栏（V2.2b 从 100 放宽至 140）：
+ * 既避免多会话 Epoch 摘要关键日期被硬腰斩，又确保 `## Archived Chapters (Cold Store Index)`
+ * 只读目录永远保持轻量指针形态，不失控膨胀。
+ */
+export const DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS = 140;
 
 /** @deprecated 兼容旧导出，请改用 `DEFAULT_CANVAS_TARGET_TOKENS` 等 Token 常量。 */
 export const DEFAULT_CANVAS_TARGET_CHARS = DEFAULT_CANVAS_TARGET_TOKENS;
@@ -217,9 +225,10 @@ function toChapter(row: CanvasChapterRow): WorkingCanvasChapter {
 }
 
 /**
- * 清洗并按宽松物理护栏（默认 100 估算 Token）裁剪单条章节摘要：
+ * 清洗并按宽松物理护栏（默认 140 估算 Token，V2.2b 句界安全截断）裁剪单条章节摘要：
  * - 折叠多行换行与连续空白，保证单条摘要始终为干净单行目录项；
- * - 超过物理护栏时按 Unicode 码点安全截断，绝不撕裂代理对、绝不放任目录区膨胀。
+ * - 未超限时原样保留；超限时优先在 `[65%, 100%]` 区间内按完整句界/分句边界干净收尾，
+ *   避免腰斩日期或括号，绝不撕裂代理对、绝不放任目录区膨胀。
  */
 export function sanitizeChapterSummary(
   rawSummary: string,

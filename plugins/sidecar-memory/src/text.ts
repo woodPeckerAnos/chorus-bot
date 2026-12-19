@@ -153,13 +153,23 @@ function isCjkOrFullwidthCodePoint(cp: number): boolean {
 }
 
 /**
+ * 句界/分句边界截断的最低保留比例（V2.2b）：
+ * 仅在 `[65%, 100%]` 预算区间内寻找最后一个完整句界/分句标点收尾，
+ * 避免为了迁就过早的句号而丢弃超过 35% 的摘要信息量。
+ */
+const CANVAS_SUMMARY_BOUNDARY_MIN_RATIO = 0.65;
+
+/**
  * 按与 `estimateCanvasTokens` 完全一致的 1/4 token 权重安全截断文本（零外部依赖、零 Intl.Segmenter）。
  *
- * 用于章节目录摘要（`chapterSummary`）等宽松物理护栏：
+ * V2.2b 修复（解决 V2.2a 章节摘要在括号/日期中间被硬截断如 `(week of 202…` 的问题）：
  * - 先折叠换行为单空格，防止多行内容破坏只读目录的列表结构；
  * - 未超过 `maxTokens` 时原样返回；
- * - 超过 `maxTokens` 时按 Unicode 码点安全截断（绝不撕裂 emoji 代理对），末尾附加 `…`，
- *   严格保证输出满足 `estimateCanvasTokens(result) <= maxTokens`。
+ * - 仅当确实超限时，在不超过 `maxTokens` 的前缀中，优先寻找位于 `[65%, 100%]` 预算区间内的
+ *   最后一个完整句界/分句边界（`. `、`; `、`! `、`? `、`。`、`；`、`！`、`？`，优先避开未闭合括号内部），
+ *   在其处干净收尾（不附 `…`）；
+ * - 仅当区间内完全无标点边界时，再回退到词边界（ASCII 空格）或 Unicode 码点边界并附 `…`，
+ *   严格保证输出满足 `estimateCanvasTokens(result) <= maxTokens` 且绝不撕裂 emoji 代理对。
  */
 export function truncateCanvasTextByTokens(text: string, maxTokens: number): string {
   const normalized = normalizeWhitespace(text);
@@ -172,22 +182,84 @@ export function truncateCanvasTextByTokens(text: string, maxTokens: number): str
     return "…";
   }
 
-  // 为末尾省略号 "…"（非 CJK，计 1 个 quarterToken，按 1 整 token 预留以留足安全余量）保留空间。
-  const maxQuarterBudget = (safeMax - 1) * 4;
-  let usedQuarters = 0;
-  const kept: string[] = [];
+  const chars = Array.from(normalized);
+  const fullBudgetQuarters = safeMax * 4;
+  const minBoundaryQuarters = Math.ceil(fullBudgetQuarters * CANVAS_SUMMARY_BOUNDARY_MIN_RATIO);
 
-  for (const ch of normalized) {
+  let usedQuarters = 0;
+  let parenDepth = 0;
+  let lastBalancedBoundaryLen = -1;
+  let lastAnyBoundaryLen = -1;
+
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i]!;
     const cp = ch.codePointAt(0) ?? 0;
     const weight = isCjkOrFullwidthCodePoint(cp) ? 4 : 1;
-    if (usedQuarters + weight > maxQuarterBudget) {
+    if (usedQuarters + weight > fullBudgetQuarters) {
       break;
     }
-    kept.push(ch);
     usedQuarters += weight;
+
+    if (ch === "(" || ch === "（") {
+      parenDepth += 1;
+    } else if (ch === ")" || ch === "）") {
+      parenDepth = Math.max(0, parenDepth - 1);
+    }
+
+    if (usedQuarters >= minBoundaryQuarters) {
+      const nextCh = chars[i + 1];
+      const isAsciiBoundary =
+        (ch === "." || ch === ";" || ch === "!" || ch === "?")
+        && (nextCh === " " || nextCh === undefined);
+      const isCjkBoundary = ch === "。" || ch === "；" || ch === "！" || ch === "？";
+      if (isAsciiBoundary || isCjkBoundary) {
+        lastAnyBoundaryLen = i + 1;
+        if (parenDepth === 0) {
+          lastBalancedBoundaryLen = i + 1;
+        }
+      }
+    }
   }
 
-  const prefix = kept.join("").trimEnd();
+  const chosenBoundaryLen = lastBalancedBoundaryLen > 0
+    ? lastBalancedBoundaryLen
+    : lastAnyBoundaryLen;
+  if (chosenBoundaryLen > 0) {
+    const cleanCut = chars.slice(0, chosenBoundaryLen).join("").trimEnd();
+    if (cleanCut.length > 0 && estimateCanvasTokens(cleanCut) <= safeMax) {
+      return cleanCut;
+    }
+  }
+
+  // 回退路径：区间内完全无标点边界时，先尝试在 [65%, 100%] 内的词边界（ASCII 空格）断开，
+  // 仍无空格则按 Unicode 码点安全截断并附 "…"（"…" 非 CJK 计 1 quarterToken）。
+  const ellipsisBudgetQuarters = fullBudgetQuarters - 1;
+  const minWordQuarters = Math.ceil(ellipsisBudgetQuarters * CANVAS_SUMMARY_BOUNDARY_MIN_RATIO);
+  let fallbackQuarters = 0;
+  let maxEllipsisLen = 0;
+  let lastSpaceEndLen = -1;
+
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i]!;
+    const cp = ch.codePointAt(0) ?? 0;
+    const weight = isCjkOrFullwidthCodePoint(cp) ? 4 : 1;
+    if (fallbackQuarters + weight > ellipsisBudgetQuarters) {
+      break;
+    }
+    fallbackQuarters += weight;
+    maxEllipsisLen = i + 1;
+    if (ch === " " && fallbackQuarters - weight >= minWordQuarters) {
+      lastSpaceEndLen = i;
+    }
+  }
+
+  const nextAfterFallback = chars[maxEllipsisLen];
+  const cutsMidWord =
+    nextAfterFallback !== undefined
+    && nextAfterFallback !== " "
+    && chars[maxEllipsisLen - 1] !== " ";
+  const fallbackLen = cutsMidWord && lastSpaceEndLen > 0 ? lastSpaceEndLen : maxEllipsisLen;
+  const prefix = chars.slice(0, fallbackLen).join("").trimEnd();
   return prefix.length > 0 ? `${prefix}…` : "…";
 }
 

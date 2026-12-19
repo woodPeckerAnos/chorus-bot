@@ -7,8 +7,14 @@ import {
   estimateCanvasTokens,
   extractLiteralTokens,
   preprocessForMemory,
+  truncateCanvasTextByTokens,
   verifyEvidenceAttribution,
 } from "../text.js";
+import {
+  DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS,
+  DEFAULT_CHAPTER_SUMMARY_RECOMMENDED_TOKENS,
+  sanitizeChapterSummary,
+} from "../working-canvas-manager.js";
 
 describe("preprocessForMemory", () => {
   it("完整剥离历史连发 envelope，普通编号列表保持原样", () => {
@@ -93,5 +99,76 @@ describe("estimateCanvasTokens (language-agnostic, zero Intl.Segmenter)", () => 
       .replace(/\/\*[\s\S]*?\*\//gu, "")
       .replace(/\/\/.*$/gmu, "");
     expect(codeOnly).not.toContain("Segmenter");
+  });
+});
+
+describe("V2.2b truncateCanvasTextByTokens & chapterSummary guardrail (140 tokens, sentence-boundary safe)", () => {
+  it("preserves summaries <= 140 tokens verbatim without trailing ellipsis", () => {
+    expect(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS).toBe(140);
+    expect(DEFAULT_CHAPTER_SUMMARY_RECOMMENDED_TOKENS).toBe(110);
+
+    const summaryWithin140 =
+      "Between 2022-01-21 and 2022-05-02, Joanna printed her first screenplay (2022-01-21), auditioned for a writing gig (2022-03-23), joined a writers group (2022-04-21), and started developing Finding Home while testing dairy-free dessert recipes. Nate won his first gaming tournament (mid-Jan 2022), dyed his hair purple (week of 2022-04-08), and won his second tournament (week of 2022-04-25).";
+    const tokens = estimateCanvasTokens(summaryWithin140);
+    expect(tokens).toBeGreaterThan(80);
+    expect(tokens).toBeLessThanOrEqual(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS);
+
+    expect(truncateCanvasTextByTokens(summaryWithin140, DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS)).toBe(summaryWithin140);
+    expect(sanitizeChapterSummary(summaryWithin140)).toBe(summaryWithin140);
+    expect(sanitizeChapterSummary(summaryWithin140)).not.toMatch(/…$/u);
+  });
+
+  it("cuts cleanly at sentence/semicolon boundary in [65%, 100%] without slicing '(week of 2022-06-03)' in half", () => {
+    // 构造超过 140 tokens 的多句摘要，且末句末尾含日期括号 `(week of 2022-06-03)`：
+    // 若粗暴硬截断会产生 `(week of 202…`；V2.2b 应在 [65%, 100%] 区间内的前一句句号处干净收尾。
+    const sentence1 =
+      "Between 2022-05-12 and 2022-06-05, Joanna hiked new forest trails near her town and photographed Whispering Falls (2022-05-12), while Nate adopted a playful rescue dog named Max (2022-05-20) and kept practicing for upcoming regional competitions.";
+    const sentence2 =
+      "Joanna finished her third screenplay about loss, identity, and connection, shared full revisions with her writing group, and received a generic rejection letter from a major production company (2022-06-03).";
+    const sentence3 =
+      "Nate also won another regional video game tournament (week of 2022-06-03) and planned a summer gaming party for his local friends to celebrate together.";
+    const overLimit = `${sentence1} ${sentence2} ${sentence3}`;
+
+    expect(estimateCanvasTokens(overLimit)).toBeGreaterThan(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS);
+    const expectedClean = `${sentence1} ${sentence2}`;
+    expect(estimateCanvasTokens(expectedClean)).toBeGreaterThanOrEqual(Math.ceil(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS * 0.65));
+    expect(estimateCanvasTokens(expectedClean)).toBeLessThanOrEqual(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS);
+
+    const truncated = truncateCanvasTextByTokens(overLimit, DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS);
+    expect(truncated).toBe(expectedClean);
+    expect(truncated).toMatch(/\(2022-06-03\)\.$/u);
+    expect(truncated).not.toContain("(week of 202");
+    expect(truncated).not.toMatch(/…$/u);
+    expect(estimateCanvasTokens(truncated)).toBeLessThanOrEqual(DEFAULT_CHAPTER_SUMMARY_MAX_TOKENS);
+
+    // 同步校验分号 `; ` 与中文句界 `。` / `；` 干净截断
+    const semicolonSummary = `${"A".repeat(120)}; ${"B".repeat(180)}; ${"C".repeat(200)} (week of 2022-06-03)`;
+    const cutSemicolon = truncateCanvasTextByTokens(semicolonSummary, 100);
+    expect(cutSemicolon).toBe(`${"A".repeat(120)}; ${"B".repeat(180)};`);
+    expect(estimateCanvasTokens(cutSemicolon)).toBeLessThanOrEqual(100);
+
+    const cjkSummary = `${"一月到三月期间完成了多轮排练与初稿整理。".repeat(3)}四月完成了剧场首演并复盘记录；五月计划继续巡演与录制工作。`;
+    const cutCjk = truncateCanvasTextByTokens(cjkSummary, 80);
+    expect(cutCjk).toMatch(/[。；]$/u);
+    expect(cutCjk).not.toMatch(/…$/u);
+    expect(estimateCanvasTokens(cutCjk)).toBeLessThanOrEqual(80);
+  });
+
+  it("falls back safely to word/code-point boundary with ellipsis when no punctuation exists in [65%, 100%]", () => {
+    // 1. 纯英文无标点长串：应在词边界断开并附 `…`，且不超限
+    const wordsOnly = Array.from({ length: 120 }, (_, i) => `milestone${i}`).join(" ");
+    const cutWords = truncateCanvasTextByTokens(wordsOnly, 80);
+    expect(cutWords).toMatch(/…$/u);
+    expect(estimateCanvasTokens(cutWords)).toBeLessThanOrEqual(80);
+    // 词边界回退不应把末尾词切半（应以完整 milestone<digits> 结尾后接 …）
+    expect(cutWords).toMatch(/milestone\d+…$/u);
+
+    // 2. 完全无标点、无空格的超长连续串（含 emoji 代理对）：按 Unicode 码点安全截断，绝不撕裂代理对
+    const unspaced = `${"🔥".repeat(20)}${"x".repeat(700)}`;
+    const cutUnspaced = truncateCanvasTextByTokens(unspaced, 140);
+    expect(cutUnspaced).toMatch(/…$/u);
+    expect(estimateCanvasTokens(cutUnspaced)).toBeLessThanOrEqual(140);
+    // 确保不含孤立 UTF-16 代理码元
+    expect(/[\uD800-\uDFFF]/u.test(cutUnspaced)).toBe(false);
   });
 });
