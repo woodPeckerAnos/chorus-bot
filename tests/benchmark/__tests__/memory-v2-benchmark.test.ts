@@ -10,6 +10,7 @@ import {
   DefaultSilentKernel,
   DefaultSlowOrchestrator,
   DefaultStep0Router,
+  LegacyStep0DecisionGate,
   type KernelEventSink,
 } from "@chorus-bot/kernel";
 import { FakeLlmClient } from "@chorus-bot/llm";
@@ -22,7 +23,7 @@ import {
   MemorySidecar,
   preprocessForMemory,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechGate, LlmTalker } from "@chorus-bot/speech";
+import { DefaultSpeechRunner, LlmTalker } from "@chorus-bot/speech";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
 
@@ -251,20 +252,23 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
     const orchestrator = new DefaultSlowOrchestrator(llm, registry, workers);
     const gateway = new MockChannelGateway({ modality: "text", idlePushThresholdMs: 15_000 });
     const talker = new LlmTalker({ client: llm, cacheableSystemPrefix: "PERSONA" });
-    let gate: DefaultSpeechGate;
+    let gate: DefaultSpeechRunner;
     const sink: KernelEventSink = {
-      onStanceReady: (i) => gate.onStanceFrame(i),
+      onSpeechDirective: (request) => gate.startDirective(request),
+      onSpeechCancel: (sessionId, turnId, reason) =>
+        gate.cancelDirective(sessionId, turnId, reason),
       onMindStateUpdated: (i) => gate.onMindStateUpdated(i),
     };
+    const step0 = new DefaultStep0Router(llm);
     const kernel = new DefaultSilentKernel({
       eventLog,
       mindStates,
-      step0: new DefaultStep0Router(llm),
+      decisionGate: new LegacyStep0DecisionGate(step0, registry),
       orchestrator,
       registry,
       sink,
     });
-    gate = new DefaultSpeechGate({
+    gate = new DefaultSpeechRunner({
       gateway,
       talker,
       recentTurns: (sid) => eventLog.listRecentTurns(sid, 3),
@@ -303,6 +307,7 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
       expect(spawnedCaps).toEqual([MEMORY_RECALL_CAP_ID]);
     } finally {
       await gate.dispose();
+      await kernel.dispose();
       sidecar.dispose();
     }
   });

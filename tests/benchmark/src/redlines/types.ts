@@ -22,8 +22,9 @@ export interface RedlineEvaluation {
   readonly unexpectedDispatchCount: number;
   readonly missedDispatchCount: number;
   readonly entryRouteDecisionCount: number;
-  /** 初始 HOLD、没有在超时前 DONE、也没有被后续 stance 取代的回合数。 */
+  /** @legacy 旧 BRIDGE 探针或新 STALL_PULSE 探针的可评估回合数；提前 DONE/合法抢占不计入。 */
   readonly holdEligible: number;
+  /** @legacy 旧协议统计 BRIDGE 首块送达；新协议统计非抢占 STALL 后唯一 COMPLETED SETTLED。 */
   readonly holdFallbackCount: number;
   readonly staleReceiptLeakCount: number;
   readonly capabilityConflictCount: number;

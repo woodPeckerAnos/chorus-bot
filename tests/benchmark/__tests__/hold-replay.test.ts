@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { TurnDecisionObservation } from "@chorus-bot/contracts";
 import { replayScenario } from "../src/replay.js";
 import type { BenchmarkScenario } from "../src/schema.js";
 import { buildHoldProbeScenarios } from "../src/prepare.js";
@@ -46,8 +47,8 @@ const scenario: BenchmarkScenario = {
   ],
 };
 
-describe("HOLD 时间轴回放", () => {
-  it("1800ms 降级一次，3.5s DONE 后补发 DIRECT", async () => {
+describe("legacy HOLD 的 STALL_PULSE 时间轴回放", () => {
+  it("1800ms 非抢占 STALL，3.5s DONE 后补发 UTTER 并 SETTLED", async () => {
     const run = await replayScenario(scenario, {
       configuration: {
         llmMode: "annotated",
@@ -61,24 +62,38 @@ describe("HOLD 时间轴回放", () => {
       settleTimeoutMs: 6000,
     });
     expect(run.errors).toEqual([]);
-    const talkerPostures = run.timeline
-      .filter((event) => event.type === "TALKER_STARTED")
-      .map((event) => (event.payload?.["stance"] as { posture?: string } | undefined)?.posture);
-    expect(talkerPostures).toEqual(["BRIDGE", "DIRECT"]);
+    const speechKinds = run.timeline
+      .filter((event) => event.type === "SPEECH_DIRECTIVE")
+      .map((event) => (event.payload?.["directive"] as { kind?: string } | undefined)?.kind);
+    expect(speechKinds.at(-1)).toBe("UTTER");
+    expect(speechKinds.slice(0, -1).every((kind) => kind === "ACK")).toBe(true);
     const botTexts = run.domainEvents
       .filter((event) => event.type === "BOT_SPOKE")
       .map((event) => (event.type === "BOT_SPOKE" ? event.actualSpokenText : ""));
     expect(botTexts.join("\n")).toContain("受控检索结果");
-    const bridge = run.timeline.find(
-      (event) =>
-        event.type === "TALKER_STARTED" &&
-        (event.payload?.["stance"] as { posture?: string } | undefined)?.posture === "BRIDGE",
+    const stall = run.timeline.find((event) => {
+      if (event.type !== "DECISION_OBSERVED") return false;
+      const observation = event.payload?.["observation"] as TurnDecisionObservation | undefined;
+      return observation?.event.type === "STALL_PULSE";
+    });
+    expect(stall?.tMs).toBeGreaterThanOrEqual(1750);
+    expect(stall?.tMs).toBeLessThan(2600);
+    const observation = stall?.payload?.["observation"] as TurnDecisionObservation | undefined;
+    expect(["ACK", "SILENT"]).toContain(observation?.decision.speech.kind);
+    const worker = run.timeline.find((event) => event.type === "WORKER_STARTED");
+    expect(
+      run.timeline.some(
+        (event) => event.type === "WORKER_ABORTED" && event.actionId === worker?.actionId,
+      ),
+    ).toBe(false);
+    const settlements = run.domainEvents.filter(
+      (event) => event.type === "TURN_SETTLED" && event.turnId === "hold-medium-smoke:query",
     );
-    expect(bridge?.tMs).toBeGreaterThanOrEqual(1750);
-    expect(bridge?.tMs).toBeLessThan(2600);
+    expect(settlements).toHaveLength(1);
+    expect(settlements[0]).toMatchObject({ type: "TURN_SETTLED", reason: "COMPLETED" });
   }, 8000);
 
-  it("live 形状探针以 HOLD 名片和 2500ms 桩真实触发 1800ms 降级", async () => {
+  it("live 形状探针以 legacy HOLD 名片和 2500ms 桩验证 STALL 收敛", async () => {
     const probe = buildHoldProbeScenarios()[0];
     if (probe === undefined) throw new Error("HOLD probe missing");
     const run = await replayScenario(probe, {
@@ -94,7 +109,9 @@ describe("HOLD 时间轴回放", () => {
       settleTimeoutMs: 8_000,
     });
     expect(run.errors).toEqual([]);
-    const metrics = evaluateScenarioMetrics(run, evaluateRedlines(run));
+    const redlines = evaluateRedlines(run);
+    expect(redlines.violations).toEqual([]);
+    const metrics = evaluateScenarioMetrics(run, redlines);
     expect(metrics.holdEligible).toBe(1);
     expect(metrics.holdFallbackCount).toBe(1);
     expect(metrics.holdFallbackRate).toMatchObject({ numerator: 1, denominator: 1, value: 1 });

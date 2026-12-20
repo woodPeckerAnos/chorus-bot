@@ -1,5 +1,6 @@
+import type { MemoryRecallPayload, RecalledMemoryNode } from "@chorus-bot/contracts";
 import { FakeLlmClient } from "@chorus-bot/llm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_RECALL_TOP_K,
@@ -129,17 +130,21 @@ describe("MemoryColdStore semantic-first RRF, rawCosine & default topK=5", () =>
     }
   });
 
-  it("returns up to 5 nodes by default for recall() and MemoryRecallExecutor, and bounds MemoryRecallProjector to maxSummaryTokens", async () => {
+  it("returns 5 nodes by default and projects every full node without the legacy total budget", async () => {
     const db = createTestDb();
-    const store = new MemoryColdStore(db);
+    const createdAt = "2026-12-20T00:00:00.000Z";
+    const store = new MemoryColdStore(db, { now: () => new Date(createdAt) });
+    const fullContentSuffix = `\n  ${"岚山步行细节".repeat(65)}\n末行  保留   空白`;
+    const fullAnnotation = `最新行程更新：改乘早班电车避开人流\n${"早班电车细节".repeat(45)}\n  备注第二行  保留空白`;
 
     for (let i = 1; i <= 7; i += 1) {
+      const content = `京都秋季红叶路线备忘第${i}站：岚山渡月桥周边步行安排${i === 7 ? fullContentSuffix : ""}`;
       await store.archiveNode({
         sessionId: "s-topk",
         nodeId: `node-${i}`,
-        content: `京都秋季红叶路线备忘第${i}站：岚山渡月桥周边步行安排`,
+        content,
         evidenceQuote: `京都秋季红叶路线备忘第${i}站`,
-        ownUtterance: `京都秋季红叶路线备忘第${i}站：岚山渡月桥周边步行安排`,
+        ownUtterance: content,
         turnId: `t-${i}`,
         createdSeq: i,
       });
@@ -149,7 +154,7 @@ describe("MemoryColdStore semantic-first RRF, rawCosine & default topK=5", () =>
     store.addAnnotation({
       sessionId: "s-topk",
       targetNodeId: "node-7",
-      note: "最新行程更新：改乘早班电车避开人流",
+      note: fullAnnotation,
       sourceTurnId: "t-ann",
       createdSeq: 20,
     });
@@ -160,6 +165,7 @@ describe("MemoryColdStore semantic-first RRF, rawCosine & default topK=5", () =>
     });
     expect(DEFAULT_RECALL_TOP_K).toBe(5);
     expect(defaultRecall.nodes).toHaveLength(5);
+    expect(defaultRecall.nodes[0]?.createdAt).toBe(createdAt);
 
     const executor = new MemoryRecallExecutor({
       coldStore: store,
@@ -171,22 +177,123 @@ describe("MemoryColdStore semantic-first RRF, rawCosine & default topK=5", () =>
       args: { query: "京都秋季红叶路线备忘" },
       signal: new AbortController().signal,
     });
-    const rawPayload = stepUpdate.rawPayload?.["memoryRecall"] as { nodes: unknown[] };
+    expect(stepUpdate.status).toBe("DONE");
+    const rawPayload = stepUpdate.rawPayload?.memoryRecall as MemoryRecallPayload;
     expect(rawPayload.nodes).toHaveLength(5);
+    expect(rawPayload.nodes[0]?.content).toBe(defaultRecall.nodes[0]?.content);
 
-    // 默认 maxSummaryTokens=280 时，5 条适中长度节点均可完整投影且保留备注。
     const defaultProjector = new MemoryRecallProjector();
     const projectedDefault = defaultProjector.projectToFacts(stepUpdate);
-    expect(projectedDefault.facts.length).toBeGreaterThanOrEqual(3);
-    expect(projectedDefault.facts.length).toBeLessThanOrEqual(5);
-    expect(projectedDefault.facts[0]).toContain("最新行程更新：改乘早班电车避开人流");
+    expect(projectedDefault.facts).toHaveLength(5);
+    expect(
+      projectedDefault.facts[0]?.startsWith(
+        `[冷库回忆][factId=memory:node-7 | node=node-7 | createdAt=${createdAt} |`,
+      ),
+    ).toBe(true);
+    expect(projectedDefault.facts[0]).toContain(fullContentSuffix);
+    expect(projectedDefault.facts[0]).toContain(fullAnnotation);
+    expect(projectedDefault.facts[0]).toContain(`sourceTurnId=t-ann`);
+    expect(projectedDefault.facts[0]).toContain(`createdAt=${createdAt}`);
+    expect(projectedDefault.facts[0]?.length).toBeGreaterThan(480);
 
-    // 紧缩预算时，投影器必须截断靠后节点，优先完整保留排位第 1 的节点及其演进备注。
-    const tightProjector = new MemoryRecallProjector({ maxSummaryTokens: 90 });
-    const projectedTight = tightProjector.projectToFacts(stepUpdate);
-    expect(projectedTight.facts).toHaveLength(1);
-    expect(projectedTight.facts[0]).toContain("node-7");
-    expect(projectedTight.facts[0]).toContain("最新行程更新：改乘早班电车避开人流");
+    // 旧构造选项不再裁掉节点，也不再启用总 token 预算。
+    const legacyOptionsProjector = new MemoryRecallProjector({
+      maxNodes: 1,
+      maxSummaryTokens: 1,
+    });
+    expect(legacyOptionsProjector.projectToFacts(stepUpdate).facts).toEqual(projectedDefault.facts);
+
+    expect(() =>
+      defaultProjector.projectToFacts({
+        ...stepUpdate,
+        summary: "这段摘要绝不能退化成认知事实",
+        rawPayload: { memoryRecall: { query: "非法载荷" } },
+      }),
+    ).toThrow(TypeError);
+
+    const emptyUpdate = await executor.runLocalHandler({
+      actionId: "act-empty",
+      toolName: "recall_memories",
+      args: { query: "没有匹配内容" },
+      signal: new AbortController().signal,
+    });
+    expect(defaultProjector.projectToFacts(emptyUpdate).facts).toEqual([]);
+  });
+
+  it("runs a multi-query wave concurrently, emits one DONE, deduplicates nodes and reports hits", async () => {
+    const createdAt = "2026-12-20T00:00:00.000Z";
+    const makeNode = (nodeId: string, content = nodeId): RecalledMemoryNode => ({
+      nodeId,
+      content,
+      evidenceQuote: content,
+      evidenceCount: 1,
+      createdSeq: 1,
+      createdAt,
+      score: 1,
+      annotations: [],
+    });
+    const pending = new Map<string, (payload: MemoryRecallPayload) => void>();
+    const recall = vi.fn(
+      ({ query }: { query: string }) =>
+        new Promise<MemoryRecallPayload>((resolve) => {
+          pending.set(query, resolve);
+        }),
+    );
+    const onRecalled = vi.fn();
+    const executor = new MemoryRecallExecutor({
+      coldStore: { recall } as unknown as MemoryColdStore,
+      resolveSessionId: () => "s-wave",
+      onRecalled,
+    });
+
+    const updatePromise = executor.runLocalHandler({
+      actionId: "act-wave",
+      toolName: "recall_memories",
+      args: { queries: ["alpha", "beta", "gamma"] },
+      signal: new AbortController().signal,
+    });
+    expect(recall.mock.calls.map(([input]) => input.query)).toEqual(["alpha", "beta", "gamma"]);
+
+    // 逆序完成不会改变 wave 的查询顺序或首次命中去重顺序。
+    pending.get("gamma")?.({ query: "gamma", mode: "literal_fallback", nodes: [] });
+    pending.get("beta")?.({
+      query: "beta",
+      mode: "literal_fallback",
+      nodes: [makeNode("node-beta"), makeNode("node-shared", "later duplicate")],
+    });
+    pending.get("alpha")?.({
+      query: "alpha",
+      mode: "hybrid_online",
+      nodes: [makeNode("node-shared", "first full content")],
+    });
+
+    const update = await updatePromise;
+    expect(update.status).toBe("DONE");
+    const payload = update.rawPayload?.memoryRecall as MemoryRecallPayload;
+    expect(payload.queries).toEqual(["alpha", "beta", "gamma"]);
+    expect(payload.hits).toEqual([
+      { query: "alpha", mode: "hybrid_online", nodeIds: ["node-shared"] },
+      { query: "beta", mode: "literal_fallback", nodeIds: ["node-beta", "node-shared"] },
+      { query: "gamma", mode: "literal_fallback", nodeIds: [] },
+    ]);
+    expect(payload.nodes.map((node) => node.nodeId)).toEqual(["node-shared", "node-beta"]);
+    expect(payload.nodes[0]?.content).toBe("first full content");
+    expect(onRecalled).toHaveBeenCalledTimes(3);
+    expect(onRecalled).toHaveBeenNthCalledWith(
+      1,
+      "s-wave",
+      expect.objectContaining({ query: "alpha" }),
+    );
+    expect(onRecalled).toHaveBeenNthCalledWith(
+      2,
+      "s-wave",
+      expect.objectContaining({ query: "beta" }),
+    );
+    expect(onRecalled).toHaveBeenNthCalledWith(
+      3,
+      "s-wave",
+      expect.objectContaining({ query: "gamma" }),
+    );
   });
 });
 

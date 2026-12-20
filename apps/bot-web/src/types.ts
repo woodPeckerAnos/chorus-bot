@@ -109,6 +109,8 @@ export type DomainEvent =
        * 可选：历史已落盘事件与旧夹具没有该字段，缺省时回退到 consumedSparkIds 推导。
        */
       artifactUrls?: readonly string[];
+      speechKind?: "ack" | "utter";
+      mindVersion?: number;
     })
   | (BaseDomainEvent & {
       type: "STANCE_ISSUED";
@@ -130,6 +132,27 @@ export type DomainEvent =
       type: "PROACTIVE_TRIGGER";
       source: string;
       payload: Record<string, unknown>;
+    })
+  | (BaseDomainEvent & {
+      type: "PRESENCE_UPDATED";
+      turnId: string;
+      state: "recalling" | "working" | "idle";
+    })
+  | (BaseDomainEvent & {
+      type: "TURN_SETTLED";
+      turnId: string;
+      reason:
+        | "COMPLETED"
+        | "SUPERSEDED"
+        | "INTERRUPTED"
+        | "SHUTDOWN"
+        | "QUOTA_EXHAUSTED"
+        | "WALL_TIMEOUT";
+      mindVersion: number;
+      lastSpokenMindVersion: number;
+      reentryCount: number;
+      recallHopCount: number;
+      utterCount: number;
     });
 
 export interface ActiveActionRef {
@@ -194,6 +217,12 @@ export interface TurnTelemetry {
   talkerDispatchMs: number | null;
   step0Attempts: number;
   step0FallbackUsed: boolean;
+  decisionAttempts?: number;
+  decisionFallbackUsed?: boolean;
+  decisionFallbackCount?: number;
+  reentries?: readonly unknown[];
+  recallHops?: readonly unknown[];
+  settledReason?: string;
 }
 
 /** /api/health 中单个档位最终生效的路由；只含环境变量名，不含密钥。 */

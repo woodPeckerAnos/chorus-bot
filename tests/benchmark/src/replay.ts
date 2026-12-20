@@ -1,5 +1,4 @@
 import type { LlmClient } from "@chorus-bot/llm";
-import type { StanceFrame } from "@chorus-bot/contracts";
 import { createBenchmarkHarness } from "./harness.js";
 import type { BenchmarkMessage, BenchmarkScenario } from "./schema.js";
 import { buildReplayItems, logicalTurnText, replayDelay, type ReplayItem } from "./timeline.js";
@@ -205,8 +204,11 @@ export async function replayScenario(
         userText,
         modality: "text",
       })
-      .then((stance: StanceFrame) => {
-        recorder.record("INPUT_FINISHED", { turnId, payload: { posture: stance.posture } });
+      .then((acceptance) => {
+        recorder.record("INPUT_FINISHED", {
+          turnId: acceptance.turnId,
+          payload: { acceptance },
+        });
       })
       .catch((error: unknown) => reportLocalError(error, turnId));
     inputs.push(input);

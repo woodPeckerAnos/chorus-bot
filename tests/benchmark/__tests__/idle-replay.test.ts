@@ -62,7 +62,9 @@ describe("idle Spark 时间轴回放", () => {
     const sparkDeliveries = run.domainEvents.filter(
       (event) =>
         event.type === "BOT_SPOKE" &&
-        event.consumedSparkIds.includes("creative_image_gen:create:action") &&
+        event.consumedSparkIds.some((sparkId) =>
+          sparkId.startsWith("creative_image_gen:idle-spark-smoke:create:worker:"),
+        ) &&
         !event.wasInterrupted,
     );
     expect(sparkDeliveries).toHaveLength(1);

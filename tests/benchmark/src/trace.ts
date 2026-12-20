@@ -18,6 +18,9 @@ export type TraceEventType =
   | "CAPABILITIES"
   | "STEP0_STARTED"
   | "STEP0_FINISHED"
+  /** 新 TurnDecisionGate 的真实观测；STANCE_READY 仅是旧指标的兼容投影。 */
+  | "DECISION_OBSERVED"
+  | "SPEECH_DIRECTIVE"
   | "STANCE_READY"
   | "DOMAIN_EVENT"
   | "PREFETCH_STARTED"

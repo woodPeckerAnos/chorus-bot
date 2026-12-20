@@ -41,7 +41,11 @@ function testLlm(): WebLlm & { readonly dispose: () => void } {
   const fake = new FakeLlmClient({
     onStructured: (request) =>
       request.profile === "step0_fast"
-        ? { posture: "DIRECT", intentNature: "CHAT_OR_VENT" }
+        ? {
+            speech: { kind: "UTTER", mode: "initial", requiredFactIds: [] },
+            work: [],
+            rationale: "lifecycle fixture",
+          }
         : { shouldRemember: false, category: "REJECTED", fact: "", evidenceQuote: "" },
     onStreamChat: () => ["好的。"],
   });
@@ -169,7 +173,7 @@ describe("WebBot 作用域树", () => {
       "sessions",
     ]);
     const sessions = tree.children.find((child) => child.name === "sessions");
-    expect(sessions?.children.map((child) => child.name)).toEqual(["ingress"]);
+    expect(sessions?.children.map((child) => child.name)).toEqual(["kernel", "ingress"]);
 
     // 每个节点只能出现 ScopeSnapshot 约定的元信息字段。
     for (const node of flatten(tree)) {
@@ -201,7 +205,7 @@ describe("WebBot 作用域树", () => {
       before.children
         .find((child) => child.name === "sessions")
         ?.children.map((child) => child.name),
-    ).toEqual(["ingress", "sse:s1"]);
+    ).toEqual(["kernel", "ingress", "sse:s1"]);
     expect(labels(before)).toContain("timer:coalesce:s1");
     expect(labels(before)).toContain("interval:sse-heartbeat");
     expect(labels(before)).toContain("bus-subscribe");

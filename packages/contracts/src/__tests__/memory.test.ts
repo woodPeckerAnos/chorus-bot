@@ -68,15 +68,24 @@ describe("V2 memory contracts", () => {
       evidenceQuote: "最近吃清淡点",
       evidenceCount: 2,
       createdSeq: 3,
+      createdAt: now,
       score: 0.88,
       annotations: [annotation],
     });
     const payload = MemoryRecallPayloadSchema.parse({
       query: "饮食口味",
       mode: "hybrid_online",
+      queries: ["饮食口味", "忌口"],
+      hits: [
+        { query: "饮食口味", mode: "hybrid_online", nodeIds: ["node-1"] },
+        { query: "忌口", mode: "literal_fallback", nodeIds: ["node-1"] },
+      ],
       nodes: [node],
     });
     expect(payload.nodes[0]?.annotations).toHaveLength(1);
+    expect(payload.nodes[0]?.createdAt).toBe(now);
+    expect(payload.queries).toEqual(["饮食口味", "忌口"]);
+    expect(payload.hits?.[1]?.nodeIds).toEqual(["node-1"]);
   });
 
   it("keeps MindStateSchema backwards-compatible with V1 snapshots while adding V2 slots", () => {

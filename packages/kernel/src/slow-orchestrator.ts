@@ -1,5 +1,6 @@
 import type {
   CapabilityManifestItem,
+  EffectScope,
   ToolJsonSchema,
   WorkerStepUpdate,
 } from "@chorus-bot/contracts";
@@ -11,6 +12,7 @@ interface ActivePlan {
   /** 取消信号：同时传给规划 LLM 的调用与 Worker 执行层。 */
   readonly controller: AbortController;
   readonly capId: string;
+  readonly turnScope?: EffectScope;
   /** 逻辑取消标记；即使底层传输忽略 AbortSignal，也阻止后续步骤和迟到回执。 */
   cancelled: boolean;
 }
@@ -38,6 +40,7 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
     readonly sessionId: string;
     readonly action: PlannedAction;
     readonly recentTurns: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
+    readonly scope?: EffectScope;
     readonly onWorkerUpdate: (update: WorkerStepUpdate) => Promise<void>;
   }): Promise<void> {
     const { action, onWorkerUpdate } = params;
@@ -45,9 +48,18 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
     const plan: ActivePlan = {
       controller: new AbortController(),
       capId: action.capId,
+      ...(params.scope === undefined ? {} : { turnScope: params.scope }),
       cancelled: false,
     };
     this.plans.set(action.actionId, plan);
+    const unregisterScope = params.scope?.onDispose("slow-plan", () => {
+      plan.cancelled = true;
+      plan.controller.abort(`turn ${params.scope?.signal.reason ?? "disposed"}`);
+    });
+    if (params.scope?.signal.aborted === true) {
+      plan.cancelled = true;
+      plan.controller.abort(params.scope.signal.reason);
+    }
 
     try {
       const schemas = await this.loadSchemas(spec, plan.controller.signal);
@@ -132,9 +144,37 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
         errorCode: "ORCHESTRATION_FAILED",
       });
     } finally {
+      unregisterScope?.();
       // 仅清理本代计划。理论上 actionId 唯一，但该检查可避免未来复用 id 时误删新计划。
       if (this.plans.get(action.actionId) === plan) this.plans.delete(action.actionId);
     }
+  }
+
+  /** 一个决策 wave 只提交一个 action；Executor 内部并行查询并合并为一个 DONE。 */
+  public async spawnMemoryRecall(params: {
+    readonly sessionId: string;
+    readonly actionId: string;
+    readonly queries: readonly string[];
+    readonly scope: EffectScope;
+    readonly onWorkerUpdate: (update: WorkerStepUpdate) => Promise<void>;
+  }): Promise<void> {
+    params.scope.signal.throwIfAborted();
+    const spec = this.registry.getSpec("memory_recall");
+    const toolName = "recall_memories";
+    this.assertToolAllowed(spec, toolName);
+    this.workers.submit({
+      sessionId: params.sessionId,
+      actionId: params.actionId,
+      capId: spec.capId,
+      toolName,
+      args: { sessionId: params.sessionId, queries: [...params.queries] },
+      parentScope: params.scope,
+      onUpdate: async (update) => {
+        // 直连 memory wave 不允许 STEP_CLUE 提前投影；只有唯一终态回到内核。
+        if (update.status === "STEP_CLUE") return;
+        await params.onWorkerUpdate(update);
+      },
+    });
   }
 
   public async cancelActions(actionIds: readonly string[], reason: string): Promise<void> {
@@ -208,6 +248,7 @@ export class DefaultSlowOrchestrator implements SlowOrchestrator {
           capId: params.spec.capId,
           toolName: params.toolName,
           args: params.args,
+          ...(params.plan.turnScope === undefined ? {} : { parentScope: params.plan.turnScope }),
           onUpdate: async (update) => {
             // WorkerPool 已负责丢弃取消后的迟到回执；这里再检查计划代次，覆盖
             // “工具规划已完成、下一个 Worker 尚未 submit”这一小段竞态窗口。

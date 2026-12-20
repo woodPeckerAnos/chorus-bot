@@ -1,4 +1,5 @@
 import type { Posture } from "./mind-state.js";
+import type { PresenceState, TurnSettledReason } from "./turn-protocol.js";
 
 /**
  * 领域事件的公共元数据。
@@ -32,6 +33,29 @@ export interface BotSpokeEvent extends BaseDomainEvent {
    * 可选：历史已落盘事件与既有夹具没有该字段，消费方必须容忍缺省。
    */
   readonly artifactUrls?: readonly string[];
+  /** ACK 只是过渡体感，不进入长期记忆或稳定对话前缀；历史事件缺省按 utter 解读。 */
+  readonly speechKind?: "ack" | "utter";
+  /** 单次发言对应的逻辑回合事实版本，供在途重入对账。 */
+  readonly mindVersion?: number;
+}
+
+/** 等待期的零模型成本协议态；不参与 recentTurns 或长期记忆。 */
+export interface PresenceUpdatedEvent extends BaseDomainEvent {
+  type: "PRESENCE_UPDATED";
+  turnId: string;
+  state: PresenceState;
+}
+
+/** 逻辑回合的唯一终局标记；与单条 utterance 的 BOT_SPOKE 严格区分。 */
+export interface TurnSettledEvent extends BaseDomainEvent {
+  type: "TURN_SETTLED";
+  turnId: string;
+  reason: TurnSettledReason;
+  mindVersion: number;
+  lastSpokenMindVersion: number;
+  reentryCount: number;
+  recallHopCount: number;
+  utterCount: number;
 }
 
 export interface StanceIssuedEvent extends BaseDomainEvent {
@@ -61,4 +85,10 @@ export interface ProactiveTriggerEvent extends BaseDomainEvent {
 
 /** 可进入领域事件日志的五类事实记录。 */
 export type DomainEvent =
-  UserSpokeEvent | BotSpokeEvent | StanceIssuedEvent | WorkerUpdateEvent | ProactiveTriggerEvent;
+  | UserSpokeEvent
+  | BotSpokeEvent
+  | StanceIssuedEvent
+  | WorkerUpdateEvent
+  | ProactiveTriggerEvent
+  | PresenceUpdatedEvent
+  | TurnSettledEvent;

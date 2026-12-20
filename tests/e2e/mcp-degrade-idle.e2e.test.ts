@@ -232,9 +232,7 @@ describe("MCP 降级与 idleTick Spark 推送 E2E", () => {
       body: JSON.stringify({ text: "帮我画一张图", coalesceMs: 0 }),
     });
     expect(response.status).toBe(200);
-    expect(((await response.json()) as { stance: { posture: string } }).stance.posture).toBe(
-      "BRIDGE",
-    );
+    expect(((await response.json()) as { state: string }).state).toBe("DECIDING");
 
     // 慢任务完成后，Spark 只带短 artifactUrl，Base64 不进入 MindState。
     const current = bot;
@@ -254,9 +252,9 @@ describe("MCP 降级与 idleTick Spark 推送 E2E", () => {
     expect(httpArtifact.status).toBe(200);
     expect(httpArtifact.headers.get("content-type")).toBe("image/png");
 
-    // 等 BRIDGE 暖场说完，再让会话冷场超过阈值，驱动一次 idleTick。
+    // 无证据时不产生暖场废话；等逻辑回合收敛，再驱动一次 idle Spark。
     await waitUntil(async () =>
-      (await current.eventLog.replay(sessionId)).some((event) => event.type === "BOT_SPOKE"),
+      (await current.eventLog.replay(sessionId)).some((event) => event.type === "TURN_SETTLED"),
     );
     await new Promise((resolve) => setTimeout(resolve, 80));
     await bot.runIdleTick();
@@ -264,12 +262,12 @@ describe("MCP 降级与 idleTick Spark 推送 E2E", () => {
     await waitUntil(
       async () =>
         (await current.eventLog.replay(sessionId)).filter((event) => event.type === "BOT_SPOKE")
-          .length >= 2,
+          .length >= 1,
     );
     const spoken = (await bot.eventLog.replay(sessionId)).filter(
       (event) => event.type === "BOT_SPOKE",
     );
-    expect(spoken[1]?.type === "BOT_SPOKE" ? spoken[1].consumedSparkIds : []).toEqual([
+    expect(spoken[0]?.type === "BOT_SPOKE" ? spoken[0].consumedSparkIds : []).toEqual([
       spark?.sparkId,
     ]);
     expect((await bot.mindStates.get(sessionId)).pendingSparks).toEqual([]);
@@ -279,10 +277,10 @@ describe("MCP 降级与 idleTick Spark 推送 E2E", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(
       (await bot.eventLog.replay(sessionId)).filter((event) => event.type === "BOT_SPOKE"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
 
     // 刷新后不丢图：内核在消费 Spark 之前把产物地址固化进 BOT_SPOKE。
-    expect(spoken[1]?.type === "BOT_SPOKE" ? spoken[1].artifactUrls : undefined).toEqual([
+    expect(spoken[0]?.type === "BOT_SPOKE" ? spoken[0].artifactUrls : undefined).toEqual([
       artifactUrl,
     ]);
 

@@ -10,6 +10,7 @@ import {
   DefaultSilentKernel,
   DefaultSlowOrchestrator,
   DefaultStep0Router,
+  LegacyStep0DecisionGate,
   type KernelEventSink,
 } from "@chorus-bot/kernel";
 import { FakeLlmClient } from "@chorus-bot/llm";
@@ -21,7 +22,7 @@ import {
   MemoryRecallProjector,
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechGate, LlmTalker } from "@chorus-bot/speech";
+import { DefaultSpeechRunner, LlmTalker } from "@chorus-bot/speech";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
 import { waitUntil } from "./helpers/harness.js";
@@ -140,7 +141,7 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
       onStreamChat: (request) => {
         const ctx = request.dynamicSystemContext ?? "";
         const lastMsg = request.messages.at(-1)?.content ?? "";
-        if (ctx.includes("posture=BRIDGE")) {
+        if (ctx.includes("# 发言模式：ACK")) {
           return ["我先帮你回忆一下，", "马上给你确认细节。"];
         }
         if (
@@ -221,21 +222,24 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
     const gateway = new MockChannelGateway({ modality: "text", idlePushThresholdMs: 15_000 });
     const talker = new LlmTalker({ client: llm, cacheableSystemPrefix: "STATIC_E2E_PERSONA" });
 
-    let gate: DefaultSpeechGate;
+    let gate: DefaultSpeechRunner;
     const sink: KernelEventSink = {
-      onStanceReady: (input) => gate.onStanceFrame(input),
+      onSpeechDirective: (request) => gate.startDirective(request),
+      onSpeechCancel: (sessionId, turnId, reason) =>
+        gate.cancelDirective(sessionId, turnId, reason),
       onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
     };
     const kernel = new DefaultSilentKernel({
       eventLog,
       mindStates,
-      step0: new DefaultStep0Router(llm),
+      decisionGate: new LegacyStep0DecisionGate(new DefaultStep0Router(llm), registry),
+      turnLimits: { stallPulseMs: 20 },
       orchestrator,
       registry,
       sink,
       onBackgroundError: (err) => errors.push(err),
     });
-    gate = new DefaultSpeechGate({
+    gate = new DefaultSpeechRunner({
       gateway,
       talker,
       recentTurns: (sid) => eventLog.listRecentTurns(sid, 3),

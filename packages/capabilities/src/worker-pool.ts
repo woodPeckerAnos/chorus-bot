@@ -124,7 +124,8 @@ export class DefaultWorkerPool implements WorkerPool {
 
     const record: ActiveAction = {
       input,
-      scope: this.#scope.fork(`action:${input.actionId}`),
+      // 回合调用显式挂到本 turn 的 worker 子域；旧的直接调用仍由 pool 长驻域接管。
+      scope: (input.parentScope ?? this.#scope).fork(`action:${input.actionId}`),
       terminal: false,
     };
     this.#active.set(input.actionId, record);

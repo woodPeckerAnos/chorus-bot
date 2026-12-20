@@ -7,3 +7,6 @@ export * from "./step0-router.js";
 export * from "./kernel.js";
 export * from "./slow-orchestrator.js";
 export * from "./epoch-flip-controller.js";
+export * from "./turn-decision-gate.js";
+export * from "./turn-coordinator.js";
+export * from "./legacy-step0-gate.js";

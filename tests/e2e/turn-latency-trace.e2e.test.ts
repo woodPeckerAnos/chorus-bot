@@ -32,7 +32,7 @@ describe("TurnLatencyTrace E2E", () => {
       expect(trace).toMatchObject({
         sessionId: "trace-session",
         turnId: "trace-turn",
-        step0Attempts: 1,
+        decisionAttempts: 1,
         step0FallbackUsed: false,
       });
       expect(trace.tStep0Start).toBeDefined();

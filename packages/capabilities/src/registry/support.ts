@@ -44,6 +44,8 @@ export interface SubmitActionInput {
   readonly capId: string;
   readonly toolName: string;
   readonly args: Readonly<Record<string, unknown>>;
+  /** 可选逻辑回合作用域；缺省仍归属长驻 worker-pool，兼容既有直接调用。 */
+  readonly parentScope?: import("@chorus-bot/contracts").EffectScope;
   readonly onUpdate: (update: WorkerStepUpdate) => Promise<void>;
 }
 

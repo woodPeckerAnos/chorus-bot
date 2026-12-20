@@ -1,4 +1,10 @@
-import type { ConsolidationStrategy, MindState } from "@chorus-bot/contracts";
+import type {
+  ConsolidationStrategy,
+  EffectScope,
+  MindState,
+  TurnDecisionGate,
+  TurnDecisionObservation,
+} from "@chorus-bot/contracts";
 import type { CapabilityRegistry } from "@chorus-bot/capabilities";
 import type { EventLogStore, MindStateStore } from "@chorus-bot/store";
 import type { EpochFlipController, EpochFlipTriggerReason } from "../epoch-flip-controller.js";
@@ -8,6 +14,7 @@ import type {
   SlowOrchestrator,
   Step0Router,
 } from "../silent-kernel.js";
+import type { TurnCoordinatorLimits } from "../turn-coordinator.js";
 
 /**
  * 同模型 Cache-Safe Fork 异步整理回调契约（由组合根桥接 `CacheSafeForkConsolidator`）。
@@ -34,7 +41,12 @@ export type ForkConsolidationHandler = (
 export interface SilentKernelOptions {
   readonly eventLog: EventLogStore;
   readonly mindStates: MindStateStore;
-  readonly step0: Step0Router;
+  /** @deprecated 仅保留旧测试/benchmark 的编译入口；新运行路径使用 decisionGate。 */
+  readonly step0?: Step0Router;
+  readonly decisionGate?: TurnDecisionGate;
+  readonly turnLimits?: TurnCoordinatorLimits;
+  readonly parentScope?: EffectScope;
+  readonly onTurnDecision?: (observation: TurnDecisionObservation) => void;
   readonly orchestrator: SlowOrchestrator;
   readonly registry: CapabilityRegistry;
   readonly sink: KernelEventSink;
@@ -60,4 +72,6 @@ export interface SilentKernelOptions {
 export interface ActiveAction extends PlannedAction {
   /** 能力声明的时延档；立项时快照，供 StanceFrame 的 inflightActions 使用。 */
   readonly etaTier: "FAST" | "MEDIUM" | "LONG";
+  readonly originTurnId?: string;
+  readonly workerKind?: "memory_recall" | "tool_worker";
 }

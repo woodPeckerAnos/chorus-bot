@@ -1,4 +1,4 @@
-import type { BotSpokeEvent, StanceFrame } from "@chorus-bot/contracts";
+import type { BotSpokeEvent, StanceFrame, TurnDecisionObservation } from "@chorus-bot/contracts";
 import { findInputByUserText, mergedExpectationForInput } from "../expectations.js";
 import {
   type BotOutput,
@@ -84,6 +84,9 @@ export function evaluateHoldFallbacks(
   >,
   violations: RedlineViolation[],
 ): { readonly eligible: number; readonly fallbacks: number } {
+  if (timeline.some((event) => event.type === "DECISION_OBSERVED")) {
+    return evaluateLegacyStallConvergence(timeline, domainRecords, initialStances, violations);
+  }
   let eligible = 0;
   let fallbacks = 0;
   for (const [turnId, initial] of initialStances) {
@@ -164,6 +167,120 @@ export function evaluateHoldFallbacks(
     }
   }
   return { eligible, fallbacks };
+}
+
+/**
+ * 新协议没有 HOLD 到期自动 BRIDGE。保留旧指标字段，但成功条件改为：
+ * STALL_PULSE 不抢占（ACK 可选），且逻辑回合最终唯一、正常地 TURN_SETTLED。
+ */
+function evaluateLegacyStallConvergence(
+  timeline: readonly TraceEvent[],
+  domainRecords: readonly DomainRecord[],
+  initialStances: ReadonlyMap<
+    string,
+    { readonly event: TraceEvent; readonly stance: StanceFrame; readonly index: number }
+  >,
+  violations: RedlineViolation[],
+): { readonly eligible: number; readonly fallbacks: number } {
+  const observations = timeline.flatMap((event, index) => {
+    const observation = decisionObservationPayload(event);
+    return observation === undefined ? [] : [{ event, index, observation }];
+  });
+  let eligible = 0;
+  let fallbacks = 0;
+  for (const [turnId, initial] of initialStances) {
+    if (initial.stance.posture !== "HOLD") continue;
+    const settlements = domainRecords.filter(
+      (record) => record.event.type === "TURN_SETTLED" && record.event.turnId === turnId,
+    );
+    const stall = observations.find(
+      (item) =>
+        item.index > initial.index &&
+        item.observation.turnId === turnId &&
+        item.observation.event.type === "STALL_PULSE",
+    );
+    if (stall === undefined) {
+      const terminal = settlements.at(-1)?.event;
+      // Worker 在 STALL 前完成，或回合被后续输入合法抢占，不属于等待探针分母。
+      if (
+        terminal?.type === "TURN_SETTLED" &&
+        (terminal.reason === "COMPLETED" ||
+          terminal.reason === "SUPERSEDED" ||
+          terminal.reason === "INTERRUPTED")
+      ) {
+        continue;
+      }
+      eligible += 1;
+      violations.push({
+        code: "HOLD_FALLBACK_MISSING",
+        message: "legacy HOLD 未观察到 STALL_PULSE，且没有正常 SETTLED 收敛",
+        turnId,
+        evidence: `settlements=${settlements.length}`,
+      });
+      continue;
+    }
+    const beforeStall = settlements.find((record) => record.tMs <= stall.event.tMs)?.event;
+    if (
+      beforeStall?.type === "TURN_SETTLED" &&
+      (beforeStall.reason === "COMPLETED" ||
+        beforeStall.reason === "SUPERSEDED" ||
+        beforeStall.reason === "INTERRUPTED")
+    ) {
+      continue;
+    }
+
+    eligible += 1;
+    const workerIds = new Set(
+      timeline.flatMap((event) =>
+        event.type === "WORKER_STARTED" && event.turnId === turnId && event.actionId !== undefined
+          ? [event.actionId]
+          : [],
+      ),
+    );
+    const abortedAfterStall = timeline.some(
+      (event, index) =>
+        index > stall.index &&
+        event.type === "WORKER_ABORTED" &&
+        event.actionId !== undefined &&
+        workerIds.has(event.actionId),
+    );
+    const speechKind = stall.observation.decision.speech.kind;
+    const nonPreemptive = speechKind === "SILENT" || speechKind === "ACK";
+    const completed =
+      settlements.length === 1 &&
+      settlements[0]?.event.type === "TURN_SETTLED" &&
+      settlements[0].event.reason === "COMPLETED" &&
+      settlements[0].tMs >= stall.event.tMs;
+    if (nonPreemptive && !abortedAfterStall && completed) {
+      fallbacks += 1;
+      continue;
+    }
+    violations.push({
+      code: "HOLD_FALLBACK_MISSING",
+      message: !nonPreemptive
+        ? "STALL_PULSE 只能 SILENT 或 ACK，不得用 UTTER 抢占等待中的结果"
+        : abortedAfterStall
+          ? "STALL_PULSE 后在途 worker 被取消，旧 HOLD 探针发生抢占"
+          : "STALL_PULSE 后未以唯一 COMPLETED TURN_SETTLED 收敛",
+      turnId,
+      evidence: `speech=${speechKind}; settlements=${settlements.length}; abortedAfterStall=${abortedAfterStall}`,
+    });
+  }
+  return { eligible, fallbacks };
+}
+
+function decisionObservationPayload(event: TraceEvent): TurnDecisionObservation | undefined {
+  if (event.type !== "DECISION_OBSERVED") return undefined;
+  const observation = event.payload?.["observation"];
+  if (
+    typeof observation !== "object" ||
+    observation === null ||
+    !("event" in observation) ||
+    !("decision" in observation)
+  ) {
+    return undefined;
+  }
+  return observation as TurnDecisionObservation;
 }
 
 export function evaluateStaleReceipts(

@@ -1,5 +1,6 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { EffectScope, type TurnDecisionObservation } from "@chorus-bot/contracts";
 import {
   DefaultCapabilityRegistry,
   DefaultWorkerPool,
@@ -9,7 +10,7 @@ import {
 import {
   DefaultSilentKernel,
   DefaultSlowOrchestrator,
-  DefaultStep0Router,
+  DefaultTurnDecisionGate,
   type KernelEventSink,
 } from "@chorus-bot/kernel";
 import { EmotionSidecar } from "@chorus-bot/plugin-emotion";
@@ -21,7 +22,7 @@ import {
   MemoryRecallProjector,
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechGate, LlmTalker } from "@chorus-bot/speech";
+import { DefaultSpeechRunner, LlmTalker } from "@chorus-bot/speech";
 import {
   LocalArtifactStore,
   openChorusDatabase,
@@ -36,23 +37,33 @@ export interface CliBotOptions {
   readonly dataDirectory: string;
   readonly write: (text: string) => void;
   readonly onError?: (error: unknown) => void;
+  /** 只读决策观测，供确定性报告记录每次重入；不反向影响策略。 */
+  readonly onTurnDecision?: (observation: TurnDecisionObservation) => void;
 }
 
-/** apps 是唯一组合根：在这里连接双向回调，核心包之间仍保持编译期隔离。 */
+/** apps 是唯一组合根：双向回调在此连接，核心包仍保持编译期依赖边界。 */
 export async function createCliBot(options: CliBotOptions) {
   await mkdir(options.dataDirectory, { recursive: true });
+  const rootScope = new EffectScope("app:bot-cli");
+  // fork 顺序的逆序即停机顺序：sessions → speech → plugins → capabilities。
+  const capabilitiesScope = rootScope.fork("capabilities");
+  const pluginsScope = rootScope.fork("plugins");
+  const speechScope = rootScope.fork("speech");
+  const kernelScope = rootScope.fork("sessions");
   const config = options.configDirectory;
   const reportError = options.onError ?? ((error: unknown) => console.error(error));
   const llm = await createModelRouter(resolve(config, "models.yaml"));
-  const registry = new DefaultCapabilityRegistry();
+  const registry = new DefaultCapabilityRegistry({ parentScope: capabilitiesScope });
   await registry.loadManifestFromYaml(resolve(config, "capabilities.yaml"));
-  // 组合根只开一条连接：事件日志、MindState、产物索引与 V2 记忆 6 表共享 chorus.db。
   const database = openChorusDatabase(resolve(options.dataDirectory, "chorus.db"));
+  rootScope.onDispose("sqlite-main", () => database.close());
   const memory = new MemorySidecar({
     database: database.raw,
     llmClient: llm,
     onExtractionError: reportError,
+    extractionSignal: pluginsScope.signal,
   });
+  rootScope.onDispose("sidecar-memory", () => memory.dispose());
 
   const mcp = new McpAdapter();
   registry.registerExecutor("mcp_stdio", mcp);
@@ -79,7 +90,10 @@ export async function createCliBot(options: CliBotOptions) {
     directory: resolve(options.dataDirectory, "artifacts"),
     database,
   });
-  const workers = new DefaultWorkerPool(registry, { artifactStore: artifacts });
+  const workers = new DefaultWorkerPool(registry, {
+    artifactStore: artifacts,
+    parentScope: capabilitiesScope,
+  });
   const orchestrator = new DefaultSlowOrchestrator(llm, registry, workers);
   const gateway = new TextChannelGateway(options.write);
   const talker = new LlmTalker({
@@ -87,9 +101,11 @@ export async function createCliBot(options: CliBotOptions) {
     cacheableSystemPrefix: await readFile(resolve(config, "persona.md"), "utf8"),
   });
 
-  let gate: DefaultSpeechGate;
+  let gate: DefaultSpeechRunner;
   const sink: KernelEventSink = {
-    onStanceReady: (input) => gate.onStanceFrame(input),
+    onSpeechDirective: (request) => gate.startDirective(request),
+    onSpeechCancel: (sessionId, turnId, reason) => gate.cancelDirective(sessionId, turnId, reason),
+    // 主动 Spark 仍走既有通道；普通 worker 不再直接调用该入口。
     onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
   };
   const kernel = new DefaultSilentKernel({
@@ -97,17 +113,20 @@ export async function createCliBot(options: CliBotOptions) {
     mindStates,
     registry,
     orchestrator,
-    step0: new DefaultStep0Router(llm),
+    decisionGate: new DefaultTurnDecisionGate(llm, { onFallback: reportError }),
     sink,
+    parentScope: kernelScope,
     prefetchTimeoutMs: 80,
+    ...(options.onTurnDecision === undefined ? {} : { onTurnDecision: options.onTurnDecision }),
     onBackgroundError: reportError,
   });
-  gate = new DefaultSpeechGate({
+  gate = new DefaultSpeechRunner({
     gateway,
     talker,
     recentTurns: (sessionId) => eventLog.listRecentTurns(sessionId, 3),
     onBotSpoke: (delivery) => kernel.handleBotSpoke(delivery),
     onError: reportError,
+    parentScope: speechScope,
   });
 
   return {
@@ -117,9 +136,7 @@ export async function createCliBot(options: CliBotOptions) {
     mindStates,
     eventLog,
     dispose: async () => {
-      await gate.dispose();
-      memory.dispose();
-      database.close();
+      await rootScope.dispose("shutdown");
     },
   };
 }

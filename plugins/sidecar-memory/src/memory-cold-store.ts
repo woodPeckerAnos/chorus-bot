@@ -454,6 +454,7 @@ export class MemoryColdStore {
       evidenceCount: turnIds.length,
       ...(row.event_time !== null ? { eventTime: row.event_time } : {}),
       createdSeq: Number(row.created_seq),
+      createdAt: row.created_at,
       score: Math.round(score * 100_000) / 100_000,
       ...(rawCosine !== undefined ? { rawCosine } : {}),
       annotations,

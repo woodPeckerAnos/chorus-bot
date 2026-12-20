@@ -2,47 +2,57 @@ import type { DomainEvent } from "@chorus-bot/contracts";
 
 import type { ConversationMessage } from "./interfaces.js";
 
-/** 将严格升序的事件流投影成最近完整轮次和末尾未回答的用户消息。 */
+/** 将事件流投影为逻辑轮次；同 turn 的多次 UTTER 聚合，纯 ACK 永远不进入历史前缀。 */
 export function projectRecentTurns(
   events: readonly DomainEvent[],
   limit: number,
 ): readonly ConversationMessage[] {
   const normalizedLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
-  if (normalizedLimit === 0) {
-    return [];
-  }
+  if (normalizedLimit === 0) return [];
 
-  const completedTurns: ConversationMessage[][] = [];
+  const completedTurns: { turnId: string; messages: ConversationMessage[] }[] = [];
+  const byTurnId = new Map<string, { turnId: string; messages: ConversationMessage[] }>();
+  const usersByTurn = new Map<string, ConversationMessage>();
   let pendingUser: ConversationMessage | undefined;
 
   for (const event of events) {
     if (event.type === "USER_SPOKE") {
-      // 同一个未回答段若出现多次用户输入，最新输入替代旧输入，避免把
-      // 已过期的追问又拼回模型上下文。
       pendingUser = { role: "user", text: event.text };
+      usersByTurn.set(event.turnId, pendingUser);
       continue;
     }
-    if (event.type !== "BOT_SPOKE") {
-      continue;
-    }
+    if (event.type !== "BOT_SPOKE" || event.speechKind === "ack") continue;
 
-    if (event.actualSpokenText.trim().length > 0) {
-      const turn: ConversationMessage[] = [];
-      if (pendingUser !== undefined) {
-        turn.push(pendingUser);
-      }
-      turn.push({ role: "assistant", text: event.actualSpokenText });
+    const turnId = event.turnId;
+    const user = pendingUser ?? usersByTurn.get(turnId);
+    let turn = byTurnId.get(turnId);
+    if (turn === undefined) {
+      turn = { turnId, messages: [] };
+      if (user !== undefined) turn.messages.push(user);
+      byTurnId.set(turnId, turn);
       completedTurns.push(turn);
     }
-
-    // 无论机器人这次是否产生可展示文本，BOT_SPOKE 都结束当前轮次；
-    // 不应让之后的回答错误地消费这一轮之前的 user 消息。
+    const previousAssistant = turn.messages.findLast((message) => message.role === "assistant");
+    if (event.actualSpokenText.trim().length > 0) {
+      if (previousAssistant === undefined) {
+        turn.messages.push({ role: "assistant", text: event.actualSpokenText });
+      } else {
+        // 保留实际增量边界，但不把同一逻辑 turn 拆成多个 assistant-only 历史项。
+        turn.messages[turn.messages.lastIndexOf(previousAssistant)] = {
+          ...previousAssistant,
+          text: `${previousAssistant.text}\n${event.actualSpokenText}`,
+        };
+      }
+    }
+    // 与旧语义一致：UTTER（即使空文本）消费当前 pending user；ACK 在上面已被跳过。
     pendingUser = undefined;
   }
 
-  const messages = completedTurns.slice(-normalizedLimit).flat();
-  if (pendingUser !== undefined) {
-    messages.push(pendingUser);
-  }
+  // 空 UTTER 的旧轮次不进入文本历史；若同 turn 后续有实际增量，仍保留原始 user。
+  const nonEmpty = completedTurns.filter((turn) =>
+    turn.messages.some((message) => message.role === "assistant"),
+  );
+  const messages = nonEmpty.slice(-normalizedLimit).flatMap((turn) => turn.messages);
+  if (pendingUser !== undefined) messages.push(pendingUser);
   return messages;
 }

@@ -122,7 +122,7 @@ export function evaluateScenarioMetrics(
     holdFallbackRate: ratioMetric(
       redlines.holdFallbackCount,
       redlines.holdEligible,
-      "无初始 HOLD 且未被提前 DONE/后续 stance 取消的降级样本",
+      "没有可评估的 legacy HOLD BRIDGE/STALL 收敛探针",
     ),
     staleReceiptLeakCount: redlines.staleReceiptLeakCount,
     capabilityConflictCount: redlines.capabilityConflictCount,

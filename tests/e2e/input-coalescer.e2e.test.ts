@@ -1,4 +1,4 @@
-import type { StanceFrame } from "@chorus-bot/contracts";
+import type { TurnAcceptance } from "@chorus-bot/kernel";
 import { describe, expect, it } from "vitest";
 import {
   InputCoalescer,
@@ -7,18 +7,8 @@ import {
 } from "../../apps/bot-cli/src/input-coalescer.js";
 import { waitUntil } from "./helpers/harness.js";
 
-function stance(turnId: string): StanceFrame {
-  return {
-    turnId,
-    stateVersion: 0,
-    posture: "DIRECT",
-    holdTimeoutMs: 0,
-    interruptCurrentSpeech: false,
-    inflightActions: [],
-    missingCapabilities: [],
-    forbidClaimingIncapacity: true,
-    forbidGuessingFacts: false,
-  };
+function acceptance(turnId: string): TurnAcceptance {
+  return { turnId, state: "DECIDING" };
 }
 
 function input(turnId: string, userText: string, senderId = "sender-a"): ChannelInput {
@@ -33,7 +23,7 @@ describe("InputCoalescer", () => {
       dispatch: async (dispatchInput, metadata) => {
         calls.push({ input: { ...dispatchInput, senderId: "sender-a" }, metadata });
         await new Promise((resolve) => setTimeout(resolve, 20));
-        return stance(dispatchInput.turnId);
+        return acceptance(dispatchInput.turnId);
       },
     });
 
@@ -59,7 +49,7 @@ describe("InputCoalescer", () => {
       windowMs: 50,
       dispatch: async (dispatchInput) => {
         dispatched.push(dispatchInput.userText);
-        return stance(dispatchInput.turnId);
+        return acceptance(dispatchInput.turnId);
       },
     });
     const first = coalescer.push(input("turn-a", "甲", "sender-a"));
@@ -73,7 +63,7 @@ describe("InputCoalescer", () => {
       windowMs: 0,
       dispatch: async (dispatchInput) => {
         dispatched.push(dispatchInput.userText);
-        return stance(dispatchInput.turnId);
+        return acceptance(dispatchInput.turnId);
       },
     });
     await immediate.push(input("turn-zero", "立即"));

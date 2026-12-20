@@ -213,6 +213,7 @@ describe("Substrate cold store: hybrid RRF, isolation, fallback, anti-echo, anno
     });
     expect(recalled.nodes).toHaveLength(1);
     expect(recalled.nodes[0]?.content).toBe("用户平时不吃辣");
+    expect(recalled.nodes[0]?.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     expect(recalled.nodes[0]?.annotations.map((a) => a.createdSeq)).toEqual([5, 10]);
     expect(recalled.nodes[0]?.annotations[0]?.note).toContain("微辣可以接受");
 
@@ -229,6 +230,15 @@ describe("Substrate cold store: hybrid RRF, isolation, fallback, anti-echo, anno
     });
     const projector = new MemoryRecallProjector();
     const projected = projector.projectToFacts(update);
+    expect(
+      projected.facts[0]?.startsWith(
+        `[冷库回忆][factId=memory:${archived.nodeId} | node=${archived.nodeId} |`,
+      ),
+    ).toBe(true);
+    expect(projected.facts[0]).toContain(`createdAt=${recalled.nodes[0]?.createdAt}`);
+    expect(projected.facts[0]).toContain(
+      `createdAt=${recalled.nodes[0]?.annotations[0]?.createdAt}`,
+    );
     expect(projected.facts[0]).toContain("时间=2026-12-01");
     expect(projected.facts[0]).toContain("证据=1次");
     expect(projected.facts[0]).toContain("演进备注");

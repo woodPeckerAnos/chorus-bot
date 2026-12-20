@@ -216,7 +216,7 @@ describe("A1: 全异常工况下的字节级 Prefix-Cache 不变性契约", () =
       }),
       onStreamChat: (req) => {
         const dyn = req.dynamicSystemContext ?? "";
-        if (dyn.includes("posture=BRIDGE")) return ["稍等，我帮你翻一下之前的记录。"];
+        if (dyn.includes("# 发言模式：ACK")) return ["稍等，我帮你翻一下之前的记录。"];
         if (dyn.includes("燕麦拿铁")) return ["查到了，你平时偏好燕麦拿铁。"];
         return ["好的，没问题。"];
       },

@@ -19,6 +19,12 @@ export interface TurnTelemetryPayload {
   readonly talkerDispatchMs: number | null;
   readonly step0Attempts: number;
   readonly step0FallbackUsed: boolean;
+  readonly decisionAttempts: number;
+  readonly decisionFallbackUsed: boolean;
+  readonly decisionFallbackCount: number;
+  readonly reentries: TurnLatencyTrace["reentries"];
+  readonly recallHops: TurnLatencyTrace["recallHops"];
+  readonly settledReason?: string;
 }
 
 /**
@@ -65,6 +71,12 @@ export class TelemetryRecorder {
         trace.tTalkerDispatch !== undefined ? round(trace.tTalkerDispatch - trace.tIngress) : null,
       step0Attempts: trace.step0Attempts,
       step0FallbackUsed: trace.step0FallbackUsed,
+      decisionAttempts: trace.decisionAttempts,
+      decisionFallbackUsed: trace.decisionFallbackUsed,
+      decisionFallbackCount: trace.decisionFallbackCount,
+      reentries: structuredClone(trace.reentries),
+      recallHops: structuredClone(trace.recallHops),
+      ...(trace.settledReason === undefined ? {} : { settledReason: trace.settledReason }),
     };
   }
 }

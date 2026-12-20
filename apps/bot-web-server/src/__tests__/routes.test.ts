@@ -86,7 +86,7 @@ function stubBot(options: StubOptions = {}): WebBot {
   const enqueue = options.enqueue ?? vi.fn(() => ({ messageId: "message-1" }));
   const handleUserInput =
     options.handleUserInput ??
-    vi.fn(async () => ({ turnId: "turn-1", posture: "DIRECT" }) as never);
+    vi.fn(async () => ({ turnId: "turn-1", state: "DECIDING" }) as never);
   const onUserBargeIn = options.onUserBargeIn ?? vi.fn(async () => undefined);
   const reloadCapabilities =
     options.reloadCapabilities ?? vi.fn(async () => ({ ok: true, changed: true }));
@@ -115,7 +115,7 @@ function stubBot(options: StubOptions = {}): WebBot {
     mindStates: { get: async () => mindState },
     eventLog: { replay: async () => [] },
     workers: { listActiveActions: () => [{ actionId: "a1", capId: "realtime_search" }] },
-    kernel: { handleUserInput },
+    kernel: { handleUserInput, handleUserBargeIn: vi.fn(async () => undefined) },
     gate: { onUserBargeIn },
     registry: {
       getSpec: (capId: string) => ({
@@ -392,8 +392,8 @@ describe("POST /api/sessions/:id/messages", () => {
   });
 
   it("coalesceMs 为 0 时走同步 handleUserInput 并返回 200", async () => {
-    const stance = { turnId: "turn-1", posture: "DIRECT" };
-    const handleUserInput = vi.fn(async () => stance);
+    const acceptance = { turnId: "turn-1", state: "DECIDING" };
+    const handleUserInput = vi.fn(async () => acceptance);
     const enqueue = vi.fn();
     const app = createHttpApp(
       stubBot({
@@ -407,8 +407,8 @@ describe("POST /api/sessions/:id/messages", () => {
     });
 
     expect(response.status).toBe(200);
-    const body = (await response.json()) as { turnId: string; stance: unknown };
-    expect(body.stance).toEqual(stance);
+    const body = (await response.json()) as { turnId: string; state: unknown };
+    expect(body.state).toEqual(acceptance.state);
     expect(handleUserInput).toHaveBeenCalledWith({
       sessionId: "s1",
       turnId: body.turnId,

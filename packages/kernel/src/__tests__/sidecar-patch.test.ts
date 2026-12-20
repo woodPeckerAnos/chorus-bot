@@ -21,10 +21,12 @@ describe("SilentKernel 侧车命名空间补丁", () => {
       eventLog,
       mindStates,
       registry,
-      step0: {
-        decide: async () => {
-          throw new Error("本测试不调用 Step0");
-        },
+      decisionGate: {
+        decide: async () => ({
+          speech: { kind: "SILENT" },
+          work: [],
+          rationale: "本测试不调用决策门",
+        }),
       },
       orchestrator: {
         spawnAction: async () => {
@@ -33,7 +35,6 @@ describe("SilentKernel 侧车命名空间补丁", () => {
         cancelActions: async () => undefined,
       },
       sink: {
-        onStanceReady: async () => undefined,
         onMindStateUpdated: async () => undefined,
       },
     });

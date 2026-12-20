@@ -91,6 +91,7 @@ export interface ScenarioMetrics {
   readonly unexpectedDispatchCount: number;
   readonly missedDispatchCount: number;
   readonly entryRouteDecisionCount: number;
+  /** @legacy 字段名保持不变；新协议的分子是 STALL 非抢占并最终 SETTLED 的探针数。 */
   readonly holdEligible: number;
   readonly holdFallbackCount: number;
   readonly holdFallbackRate: RatioMetric;

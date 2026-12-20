@@ -1,6 +1,7 @@
 import type { TurnLatencyTrace } from "@chorus-bot/contracts";
 import { expect } from "vitest";
-import { DefaultSpeechGate, type BotSpokeDelivery } from "../../speech-gate.js";
+import type { BotSpokeDelivery } from "../../speech-gate.js";
+import { DefaultSpeechRunner } from "../../speech-runner.js";
 import { MockChannelGateway, type MockTalker } from "../../testing.js";
 import { FakeScheduler } from "../helpers.js";
 
@@ -19,7 +20,7 @@ export function createGate(
     (async (delivery: BotSpokeDelivery): Promise<void> => {
       deliveries.push(delivery);
     });
-  const gate = new DefaultSpeechGate({
+  const gate = new DefaultSpeechRunner({
     gateway,
     talker,
     scheduler,

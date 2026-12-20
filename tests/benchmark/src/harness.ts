@@ -9,6 +9,8 @@ import {
   type DomainEvent,
   type OutboundSpeechChunk,
   type SpeechDeliveryResult,
+  type StanceFrame,
+  type TurnDecisionObservation,
 } from "@chorus-bot/contracts";
 import { DefaultCapabilityRegistry, DefaultWorkerPool, McpAdapter } from "@chorus-bot/capabilities";
 import { SleepMockExecutor } from "@chorus-bot/capabilities/testing";
@@ -16,12 +18,19 @@ import {
   DefaultSilentKernel,
   DefaultSlowOrchestrator,
   DefaultStep0Router,
+  LegacyStep0DecisionGate,
   type KernelEventSink,
   type SlowOrchestrator,
+  type Step0Decision,
   type Step0Router,
 } from "@chorus-bot/kernel";
 import type { LlmClient } from "@chorus-bot/llm";
-import { DefaultSpeechGate, LlmTalker, type Talker, type TalkerRequest } from "@chorus-bot/speech";
+import {
+  DefaultSpeechRunner,
+  LlmTalker,
+  type Talker,
+  type TalkerRequest,
+} from "@chorus-bot/speech";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
 import { MemorySidecar } from "@chorus-bot/plugin-memory";
@@ -156,15 +165,22 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
     new LlmTalker({ client, cacheableSystemPrefix: persona }),
     recorder,
   );
-  let gate: DefaultSpeechGate;
+  const step0 = new TracedStep0Router(new DefaultStep0Router(client), recorder);
+  let gate: DefaultSpeechRunner;
   const sink: KernelEventSink = {
-    onStanceReady: async (input) => {
-      recorder.record("STANCE_READY", {
-        turnId: input.stance.turnId,
-        payload: { stance: input.stance },
+    onSpeechDirective: (request) => {
+      recorder.record("SPEECH_DIRECTIVE", {
+        turnId: request.turnId,
+        payload: {
+          speechId: request.speechId,
+          directive: request.directive,
+          mindVersion: request.mindVersion,
+        },
       });
-      await gate.onStanceFrame(input);
+      gate.startDirective(request);
     },
+    onSpeechCancel: (sessionId, turnId, reason) => gate.cancelDirective(sessionId, turnId, reason),
+    // 新内核只为 Spark/主动表达保留该入口；普通 worker 走 DECISION_OBSERVED。
     onMindStateUpdated: async (input) => {
       recorder.record("MIND_STATE", {
         payload: {
@@ -177,18 +193,44 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
       await gate.onMindStateUpdated(input);
     },
   };
-  const step0 = new TracedStep0Router(new DefaultStep0Router(client), recorder);
   const kernel = new DefaultSilentKernel({
     eventLog,
     mindStates,
-    step0,
+    decisionGate: new LegacyStep0DecisionGate(step0, registry),
+    ...(scenario.expectations.some((expectation) => expectation.posture === "HOLD")
+      ? { turnLimits: { stallPulseMs: 1800 } }
+      : {}),
+    onTurnDecision: (observation) => {
+      const legacyDecision =
+        observation.event.type === "USER_INPUT"
+          ? step0.takeDecision(observation.event.text)
+          : undefined;
+      recorder.record("DECISION_OBSERVED", {
+        turnId: observation.turnId,
+        payload: {
+          observation,
+          ...(legacyDecision === undefined ? {} : { legacyDecision }),
+        },
+      });
+      if (observation.event.type === "USER_INPUT") {
+        // @legacy 保留旧指标输入形状；权威协议事实是上面的 observation 与 acceptance。
+        recorder.record("STANCE_READY", {
+          turnId: observation.turnId,
+          payload: {
+            stance: legacyStanceProjection(observation, legacyDecision),
+            observation,
+            legacy: true,
+          },
+        });
+      }
+    },
     orchestrator,
     registry,
     sink,
     prefetchTimeoutMs: 80,
     onBackgroundError: reportError,
   });
-  gate = new DefaultSpeechGate({
+  gate = new DefaultSpeechRunner({
     gateway,
     talker,
     recentTurns: (sessionId) => eventLog.listRecentTurns(sessionId, 3),
@@ -219,6 +261,7 @@ export async function createBenchmarkHarness(options: BenchmarkHarnessOptions) {
         await orchestrator.drainSession(scenario.sessionId, 2000);
       }
       await gate.dispose();
+      await kernel.dispose();
       await sidecar.drain();
       memory.dispose();
     },
@@ -234,7 +277,10 @@ class TracedSlowOrchestrator implements SlowOrchestrator {
   ) {}
 
   public spawnAction(params: Parameters<SlowOrchestrator["spawnAction"]>[0]): Promise<void> {
+    // ActiveAction 在运行时装配 originTurnId；Step0 PlannedAction 的公开类型不含该内核字段。
+    const originTurnId = (params.action as { readonly originTurnId?: string }).originTurnId;
     this.recorder.record("WORKER_STARTED", {
+      ...(originTurnId === undefined ? {} : { turnId: originTurnId }),
       actionId: params.action.actionId,
       payload: { capId: params.action.capId, stage: "ORCHESTRATION" },
     });
@@ -313,6 +359,8 @@ class TracedEventLog extends MemoryEventLog {
 }
 
 class TracedStep0Router implements Step0Router {
+  readonly #decisionsByUserText = new Map<string, Step0Decision[]>();
+
   public constructor(
     private readonly inner: Step0Router,
     private readonly recorder: TraceRecorder,
@@ -323,6 +371,9 @@ class TracedStep0Router implements Step0Router {
     this.recorder.record("STEP0_STARTED", { payload: { userText: params.userText } });
     try {
       const decision = await this.inner.decide(params);
+      const decisions = this.#decisionsByUserText.get(params.userText) ?? [];
+      decisions.push(decision);
+      this.#decisionsByUserText.set(params.userText, decisions);
       this.recorder.record("STEP0_FINISHED", {
         payload: { userText: params.userText, durationMs: elapsed(startedAt), decision },
       });
@@ -338,6 +389,13 @@ class TracedStep0Router implements Step0Router {
       throw error;
     }
   }
+
+  public takeDecision(userText: string): Step0Decision | undefined {
+    const decisions = this.#decisionsByUserText.get(userText);
+    const decision = decisions?.shift();
+    if (decisions?.length === 0) this.#decisionsByUserText.delete(userText);
+    return decision;
+  }
 }
 
 class TracedTalker implements Talker {
@@ -352,7 +410,13 @@ class TracedTalker implements Talker {
     return (async function* (): AsyncIterable<string> {
       recorder.record("TALKER_STARTED", {
         turnId: request.stance.turnId,
-        payload: { stance: request.stance, mindState: request.mindState },
+        payload: {
+          stance: request.stance,
+          mindState: request.mindState,
+          ...(request.speechDirective === undefined
+            ? {}
+            : { speechDirective: request.speechDirective }),
+        },
       });
       try {
         for await (const chunk of inner.streamReply(request)) yield chunk;
@@ -539,4 +603,29 @@ function tool(name: string) {
 
 function elapsed(startedAt: number): number {
   return Math.round((performance.now() - startedAt) * 1000) / 1000;
+}
+
+/** 只供旧指标读取黄金 posture/control 标签，不回填夹具 actionId 作为权威 workerId。 */
+function legacyStanceProjection(
+  observation: TurnDecisionObservation,
+  decision: Step0Decision | undefined,
+): StanceFrame {
+  return {
+    turnId: observation.turnId,
+    stateVersion: 0,
+    posture:
+      decision?.posture ?? (observation.decision.speech.kind === "SILENT" ? "HOLD" : "DIRECT"),
+    holdTimeoutMs: decision?.holdTimeoutMs ?? 0,
+    interruptCurrentSpeech: decision?.interruptCurrentSpeech ?? false,
+    inflightActions: observation.meter.activeWorkers.map((worker) => ({
+      actionId: worker.workerId,
+      capId: worker.kind,
+      intent: worker.querySummary,
+      etaTier: "MEDIUM",
+    })),
+    missingCapabilities: decision?.missingCapabilities ?? [],
+    forbidClaimingIncapacity: true,
+    forbidGuessingFacts: true,
+    ...(decision?.suggestedAngle === undefined ? {} : { suggestedAngle: decision.suggestedAngle }),
+  };
 }

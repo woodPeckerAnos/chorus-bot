@@ -5,6 +5,7 @@ import {
   DefaultSilentKernel,
   DefaultSlowOrchestrator,
   DefaultStep0Router,
+  LegacyStep0DecisionGate,
   EpochFlipController,
   type KernelEventSink,
 } from "@chorus-bot/kernel";
@@ -18,7 +19,7 @@ import {
   MemoryDatabase,
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechGate, LlmTalker } from "@chorus-bot/speech";
+import { DefaultSpeechRunner, LlmTalker } from "@chorus-bot/speech";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
 import { waitUntil } from "../helpers/harness.js";
@@ -148,15 +149,17 @@ describe("V2.2: 同模型 Cache-Safe Fork 与前台 Epoch 整块翻页字节级�
       tools: sharedTalkerTools,
     });
 
-    let gate: DefaultSpeechGate;
+    let gate: DefaultSpeechRunner;
     const sink: KernelEventSink = {
-      onStanceReady: (input) => gate.onStanceFrame(input),
+      onSpeechDirective: (request) => gate.startDirective(request),
+      onSpeechCancel: (sessionId, turnId, reason) =>
+        gate.cancelDirective(sessionId, turnId, reason),
       onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
     };
     const kernel = new DefaultSilentKernel({
       eventLog,
       mindStates,
-      step0: new DefaultStep0Router(llm),
+      decisionGate: new LegacyStep0DecisionGate(new DefaultStep0Router(llm), registry),
       orchestrator,
       registry,
       sink,
@@ -183,7 +186,7 @@ describe("V2.2: 同模型 Cache-Safe Fork 与前台 Epoch 整块翻页字节级�
       },
       onBackgroundError: (err) => errors.push(err),
     });
-    gate = new DefaultSpeechGate({
+    gate = new DefaultSpeechRunner({
       gateway,
       talker,
       recentTurns: (sid) => epochController.getActiveRecentTurns(sid),
@@ -368,15 +371,17 @@ describe("V2.2: 同模型 Cache-Safe Fork 与前台 Epoch 整块翻页字节级�
       tools: sharedTalkerTools,
     });
 
-    let gate: DefaultSpeechGate;
+    let gate: DefaultSpeechRunner;
     const sink: KernelEventSink = {
-      onStanceReady: (input) => gate.onStanceFrame(input),
+      onSpeechDirective: (request) => gate.startDirective(request),
+      onSpeechCancel: (sessionId, turnId, reason) =>
+        gate.cancelDirective(sessionId, turnId, reason),
       onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
     };
     const kernel = new DefaultSilentKernel({
       eventLog,
       mindStates,
-      step0: new DefaultStep0Router(llm),
+      decisionGate: new LegacyStep0DecisionGate(new DefaultStep0Router(llm), registry),
       orchestrator,
       registry,
       sink,
@@ -402,7 +407,7 @@ describe("V2.2: 同模型 Cache-Safe Fork 与前台 Epoch 整块翻页字节级�
       },
       onBackgroundError: (err) => errors.push(err),
     });
-    gate = new DefaultSpeechGate({
+    gate = new DefaultSpeechRunner({
       gateway,
       talker,
       recentTurns: (sid) => epochController.getActiveRecentTurns(sid),

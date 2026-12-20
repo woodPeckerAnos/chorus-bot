@@ -197,6 +197,20 @@ export class AnnotatedLlmClient implements LlmClient {
     return (async function* (): AsyncIterable<string> {
       if (request.signal?.aborted) return;
       const context = request.dynamicSystemContext ?? "";
+      const directiveKind = /# 发言模式：ACK/u.test(context)
+        ? "ACK"
+        : /# 发言模式：UTTER/u.test(context)
+          ? "UTTER"
+          : undefined;
+      const directiveFacts = directiveKind === "UTTER" ? readDirectiveFacts(context) : [];
+      const directiveFact = directiveFacts.find(
+        (item) =>
+          !item.text.includes("执行失败") && !client.#spokenFacts.has(`factId:${item.factId}`),
+      );
+      const directiveFailure = directiveFacts.find(
+        (item) =>
+          item.text.includes("执行失败") && !client.#spokenFacts.has(`factId:${item.factId}`),
+      );
       const posture = /posture=(DIRECT|HOLD|BRIDGE);/u.exec(context)?.[1] ?? "DIRECT";
       const interrupted = /interrupt=true/u.test(context);
       const mindState = readMindState(context);
@@ -219,7 +233,16 @@ export class AnnotatedLlmClient implements LlmClient {
         turnId.startsWith("spark:") || (spark !== undefined && latestUserText === spark.summary);
       const acknowledgements = ["好，我按这个来。", "嗯，收到。", "行，就按你说的。"] as const;
       let text: string;
-      if (posture === "BRIDGE") {
+      if (directiveKind === "ACK") {
+        text = "嗯，我在，先留意这条的确认结果。";
+      } else if (directiveFact !== undefined) {
+        // directive 只提供本回合获准事实；保留槽位模板，交给真实 OutputGuard 水合。
+        text = directiveFact.text;
+        client.#spokenFacts.add(`factId:${directiveFact.factId}`);
+      } else if (directiveFailure !== undefined) {
+        text = "刚才那项没拿到可确认的结果，先不硬编。";
+        client.#spokenFacts.add(`factId:${directiveFailure.factId}`);
+      } else if (posture === "BRIDGE") {
         // 三句结构：SpeechGate 的 lookahead 会把第一句扣到第二句句界才放行，
         // 因此被抢占时才能观察到“已送达一半”的截断对账，而不是空文本。
         text = "这个话题我接上了。先说说已经确定的部分。别的等结果出来再补。";
@@ -281,6 +304,24 @@ export class PlannerOverrideClient implements LlmClient {
     }
     return await this.primary.embed(request);
   };
+}
+
+function readDirectiveFacts(context: string): readonly { factId: string; text: string }[] {
+  const match = /# 本次允许依据的完整已核实事实\n\n([\s\S]*?)(?:\n\n|$)/u.exec(context)?.[1];
+  if (match === undefined) return [];
+  try {
+    const value = JSON.parse(match) as unknown;
+    if (!Array.isArray(value)) return [];
+    return value.flatMap((item) => {
+      if (typeof item !== "object" || item === null) return [];
+      const fact = item as { factId?: unknown; text?: unknown };
+      return typeof fact.factId === "string" && typeof fact.text === "string"
+        ? [{ factId: fact.factId, text: fact.text }]
+        : [];
+    });
+  } catch {
+    return [];
+  }
 }
 
 function hydrateSlots(text: string, slots: Readonly<Record<string, string>>): string {

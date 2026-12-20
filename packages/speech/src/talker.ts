@@ -146,7 +146,10 @@ export class LlmTalker implements Talker {
       ...(stablePrefix.prioritySystemContext !== undefined
         ? { prioritySystemContext: stablePrefix.prioritySystemContext }
         : {}),
-      dynamicSystemContext: buildDynamicSystemContext(request.stance, request.mindState),
+      dynamicSystemContext:
+        request.speechDirective === undefined
+          ? buildDynamicSystemContext(request.stance, request.mindState)
+          : buildDirectiveDynamicSystemContext(request),
       dynamicContextAtTail: true,
       messages: appendCurrentTurnMessage(stablePrefix.messages, request.userText, request.stance),
       ...(stablePrefix.tools !== undefined ? { tools: stablePrefix.tools } : {}),
@@ -155,6 +158,37 @@ export class LlmTalker implements Talker {
       signal: request.signal,
     };
   }
+}
+
+/** ACK/initial/delta 三种新协议模式；动态事实只来自本回合台账快照。 */
+export function buildDirectiveDynamicSystemContext(request: TalkerRequest): string {
+  const directive = request.speechDirective;
+  if (directive === undefined) return buildDynamicSystemContext(request.stance, request.mindState);
+  if (directive.kind === "ACK") {
+    // ACK 不携带 MindState/画布/槽位：既防止猜测答案，也避免过渡句改变记忆稳定前缀语义。
+    return [
+      "# 发言模式：ACK",
+      `仅用人设口吻说一句简短过渡或安抚，聚焦：${directive.focusHint}`,
+      `最终正文不得超过 ${directive.maxChars} 个 Unicode 字符。`,
+      "严禁给出猜测性答案、事实结论、排查清单、替代性收尾方案或未来承诺；不要复述内部协议。",
+    ].join("\n");
+  }
+  const sections = [
+    `# 发言模式：UTTER (${directive.mode})`,
+    `requiredFactIds=${JSON.stringify(directive.requiredFactIds)}`,
+    "# 本次允许依据的完整已核实事实",
+    stableStringify(request.verifiedFacts ?? []),
+    "严格依据上述已核实事实作答，不得编造未查证信息。若多条事实含时间或先后语义，以正文逻辑、eventTime/createdAt 与最新状态为准。不要朗读 factId、workerId 或版本号。",
+  ];
+  if (directive.mode === "delta_update") {
+    sections.push(
+      "# 本轮已经实际送达的内容",
+      stableStringify(request.turnContext?.spokenInThisTurn ?? []),
+      "自然承接本轮已说过的话，直接补充或纠正前文，不重复已讲过的铺垫；只表达本次新增 requiredFactIds 带来的实质增量。",
+    );
+  }
+  sections.push("# 槽位协议", slotInstruction(request.mindState));
+  return sections.join("\n\n");
 }
 
 /**

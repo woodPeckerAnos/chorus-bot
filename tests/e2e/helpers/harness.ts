@@ -1,16 +1,21 @@
 import { fileURLToPath } from "node:url";
-import type { CognitiveSidecar } from "@chorus-bot/contracts";
+import type {
+  CognitiveSidecar,
+  GateDecision,
+  TurnDecisionGate,
+  TurnDecisionInput,
+} from "@chorus-bot/contracts";
 import { DefaultCapabilityRegistry, DefaultWorkerPool } from "@chorus-bot/capabilities";
 import { SleepMockExecutor } from "@chorus-bot/capabilities/testing";
 import {
   DefaultSilentKernel,
   DefaultSlowOrchestrator,
-  DefaultStep0Router,
   type KernelEventSink,
   type Step0Decision,
+  type TurnCoordinatorLimits,
 } from "@chorus-bot/kernel";
 import { FakeLlmClient } from "@chorus-bot/llm";
-import { DefaultSpeechGate, LlmTalker, type TalkerRequest } from "@chorus-bot/speech";
+import { DefaultSpeechRunner, LlmTalker, type TalkerRequest } from "@chorus-bot/speech";
 import { MockChannelGateway, MockTalker, type MockTalkerHandler } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
 
@@ -64,14 +69,74 @@ export function decision(
   };
 }
 
+/** 仅迁移旧 E2E 夹具：旧姿态不再存在，HOLD/BRIDGE 都只映射为“先工作”，不创建超时。 */
+class HarnessDecisionGate implements TurnDecisionGate {
+  readonly #decisions: Step0Decision[];
+
+  public constructor(decisions: readonly Step0Decision[]) {
+    this.#decisions = [...decisions];
+  }
+
+  public async decide(input: TurnDecisionInput): Promise<GateDecision> {
+    if (input.event.type === "USER_INPUT") {
+      const old = this.#decisions.shift();
+      const actions = old?.actionsToSpawn ?? [];
+      const work: GateDecision["work"] = actions.map((action) => ({
+        kind: "SPAWN_WORKER",
+        capability: action.capId,
+        input: { intent: action.intent },
+      }));
+      const shouldWait = actions.length > 0 && old?.posture !== "DIRECT";
+      return {
+        speech: shouldWait
+          ? { kind: "SILENT" }
+          : { kind: "UTTER", mode: "initial", requiredFactIds: [] },
+        work,
+        rationale: "legacy fixture mapped to speech/work protocol",
+      };
+    }
+    if (input.event.type === "STALL_PULSE" && input.meter.ackCount === 0) {
+      return {
+        speech: { kind: "ACK", maxChars: 40, focusHint: "仍在等待已确认结果" },
+        work: [],
+        rationale: "non-preemptive stall acknowledgement fixture",
+      };
+    }
+    const unspoken = [...input.meter.unspokenFactIds];
+    if (unspoken.length > 0 && input.meter.utterCount < input.meter.maxUtterances) {
+      return {
+        speech: {
+          kind: "UTTER",
+          mode: input.meter.utterCount === 0 ? "initial" : "delta_update",
+          requiredFactIds: unspoken,
+        },
+        work: [],
+        rationale: "speak newly committed fixture facts",
+      };
+    }
+    if (
+      input.event.type === "WORKER_FAILED" &&
+      input.meter.utterCount === 0 &&
+      input.meter.maxUtterances > 0
+    ) {
+      return {
+        speech: { kind: "UTTER", mode: "initial", requiredFactIds: [] },
+        work: [],
+        rationale: "graceful worker failure response fixture",
+      };
+    }
+    return { speech: { kind: "SILENT" }, work: [], rationale: "fixture converged" };
+  }
+}
+
 export interface HarnessOptions {
   readonly decisions: readonly Step0Decision[];
   readonly workerDelayMs?: number;
   readonly talkerReplies?: readonly (readonly string[] | MockTalkerHandler)[];
   readonly voice?: boolean;
   readonly gateway?: MockChannelGateway;
-  /** 打点 E2E 走真实 LlmTalker + Fake transport，其余竞态测试继续使用可控 MockTalker。 */
   readonly useLlmTalker?: boolean;
+  readonly turnLimits?: TurnCoordinatorLimits;
 }
 
 export async function createHarness(options: HarnessOptions) {
@@ -111,7 +176,6 @@ export async function createHarness(options: HarnessOptions) {
   const workers = new DefaultWorkerPool(registry);
 
   const llm = new FakeLlmClient({
-    structured: [...options.decisions],
     onToolPlan: (request) => {
       const tool = request.tools[0];
       if (tool === undefined) throw new Error("E2E 未暴露预期工具。");
@@ -140,23 +204,25 @@ export async function createHarness(options: HarnessOptions) {
   ]);
   const selectedTalker = options.useLlmTalker === true ? new LlmTalker({ client: llm }) : talker;
   const errors: unknown[] = [];
-  let gate: DefaultSpeechGate;
+  let gate: DefaultSpeechRunner;
   const sink: KernelEventSink = {
-    onStanceReady: (input) => gate.onStanceFrame(input),
+    onSpeechDirective: (request) => gate.startDirective(request),
+    onSpeechCancel: (sessionId, turnId, reason) => gate.cancelDirective(sessionId, turnId, reason),
     onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
   };
   const orchestrator = new DefaultSlowOrchestrator(llm, registry, workers);
   const kernel = new DefaultSilentKernel({
     eventLog,
     mindStates,
-    step0: new DefaultStep0Router(llm),
+    decisionGate: new HarnessDecisionGate(options.decisions),
     orchestrator,
     registry,
     sink,
     prefetchTimeoutMs: 80,
+    ...(options.turnLimits === undefined ? {} : { turnLimits: options.turnLimits }),
     onBackgroundError: (error) => errors.push(error),
   });
-  gate = new DefaultSpeechGate({
+  gate = new DefaultSpeechRunner({
     gateway,
     talker: selectedTalker,
     recentTurns: (sessionId) => eventLog.listRecentTurns(sessionId, 3),
@@ -177,21 +243,25 @@ export async function createHarness(options: HarnessOptions) {
     talker,
     sidecar,
     errors,
-    dispose: async () => gate.dispose(),
+    dispose: async () => {
+      await kernel.dispose();
+      await gate.dispose();
+      await workers.dispose();
+    },
   };
 }
 
 async function* defaultReply(request: TalkerRequest): AsyncIterable<string> {
+  if (request.speechDirective?.kind === "ACK") {
+    yield "我还在等确认信息。";
+    return;
+  }
   if (request.mindState.verifiedFacts.some((fact) => fact.includes("价格"))) {
     yield "现在价格是 {{slot_price}}。";
     return;
   }
-  if (request.mindState.pendingSparks.length > 0 && request.stance.posture === "DIRECT") {
+  if (request.mindState.pendingSparks.length > 0 && request.speechDirective?.kind === "UTTER") {
     yield request.mindState.pendingSparks[0]?.summary ?? "成品完成了。";
-    return;
-  }
-  if (request.stance.posture === "BRIDGE") {
-    yield "我先接着聊，结果尚未确认。";
     return;
   }
   yield "好的，我在听。";

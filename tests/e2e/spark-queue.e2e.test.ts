@@ -31,8 +31,7 @@ describe("Spark Queue", () => {
         async () => (await harness.mindStates.get("spark-session")).pendingSparks.length === 1,
       );
       await harness.sidecar.waitForCommit(1);
-      expect(harness.talker.requests).toHaveLength(1);
-      expect(harness.talker.requests[0]?.stance.posture).toBe("BRIDGE");
+      expect(harness.talker.requests).toHaveLength(0);
 
       await harness.kernel.handleUserInput({
         sessionId: "spark-session",
@@ -50,7 +49,7 @@ describe("Spark Queue", () => {
       expect(lastSpoke).toMatchObject({
         type: "BOT_SPOKE",
         actualSpokenText: "插画《雨夜和弦》已经完成。",
-        consumedSparkIds: ["slow_create:create-1"],
+        consumedSparkIds: [expect.stringMatching(/^slow_create:spark-turn-1:worker:1$/u)],
       });
       expect(harness.errors).toEqual([]);
     } finally {

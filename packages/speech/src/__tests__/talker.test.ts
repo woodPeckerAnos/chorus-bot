@@ -96,6 +96,57 @@ describe("LlmTalker", () => {
     expect(interrupted.messages.at(-1)?.content).toContain("主动表达");
   });
 
+  it("ACK 不携带事实上下文；delta_update 只接收新增完整事实与本轮实际发言", () => {
+    const talker = new LlmTalker(fakeClient([]), "STATIC_PERSONA");
+    const mindState = makeMindState({ verifiedFacts: ["不应进入 ACK 的事实"] });
+    const base = {
+      userText: "继续",
+      stance: makeStance({ posture: "DIRECT" }),
+      mindState,
+      recentTurns: [{ role: "user" as const, text: "稳定历史" }],
+      turnContext: {
+        userMessage: "继续",
+        recentHistory: [{ role: "user" as const, text: "稳定历史" }],
+        spokenInThisTurn: [{ kind: "UTTER" as const, text: "前文", mindVersion: 1 }],
+      },
+      signal: new AbortController().signal,
+    };
+    const ack = talker.buildLlmRequest({
+      ...base,
+      speechDirective: { kind: "ACK", maxChars: 12, focusHint: "仍在核实" },
+      verifiedFacts: [],
+      mindVersion: 1,
+    });
+    expect(ack.dynamicSystemContext).toContain("不得超过 12");
+    expect(ack.dynamicSystemContext).not.toContain("不应进入 ACK");
+    expect(ack.cacheableSystemPrefix).toBe("STATIC_PERSONA");
+
+    const delta = talker.buildLlmRequest({
+      ...base,
+      speechDirective: {
+        kind: "UTTER",
+        mode: "delta_update",
+        requiredFactIds: ["memory:n2"],
+      },
+      verifiedFacts: [
+        {
+          factId: "memory:n2",
+          text: "新增节点的完整正文与 createdAt",
+          workerId: "w2",
+          kind: "memory_recall",
+          nodeId: "n2",
+          createdAt: "2026-12-20T00:00:00.000Z",
+          mindVersion: 2,
+        },
+      ],
+      mindVersion: 2,
+    });
+    expect(delta.dynamicSystemContext).toContain("新增节点的完整正文与 createdAt");
+    expect(delta.dynamicSystemContext).toContain("本轮已经实际送达的内容");
+    expect(delta.dynamicSystemContext).toContain("前文");
+    expect(delta.dynamicSystemContext).toContain("不重复已讲过的铺垫");
+  });
+
   it("缺失能力时允许坦诚说明暂不可用，其余能力缺失禁令仍然生效", () => {
     const talker = new LlmTalker(fakeClient([]), "PERSONA");
     const request = talker.buildLlmRequest({

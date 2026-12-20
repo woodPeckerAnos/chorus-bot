@@ -1,9 +1,13 @@
 import { z } from "zod";
 import {
+  type EffectScope,
   PostureSchema,
   type MindState,
+  type PresenceState,
   type StanceFrame,
   type Tier1RouterCard,
+  type TurnPhysicalState,
+  type TurnSpeechRequest,
   type WorkerStepUpdate,
 } from "@chorus-bot/contracts";
 
@@ -71,27 +75,52 @@ export interface SlowOrchestrator {
     readonly sessionId: string;
     readonly action: PlannedAction;
     readonly recentTurns: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
+    readonly scope?: EffectScope;
     readonly onWorkerUpdate: (update: WorkerStepUpdate) => Promise<void>;
   }): Promise<void>;
+
+  /** 多查询作为一个 wave 直接派发；实现不得再调用一次盲规划器。 */
+  spawnMemoryRecall?(params: {
+    readonly sessionId: string;
+    readonly actionId: string;
+    readonly queries: readonly string[];
+    readonly scope: EffectScope;
+    readonly onWorkerUpdate: (update: WorkerStepUpdate) => Promise<void>;
+  }): Promise<void> | void;
 
   cancelActions(actionIds: readonly string[], reason: string): Promise<void>;
 }
 
 /** apps 层通过该回调桥接 SpeechGate，kernel 不依赖 speech。 */
 export interface KernelEventSink {
-  onStanceReady(params: {
+  /** 旧姿态回调仅为历史适配保留；新协调器不会调用。 */
+  onStanceReady?(params: {
     readonly sessionId: string;
     readonly userText: string;
     readonly stance: StanceFrame;
     readonly mindState: MindState;
   }): Promise<void>;
 
-  onMindStateUpdated(params: {
+  /** Spark/主动表达仍复用该观测入口；普通 worker 不再绕过决策门直接发言。 */
+  onMindStateUpdated?(params: {
     readonly sessionId: string;
     readonly mindState: MindState;
     readonly triggerReason: "WORKER_DONE" | "WORKER_CLUE" | "SPARK_ADDED" | "PROACTIVE";
     readonly completedActionId?: string;
   }): Promise<void>;
+
+  onSpeechDirective?(request: TurnSpeechRequest): void;
+  onSpeechCancel?(sessionId: string, turnId: string, reason: string): void | Promise<void>;
+  onPresence?(params: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly state: PresenceState;
+  }): void;
+}
+
+export interface TurnAcceptance {
+  readonly turnId: string;
+  readonly state: TurnPhysicalState;
 }
 
 export interface SilentKernel {
@@ -100,9 +129,11 @@ export interface SilentKernel {
     readonly turnId: string;
     readonly userText: string;
     readonly modality: "text" | "voice";
-  }): Promise<StanceFrame>;
+  }): Promise<TurnAcceptance>;
 
   handleWorkerUpdate(sessionId: string, update: WorkerStepUpdate): Promise<MindState | null>;
+
+  handleUserBargeIn(sessionId: string): Promise<void>;
 
   handleBotSpoke(params: {
     readonly sessionId: string;
@@ -110,6 +141,9 @@ export interface SilentKernel {
     readonly actualSpokenText: string;
     readonly wasInterrupted: boolean;
     readonly consumedSparkIds: readonly string[];
+    readonly speechKind?: "ack" | "utter";
+    readonly mindVersion?: number;
+    readonly speechId?: string;
   }): Promise<void>;
 
   handleExternalTrigger(params: {

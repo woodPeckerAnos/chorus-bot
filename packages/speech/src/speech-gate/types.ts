@@ -3,8 +3,12 @@ import type {
   DisposeReport,
   EffectScope,
   MindState,
+  SpeechDirective,
   StanceFrame,
+  TurnContextSnapshot,
   TurnLatencyTrace,
+  TurnSpeechRequest,
+  VerifiedFactSnapshot,
 } from "@chorus-bot/contracts";
 
 /** 表达层使用的精简对话轮次，不依赖 kernel 的消息类型。 */
@@ -19,6 +23,10 @@ export interface TalkerRequest {
   readonly mindState: MindState;
   readonly recentTurns: readonly SpeechConversationTurn[];
   readonly signal: AbortSignal;
+  readonly speechDirective?: Extract<SpeechDirective, { kind: "ACK" | "UTTER" }>;
+  readonly verifiedFacts?: readonly VerifiedFactSnapshot[];
+  readonly turnContext?: TurnContextSnapshot;
+  readonly mindVersion?: number;
 }
 
 /** 只负责生成候选文本；交付、槽位水合与安全检查均不属于 Talker。 */
@@ -78,6 +86,9 @@ export interface BotSpokeDelivery {
   readonly actualSpokenText: string;
   readonly wasInterrupted: boolean;
   readonly consumedSparkIds: readonly string[];
+  readonly speechKind?: "ack" | "utter";
+  readonly mindVersion?: number;
+  readonly speechId?: string;
 }
 
 export type DeliverySink = (delivery: BotSpokeDelivery) => Promise<void>;
@@ -136,6 +147,7 @@ export interface ActiveUtterance {
   readonly consumedSparkIds: readonly string[];
   /** 本轮资源的所有者：Talker 流与 HOLD 定时器都挂在它下面，销毁即一并中止。 */
   readonly turnScope: EffectScope;
+  readonly directiveRequest?: TurnSpeechRequest;
   readonly done: Promise<void>;
   resolveDone: () => void;
   finalizing: boolean;

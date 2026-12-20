@@ -214,12 +214,12 @@ describe("生命周期停机 E2E", () => {
     await waitUntil(() => childProcessCount() - baseline === 1);
     expect(scopeNames(bot.rootScope.snapshot(), "cap:")).toEqual(["cap:stub_search"]);
 
-    // 聚合窗到期后进入 HOLD：turn 子域里挂着一次性 hold-fallback 定时器。
+    // 聚合窗到期后进入 ACTIVE：turn 子域挂非抢占 stall 与 worker 物理超时。
     const current = bot;
     await waitUntil(() =>
-      oneShotTimers(current.rootScope.snapshot()).includes("timer:hold-fallback"),
+      oneShotTimers(current.rootScope.snapshot()).includes("timer:stall-pulse"),
     );
-    await sse.waitFor("stance");
+    await sse.waitFor("workers");
 
     // barge-in：打断即销毁 turn 子域，作用域树不留任何一次性定时器。
     const bargeIn = await app.request(`/api/sessions/${sessionId}/barge-in`, {

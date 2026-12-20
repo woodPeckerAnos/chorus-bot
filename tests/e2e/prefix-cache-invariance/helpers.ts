@@ -10,6 +10,7 @@ import {
   DefaultSilentKernel,
   DefaultSlowOrchestrator,
   DefaultStep0Router,
+  LegacyStep0DecisionGate,
   type KernelEventSink,
 } from "@chorus-bot/kernel";
 import {
@@ -29,7 +30,7 @@ import {
   MemoryRecallProjector,
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechGate, LlmTalker } from "@chorus-bot/speech";
+import { DefaultSpeechRunner, LlmTalker } from "@chorus-bot/speech";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
 
@@ -81,7 +82,8 @@ export function assertPrefixStable(
     // 动态尾部必须是最后一条 system 消息
     const tail = current.messages.at(-1);
     expect(tail?.["role"]).toBe("system");
-    expect(String(tail?.["content"] ?? "")).toContain("# 当前表达决策");
+    // 新 Talker 的动态尾部以 SpeechDirective 为标记；前缀字节稳定断言本身保持不变。
+    expect(String(tail?.["content"] ?? "")).toContain("# 发言模式：");
 
     // 稳定前缀首条必须是静态 persona
     const prefix = current.messages.slice(0, -1);
@@ -223,23 +225,29 @@ export function makeContractHarness(scopes: EffectScope[]) {
       options.gateway ?? new MockChannelGateway({ modality: "text", idlePushThresholdMs: 15_000 });
     const talker = new LlmTalker({ client: llm, cacheableSystemPrefix: persona });
 
-    let gate: DefaultSpeechGate;
+    let gate: DefaultSpeechRunner;
     const sink: KernelEventSink = {
-      onStanceReady: (input) => gate.onStanceFrame(input),
+      onSpeechDirective: (request) => gate.startDirective(request),
+      onSpeechCancel: (sessionId, turnId, reason) =>
+        gate.cancelDirective(sessionId, turnId, reason),
       onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
     };
     const kernel = new DefaultSilentKernel({
       eventLog,
       mindStates,
-      step0: new DefaultStep0Router(llm, {
-        ...(options.onStep0Fallback !== undefined ? { onFallback: options.onStep0Fallback } : {}),
-      }),
+      decisionGate: new LegacyStep0DecisionGate(
+        new DefaultStep0Router(llm, {
+          ...(options.onStep0Fallback !== undefined ? { onFallback: options.onStep0Fallback } : {}),
+        }),
+        registry,
+      ),
+      turnLimits: { stallPulseMs: 20 },
       orchestrator,
       registry,
       sink,
       onBackgroundError: (err) => errors.push(err),
     });
-    gate = new DefaultSpeechGate({
+    gate = new DefaultSpeechRunner({
       gateway,
       talker,
       // 传入足够大的 recentTurns 窗口以验证完整多轮前缀严格单调追加。

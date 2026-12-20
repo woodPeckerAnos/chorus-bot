@@ -27,6 +27,12 @@ function requireStringArray(record: Record<string, unknown>, key: string): void 
   }
 }
 
+function requireNonnegativeNumber(record: Record<string, unknown>, key: string): void {
+  if (typeof record[key] !== "number" || !Number.isFinite(record[key]) || record[key] < 0) {
+    invalid(`${key} must be a non-negative finite number`);
+  }
+}
+
 function requireOneOf(
   record: Record<string, unknown>,
   key: string,
@@ -75,6 +81,12 @@ export function parseDomainEvent(value: unknown): DomainEvent {
       if (value.artifactUrls !== undefined) {
         requireStringArray(value, "artifactUrls");
       }
+      if (value.speechKind !== undefined) {
+        requireOneOf(value, "speechKind", ["ack", "utter"]);
+      }
+      if (value.mindVersion !== undefined) {
+        requireNonnegativeNumber(value, "mindVersion");
+      }
       break;
     case "STANCE_ISSUED":
       requireString(value, "turnId");
@@ -97,6 +109,26 @@ export function parseDomainEvent(value: unknown): DomainEvent {
       if (!isRecord(value.payload)) {
         invalid("payload must be an object");
       }
+      break;
+    case "PRESENCE_UPDATED":
+      requireString(value, "turnId");
+      requireOneOf(value, "state", ["recalling", "working", "idle"]);
+      break;
+    case "TURN_SETTLED":
+      requireString(value, "turnId");
+      requireOneOf(value, "reason", [
+        "COMPLETED",
+        "SUPERSEDED",
+        "INTERRUPTED",
+        "SHUTDOWN",
+        "QUOTA_EXHAUSTED",
+        "WALL_TIMEOUT",
+      ]);
+      requireNonnegativeNumber(value, "mindVersion");
+      requireNonnegativeNumber(value, "lastSpokenMindVersion");
+      requireNonnegativeNumber(value, "reentryCount");
+      requireNonnegativeNumber(value, "recallHopCount");
+      requireNonnegativeNumber(value, "utterCount");
       break;
     default:
       invalid("type has an unsupported value");

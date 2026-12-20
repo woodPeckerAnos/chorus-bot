@@ -157,7 +157,7 @@ export function renderMarkdownReport(report: BenchmarkReport): string {
       `- 最终 MindState：session=${finalState.sessionId}，stateVersion=${finalState.stateVersion}，updatedAt=${finalState.updatedAt}`,
       `- 错误数：${run.metrics.errorCount}；红线数：${run.redlines.violations.length}`,
       `- 入口协议清洗：意外派发 ${run.metrics.unexpectedDispatchCount}，漏派发 ${run.metrics.missedDispatchCount}，决策样本 ${run.metrics.entryRouteDecisionCount}（live/annotated 均评估）`,
-      `- HOLD：符合降级条件 ${run.metrics.holdEligible}，成功 BRIDGE ${run.metrics.holdFallbackCount}；Prefetch：${formatRatio(run.metrics.prefetchHitRate.numerator, run.metrics.prefetchHitRate.denominator)}，>80ms ${run.metrics.prefetchOver80msCount} 次`,
+      `- legacy HOLD：可评估探针 ${run.metrics.holdEligible}，BRIDGE 降级/STALL 收敛 ${run.metrics.holdFallbackCount}；Prefetch：${formatRatio(run.metrics.prefetchHitRate.numerator, run.metrics.prefetchHitRate.denominator)}，>80ms ${run.metrics.prefetchOver80msCount} 次`,
       `- 机械回执：${run.metrics.mechanicalReceiptCount} 条，占实际 Bot 消息 ${formatRatio(run.metrics.mechanicalReceiptRate.numerator, run.metrics.mechanicalReceiptRate.denominator)}；Spark 自然度 Judge V0：not_evaluated（阈值 > 4.0/5）`,
       "",
     );

@@ -16,6 +16,10 @@ function eventDot(event: DomainEvent): string {
       return event.status === "DONE" ? "bg-sage" : "bg-terra";
     case "PROACTIVE_TRIGGER":
       return "bg-gold";
+    case "PRESENCE_UPDATED":
+      return event.state === "idle" ? "bg-track-muted" : "bg-gold";
+    case "TURN_SETTLED":
+      return event.reason === "COMPLETED" ? "bg-sage" : "bg-terra";
   }
 }
 
@@ -48,6 +52,13 @@ function eventDetail(event: DomainEvent): { detail: string; full: string } {
     }
     case "PROACTIVE_TRIGGER":
       return { detail: event.source, full: JSON.stringify(event.payload) };
+    case "PRESENCE_UPDATED":
+      return { detail: `${shortId(event.turnId)} · ${event.state}`, full: event.state };
+    case "TURN_SETTLED":
+      return {
+        detail: `${shortId(event.turnId)} · ${event.reason}`,
+        full: `reentries=${event.reentryCount}; recallHops=${event.recallHopCount}; utterances=${event.utterCount}; mind=${event.mindVersion}/${event.lastSpokenMindVersion}`,
+      };
   }
 }
 

@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import type { StanceFrame } from "@chorus-bot/contracts";
+import type { TurnAcceptance } from "@chorus-bot/kernel";
 
 export interface ChannelInput {
   readonly sessionId: string;
@@ -17,12 +17,12 @@ export interface LogicalTurnMetadata {
 }
 
 type DispatchInput = Omit<ChannelInput, "senderId">;
-type Dispatch = (input: DispatchInput, metadata: LogicalTurnMetadata) => Promise<StanceFrame>;
+type Dispatch = (input: DispatchInput, metadata: LogicalTurnMetadata) => Promise<TurnAcceptance>;
 
 interface PendingFragment {
   readonly input: ChannelInput;
   readonly arrivedAt: number;
-  readonly resolve: (stance: StanceFrame) => void;
+  readonly resolve: (acceptance: TurnAcceptance) => void;
   readonly reject: (error: unknown) => void;
 }
 
@@ -60,7 +60,7 @@ export class InputCoalescer {
     return this.pending.size;
   }
 
-  public push(input: ChannelInput): Promise<StanceFrame> {
+  public push(input: ChannelInput): Promise<TurnAcceptance> {
     if (this.windowMs === 0) {
       return this.dispatch(stripSender(input), {
         sourceTurnIds: [input.turnId],
@@ -72,7 +72,7 @@ export class InputCoalescer {
     const pending = this.pending.get(key) ?? { fragments: [], timer: undefined };
     this.pending.set(key, pending);
     if (pending.timer !== undefined) clearTimeout(pending.timer);
-    const result = new Promise<StanceFrame>((resolve, reject) => {
+    const result = new Promise<TurnAcceptance>((resolve, reject) => {
       pending.fragments.push({ input, arrivedAt: this.now(), resolve, reject });
     });
     pending.timer = setTimeout(() => {

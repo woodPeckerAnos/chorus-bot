@@ -24,7 +24,7 @@ import {
 import {
   DefaultSilentKernel,
   DefaultSlowOrchestrator,
-  DefaultStep0Router,
+  DefaultTurnDecisionGate,
   type KernelEventSink,
   type SilentKernel,
 } from "@chorus-bot/kernel";
@@ -39,7 +39,7 @@ import {
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
 import {
-  DefaultSpeechGate,
+  DefaultSpeechRunner,
   LlmTalker,
   type DefaultSpeechGateOptions,
   type SpeechGate,
@@ -437,16 +437,11 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
     });
     const talker = new LlmTalker({ client: llm, cacheableSystemPrefix: persona });
 
-    let gate: DefaultSpeechGate;
+    let gate: DefaultSpeechRunner;
     const sink: KernelEventSink = {
-      onStanceReady: async (input) => {
-        bus.publish(input.sessionId, {
-          type: "stance",
-          sessionId: input.sessionId,
-          stance: input.stance,
-        });
-        await gate.onStanceFrame(input);
-      },
+      onSpeechDirective: (request) => gate.startDirective(request),
+      onSpeechCancel: (sessionId, turnId, reason) =>
+        gate.cancelDirective(sessionId, turnId, reason),
       onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
     };
     const kernel = new DefaultSilentKernel({
@@ -454,7 +449,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       mindStates,
       registry,
       orchestrator,
-      step0: new DefaultStep0Router(llm, {
+      decisionGate: new DefaultTurnDecisionGate(llm, {
         onFallback: (error) => {
           const trace = getCurrentTurnTrace();
           if (trace === undefined) {
@@ -470,6 +465,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
         },
       }),
       sink,
+      parentScope: sessionsScope,
       prefetchTimeoutMs: PREFETCH_BUDGET_MS,
       onBackgroundError: reportError,
     });
@@ -496,7 +492,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       },
       parentScope: speechScope,
     };
-    gate = new DefaultSpeechGate(gateOptions);
+    gate = new DefaultSpeechRunner(gateOptions);
 
     const ingress = new WebIngress({
       ...(options.defaultCoalesceMs === undefined

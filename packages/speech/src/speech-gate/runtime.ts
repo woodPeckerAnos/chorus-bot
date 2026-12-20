@@ -133,6 +133,7 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
       readonly userText: string | undefined;
       readonly consumedSparkIds: readonly string[];
       readonly abortReason: string;
+      readonly directiveRequest?: import("@chorus-bot/contracts").TurnSpeechRequest;
     },
   ): Promise<void> {
     // 版本栅栏/新姿态统一走 cancelActive：旧 turn 作用域在此同步中止。
@@ -149,7 +150,8 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
     });
     // 本轮 utterance 的所有者：Talker 流的 signal 直接取自 turn 作用域，
     // 打断时与 HOLD 定时器、渠道截断对账一起原子中止。
-    const turnScope = session.scope.fork(`turn:${input.stance.turnId}`);
+    const turnScope =
+      input.directiveRequest?.scope ?? session.scope.fork(`turn:${input.stance.turnId}`);
     session.turnScope = turnScope;
     const active: ActiveUtterance = {
       sessionId: session.sessionId,
@@ -162,6 +164,7 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
       ...(input.userText !== undefined ? { userText: input.userText } : {}),
       consumedSparkIds: [...new Set(input.consumedSparkIds)],
       turnScope,
+      ...(input.directiveRequest === undefined ? {} : { directiveRequest: input.directiveRequest }),
       done,
       resolveDone,
       finalizing: false,
@@ -219,12 +222,26 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
   }
 
   protected async pump(session: SessionState, active: ActiveUtterance): Promise<void> {
-    const guarded = new StreamingOutputGuard(this.outputGuard, active.stance, active.mindState);
+    const directive = active.directiveRequest?.directive;
+    const guardMindState =
+      directive?.kind === "ACK"
+        ? { ...active.mindState, verifiedFacts: [], passthroughSlots: {} }
+        : active.mindState;
+    const guarded = new StreamingOutputGuard(this.outputGuard, active.stance, guardMindState);
     let deliveredGuardedText = false;
+    let emittedAckChars = 0;
+    const maxAckChars = directive?.kind === "ACK" ? directive.maxChars : undefined;
 
-    const pushGuarded = async (text: string): Promise<boolean> => {
+    const pushGuarded = async (rawText: string): Promise<boolean> => {
+      let text = rawText;
       if (text.length === 0) {
         return true;
+      }
+      if (maxAckChars !== undefined) {
+        const remaining = Math.max(0, maxAckChars - emittedAckChars);
+        text = Array.from(text).slice(0, remaining).join("");
+        if (text.length === 0) return true;
+        emittedAckChars += Array.from(text).length;
       }
       if (!this.isCurrent(session, active)) {
         return false;
@@ -240,13 +257,27 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
     };
 
     try {
-      const recentTurns = await this.recentTurns(active.sessionId);
+      const recentTurns =
+        active.directiveRequest?.turnContext.recentHistory ??
+        (await this.recentTurns(active.sessionId));
       const request = {
-        ...(active.userText !== undefined ? { userText: active.userText } : {}),
+        ...(active.directiveRequest !== undefined
+          ? { userText: active.directiveRequest.turnContext.userMessage }
+          : active.userText !== undefined
+            ? { userText: active.userText }
+            : {}),
         stance: active.stance,
         mindState: active.mindState,
         recentTurns,
         signal: active.turnScope.signal,
+        ...(active.directiveRequest === undefined
+          ? {}
+          : {
+              speechDirective: active.directiveRequest.directive,
+              verifiedFacts: active.directiveRequest.verifiedFacts,
+              turnContext: active.directiveRequest.turnContext,
+              mindVersion: active.directiveRequest.mindVersion,
+            }),
       };
       const trace = getCurrentTurnTrace();
       if (trace !== undefined && trace.tTalkerDispatch === undefined) {
@@ -260,8 +291,12 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
         if (!(await pushGuarded(guarded.push(rawChunk)))) {
           return;
         }
+        if (maxAckChars !== undefined && emittedAckChars >= maxAckChars) break;
       }
-      if (!(await pushGuarded(guarded.flush()))) {
+      if (
+        !(maxAckChars !== undefined && emittedAckChars >= maxAckChars) &&
+        !(await pushGuarded(guarded.flush()))
+      ) {
         return;
       }
       if (!this.isCurrent(session, active)) {
@@ -271,7 +306,11 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
       if (!deliveredGuardedText) {
         // 合法 slot 水合为空或 Talker 没有正文时，沿用确定性安全回退，
         // 避免 begin 后静默 finish；回退本身同样是普通非 final 增量。
-        if (!(await pushGuarded("请补充关键细节，以便基于已确认的信息准确回答。"))) {
+        const fallback =
+          directive?.kind === "ACK"
+            ? "我还在等已确认的信息。"
+            : "请补充关键细节，以便基于已确认的信息准确回答。";
+        if (!(await pushGuarded(fallback))) {
           return;
         }
       }
@@ -375,7 +414,9 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
     }
     // abort 已结束渠道写入；再等 pump 退出 async iterator，之后新流才能
     // begin。delivery 去重以 utteranceId 为键，同 turn 的重生成仍可分别记录。
-    await active.done;
+    // 渠道 abort 已封闭旧写流；不再等待一个可能完全忽略 AbortSignal 的 Talker。
+    // generation/active identity 会拦住它以后交付的任何 chunk，finally 仍可自行回收。
+    active.resolveDone();
     await disposing;
     this.scheduleDelivery(session, active, result, true);
   }
@@ -440,6 +481,16 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
       actualSpokenText,
       wasInterrupted,
       consumedSparkIds: active.consumedSparkIds,
+      ...(active.directiveRequest === undefined
+        ? {}
+        : {
+            speechKind:
+              active.directiveRequest.directive.kind === "ACK"
+                ? ("ack" as const)
+                : ("utter" as const),
+            mindVersion: active.directiveRequest.mindVersion,
+            speechId: active.directiveRequest.speechId,
+          }),
     });
   }
 

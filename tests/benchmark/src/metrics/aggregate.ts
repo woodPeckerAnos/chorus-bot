@@ -313,7 +313,7 @@ export function aggregateMetrics(
       ),
       ratioCheck(
         "hold_fallback",
-        "HOLD 到期降级率",
+        "legacy HOLD BRIDGE/STALL 收敛率",
         aggregate.holdFallbackRate,
         `≥ ${percent(thresholds.holdFallbackRateMin)}`,
         "gte",

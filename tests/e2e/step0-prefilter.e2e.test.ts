@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createHarness, decision, waitUntil } from "./helpers/harness.js";
 
-describe("Step 0 快筛与预取边界", () => {
-  it("纯附和跳过 LLM 但保留 prefetch；纯取消只取消活跃动作", async () => {
+describe("输入预取与抢占边界", () => {
+  it("每次输入保留 prefetch；新输入立即抢占旧动作", async () => {
     const harness = await createHarness({
       workerDelayMs: 4_000,
       decisions: [
@@ -27,8 +27,9 @@ describe("Step 0 快筛与预取边界", () => {
         userText: "现在价格多少？",
         modality: "text",
       });
-      await waitUntil(() => harness.executor.lastSignalFor("active-search") !== undefined);
-      expect(harness.llm.structuredRequests).toHaveLength(1);
+      await waitUntil(() => harness.workers.listActiveActions("prefilter-session").length === 1);
+      const oldWorkerId = harness.workers.listActiveActions("prefilter-session")[0]!.actionId;
+      expect(harness.llm.structuredRequests).toHaveLength(0);
       expect(harness.sidecar.prefetchInputs).toEqual(["现在价格多少？"]);
 
       const cancelled = await harness.kernel.handleUserInput({
@@ -37,10 +38,9 @@ describe("Step 0 快筛与预取边界", () => {
         userText: "算了不用了",
         modality: "text",
       });
-      expect(cancelled.posture).toBe("DIRECT");
-      expect(cancelled.interruptCurrentSpeech).toBe(true);
-      expect(harness.executor.lastSignalFor("active-search")?.aborted).toBe(true);
-      expect(harness.llm.structuredRequests).toHaveLength(1);
+      expect(cancelled.state).toBe("DECIDING");
+      expect(harness.executor.lastSignalFor(oldWorkerId)?.aborted).toBe(true);
+      expect(harness.llm.structuredRequests).toHaveLength(0);
       expect(harness.sidecar.prefetchInputs).toEqual(["现在价格多少？", "算了不用了"]);
 
       const direct = await harness.kernel.handleUserInput({
@@ -49,8 +49,8 @@ describe("Step 0 快筛与预取边界", () => {
         userText: "👍",
         modality: "text",
       });
-      expect(direct.posture).toBe("DIRECT");
-      expect(harness.llm.structuredRequests).toHaveLength(1);
+      expect(direct.state).toBe("DECIDING");
+      expect(harness.llm.structuredRequests).toHaveLength(0);
       expect(harness.sidecar.prefetchInputs).toHaveLength(3);
       expect(harness.errors).toEqual([]);
     } finally {

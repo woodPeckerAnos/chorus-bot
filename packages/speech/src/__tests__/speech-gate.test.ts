@@ -7,6 +7,7 @@
  */
 import { performance } from "node:perf_hooks";
 import {
+  EffectScope,
   createTurnLatencyTrace,
   getCurrentTurnTrace,
   runWithTurnTrace,
@@ -77,6 +78,31 @@ describe("DefaultSpeechGate", () => {
     expect(gateway.chunks.map((chunk) => chunk.deltaText)).toEqual(["首块", "第二块"]);
     expect(gateway.chunks.every((chunk) => !chunk.isFinal)).toBe(true);
     expect(gateway.events.map((event) => event.type)).toEqual(["begin", "push", "push", "finish"]);
+    await gate.dispose();
+  });
+
+  it("ACK directive 在渠道边界硬限字符，并回传 speechKind/mindVersion", async () => {
+    const talker = new MockTalker([["一二三四五六", "不应送达"]]);
+    const { gate, deliveries } = createGate(talker);
+    const scope = new EffectScope("ack-test");
+    gate.startDirective({
+      sessionId: "session-1",
+      turnId: "turn-ack",
+      speechId: "speech-ack",
+      directive: { kind: "ACK", maxChars: 4, focusHint: "等待确认" },
+      mindState: makeMindState(),
+      verifiedFacts: [],
+      turnContext: { userMessage: "问题", recentHistory: [], spokenInThisTurn: [] },
+      mindVersion: 7,
+      scope,
+    });
+    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+    expect(deliveries[0]).toMatchObject({
+      actualSpokenText: "一二三四",
+      speechKind: "ack",
+      mindVersion: 7,
+      speechId: "speech-ack",
+    });
     await gate.dispose();
   });
 

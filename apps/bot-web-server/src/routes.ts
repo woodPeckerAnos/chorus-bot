@@ -138,13 +138,13 @@ export function createHttpApp(bot: WebBot): Hono {
 
     const turnId = randomUUID();
     try {
-      const stance = await bot.kernel.handleUserInput({
+      const acceptance = await bot.kernel.handleUserInput({
         sessionId,
         turnId,
         userText: text,
         modality: "text",
       });
-      return c.json({ turnId, stance });
+      return c.json({ turnId, state: acceptance.state });
     } catch (error: unknown) {
       return c.json(
         {
@@ -161,6 +161,7 @@ export function createHttpApp(bot: WebBot): Hono {
     // 渠道实际已播文本优先；未传时由表达层回退到服务端已推送缓冲。
     const actualSpokenText =
       typeof body.actualSpokenText === "string" ? body.actualSpokenText : undefined;
+    await bot.kernel.handleUserBargeIn(c.req.param("id"));
     await bot.gate.onUserBargeIn(c.req.param("id"), actualSpokenText);
     return c.json({ ok: true });
   });

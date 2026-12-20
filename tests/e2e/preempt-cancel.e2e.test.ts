@@ -41,27 +41,29 @@ describe("打断与取消（真值表行 1：纯叫停活跃任务）", () => {
         userText: "帮我查旧价格。",
         modality: "text",
       });
-      await waitUntil(() => harness.executor.lastSignalFor("stale-search") !== undefined);
-      const workerSignal = harness.executor.lastSignalFor("stale-search");
+      await waitUntil(() => harness.workers.listActiveActions("preempt-session").length === 1);
+      const oldWorkerId = harness.workers.listActiveActions("preempt-session")[0]!.actionId;
+      await waitUntil(() => harness.executor.lastSignalFor(oldWorkerId) !== undefined);
+      const workerSignal = harness.executor.lastSignalFor(oldWorkerId);
       expect(workerSignal?.aborted).toBe(false);
 
       // handleUserInput 只有在取消、状态刷新与新姿态启动全部协调完成后才返回；
       // 若 SpeechGate 等待对账重入同一内核锁，这里会在测试超时处直接暴露死锁。
-      const stance = await harness.kernel.handleUserInput({
+      const acceptance = await harness.kernel.handleUserInput({
         sessionId: "preempt-session",
         turnId: "preempt-turn-2",
         userText: "别查了，换个话题。",
         modality: "text",
       });
-      expect(stance.posture).toBe("DIRECT");
-      expect(stance.interruptCurrentSpeech).toBe(true);
+      expect(acceptance.state).toBe("DECIDING");
+      await waitUntil(() => harness.workers.isCancelled(oldWorkerId));
       expect(workerSignal?.aborted).toBe(true);
-      expect(harness.executor.hasObservedAbort("stale-search")).toBe(true);
-      expect(harness.workers.isCancelled("stale-search")).toBe(true);
+      expect(harness.executor.hasObservedAbort(oldWorkerId)).toBe(true);
+      expect(harness.workers.isCancelled(oldWorkerId)).toBe(true);
 
       const before = await harness.mindStates.get("preempt-session");
       const late = await harness.kernel.handleWorkerUpdate("preempt-session", {
-        actionId: "stale-search",
+        actionId: oldWorkerId,
         capId: "quick_search",
         status: "DONE",
         summary: "旧任务迟到结果，绝不允许污染新对话。",

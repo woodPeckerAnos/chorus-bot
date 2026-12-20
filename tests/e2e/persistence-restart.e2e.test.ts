@@ -114,7 +114,7 @@ describe("持久化重启 E2E", () => {
     const events = await bot.eventLog.replay(sessionId);
     expect(events).toHaveLength(before.events);
     expect(events.map((event) => event.type)).toEqual(
-      expect.arrayContaining(["USER_SPOKE", "STANCE_ISSUED", "BOT_SPOKE"]),
+      expect.arrayContaining(["USER_SPOKE", "TURN_SETTLED", "BOT_SPOKE"]),
     );
     expect(events.map((event) => event.seqId)).toEqual(
       [...events.map((event) => event.seqId)].sort((left, right) => (left ?? 0) - (right ?? 0)),

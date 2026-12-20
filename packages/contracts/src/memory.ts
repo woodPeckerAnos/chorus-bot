@@ -127,6 +127,7 @@ export const RecalledMemoryNodeSchema = z.object({
   evidenceCount: z.number().int().nonnegative(),
   eventTime: z.string().optional(),
   createdSeq: z.number().int().nonnegative(),
+  createdAt: z.string().datetime(),
   score: z.number(),
   /** hybrid_online 模式下节点向量与查询向量的 L2 归一化点积原始值；literal_fallback 下为 undefined。 */
   rawCosine: z.number().optional(),
@@ -138,6 +139,19 @@ export type RecalledMemoryNode = z.infer<typeof RecalledMemoryNodeSchema>;
 export const MemoryRecallPayloadSchema = z.object({
   query: z.string(),
   mode: z.enum(["hybrid_online", "literal_fallback"]),
+  queries: z.array(z.string()).readonly().optional(),
+  hits: z
+    .array(
+      z
+        .object({
+          query: z.string(),
+          mode: z.enum(["hybrid_online", "literal_fallback"]),
+          nodeIds: z.array(z.string()).readonly(),
+        })
+        .readonly(),
+    )
+    .readonly()
+    .optional(),
   nodes: z.array(RecalledMemoryNodeSchema).readonly().default([]),
 });
 export type MemoryRecallPayload = z.infer<typeof MemoryRecallPayloadSchema>;

@@ -4,14 +4,13 @@
 # 不 spawn 子进程），进程照常启动。可用 `POST /api/capabilities/reload` 在补完环境变量
 # 或拉起本地服务后一键重新探活。/api/health、/api/capabilities 与诊断日志只暴露变量名。
 capabilities:
-  # V2 长期记忆显式冷库回忆：进程内 local_ts 执行，HOLD 等待 1200ms，超时自动降级 BRIDGE。
+  # V2 长期记忆显式冷库回忆：由 TurnDecisionGate 决定是否检索，不再有 HOLD 魔法超时。
   - capId: memory_recall
     enabled: true
     domain: 长期记忆回忆
     summaryForRouter: 当工作记忆画布中仅有简短线索，或用户追问过往历史细节、历史约定与演进背景时，显式检索不可变长期记忆冷库
     latencyTier: FAST
     defaultPosture: HOLD
-    holdFallbackMs: 1200
     transport:
       type: local_ts
       handlerKey: memory_recall
@@ -36,7 +35,6 @@ capabilities:
     summaryForRouter: 查询实时新闻、行情金价、天气及最新外部客观事实
     latencyTier: MEDIUM
     defaultPosture: BRIDGE
-    holdFallbackMs: 1800
     transport:
       type: mcp_streamable_http
       endpoint: https://mcp.tavily.com/mcp/
@@ -64,7 +62,6 @@ capabilities:
     summaryForRouter: 读取用户发送的网页链接正文并提取核心内容
     latencyTier: MEDIUM
     defaultPosture: BRIDGE
-    holdFallbackMs: 1800
     transport:
       type: mcp_stdio
       command: uvx
@@ -90,7 +87,6 @@ capabilities:
     summaryForRouter: 根据对话氛围绘制插画、封面图或配图
     latencyTier: LONG
     defaultPosture: BRIDGE
-    holdFallbackMs: 0
     transport:
       type: mcp_stdio
       command: npx
@@ -120,7 +116,6 @@ capabilities:
     summaryForRouter: 打开网页并读取无障碍树快照，用于核对页面实际呈现
     latencyTier: LONG
     defaultPosture: BRIDGE
-    holdFallbackMs: 0
     transport:
       type: mcp_stdio
       command: npx
