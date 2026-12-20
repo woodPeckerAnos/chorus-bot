@@ -5,10 +5,16 @@ import {
   type SparkItem,
   type SpeechDeliveryResult,
   type StanceFrame,
+  type TurnSpeechRequest,
 } from "@chorus-bot/contracts";
 import { StreamingOutputGuard } from "../output-gate/streaming-output-guard.js";
 import { SpeechGateBase, runWithSavedTrace } from "./base.js";
-import type { ActiveUtterance, PendingHold, SessionState } from "./types.js";
+import { waitForDoneWithGrace } from "./cancellation.js";
+import type { ActiveUtterance, PendingHold, SessionState, SpeechErrorContext } from "./types.js";
+
+function directiveDeliveryId(request: TurnSpeechRequest): string {
+  return `directive:${request.speechId}`;
+}
 
 /** SpeechGate 的生成、取消与投递协调实现。 */
 export abstract class SpeechGateRuntime extends SpeechGateBase {
@@ -167,6 +173,7 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
       ...(input.directiveRequest === undefined ? {} : { directiveRequest: input.directiveRequest }),
       done,
       resolveDone,
+      pushedText: "",
       finalizing: false,
       interruptionRequested: false,
     };
@@ -252,6 +259,7 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
         deltaText: text,
         isFinal: false,
       });
+      active.pushedText += text;
       deliveredGuardedText = true;
       return this.isCurrent(session, active);
     };
@@ -329,7 +337,11 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
       active.resolveDone();
       this.scheduleDelivery(session, active, result, wasInterrupted);
     } catch (error) {
-      if (this.isCurrent(session, active) && !active.finalizing) {
+      if (active.finalizing) {
+        // finish 已给出（或取消宽限后仍未给出）失败终态；不能再并发 abort，
+        // 但必须释放 active，并用最后成功 push 的文本完成 exactly-once 对账。
+        this.settleActiveBestEffort(session, active);
+      } else if (this.isCurrent(session, active)) {
         active.finalizing = true;
         try {
           const result = await this.gateway.abortUtterance(
@@ -343,6 +355,8 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
           this.scheduleDelivery(session, active, result, true);
         } catch (abortError) {
           this.reportError(abortError, SpeechGateRuntime.contextOf(active));
+          // Talker 与 abort 双失败不能吞掉终态，也不能把 active 留给后续轮次。
+          this.settleActiveBestEffort(session, active);
         }
       }
       if (!active.turnScope.signal.aborted) {
@@ -392,8 +406,10 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
 
     if (active.finalizing) {
       // gateway.finish 已在进行，不能再对同一渠道并发 abort；等它给出
-      // actualSpokenText/wasInterrupted，pump 会把该真实结果送到 sink。
-      await active.done;
+      // actualSpokenText/wasInterrupted，pump 会把该真实结果送到 sink。finish
+      // 不合作时只给有限宽限，随后以最佳已知文本收尾，不能堵住新流/dispose。
+      await waitForDoneWithGrace(session.scope, active.done);
+      this.settleActiveBestEffort(session, active);
       await disposing;
       return;
     }
@@ -406,9 +422,10 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
       result = await this.gateway.abortUtterance(active.utteranceId, reason);
     } catch (error) {
       this.reportError(error, SpeechGateRuntime.contextOf(active));
-      // abort 失败也不能伪造“旧写流已退出”。仍等待 pump 的 generation
-      // 检查与 finally，避免新 begin 和旧 push 在渠道故障时交错。
-      await active.done;
+      // generation/active identity 已先失效，旧 Talker 之后不能再写新 chunk。
+      // 给合作流一次短宽限；abort 失败且 Talker 不合作时也不能无界等待。
+      await waitForDoneWithGrace(session.scope, active.done);
+      this.settleActiveBestEffort(session, active);
       await disposing;
       return;
     }
@@ -419,6 +436,25 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
     active.resolveDone();
     await disposing;
     this.scheduleDelivery(session, active, result, true);
+  }
+
+  /** 渠道无法提供终态时，以最后成功 push 的文本做 interrupted 对账并释放 active。 */
+  private settleActiveBestEffort(session: SessionState, active: ActiveUtterance): void {
+    if (session.active === active) {
+      session.active = undefined;
+    }
+    active.resolveDone();
+    this.scheduleDelivery(
+      session,
+      active,
+      {
+        utteranceId: active.utteranceId,
+        turnId: active.turnId,
+        actualSpokenText: active.pushedText,
+        wasInterrupted: true,
+      },
+      true,
+    );
   }
 
   protected isCurrent(session: SessionState, active: ActiveUtterance): boolean {
@@ -442,12 +478,43 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
      * 就会形成跨层死锁。delivery 只追踪到后台集合，dispose 时才统一等待。
      */
     const delivery = this.deliver(session, active, result, wasInterrupted);
+    this.trackDelivery(delivery, SpeechGateRuntime.contextOf(active));
+  }
+
+  /** stale/begin 失败 directive 的空对账，同样在 session 队列外追踪 sink。 */
+  protected scheduleDirectiveInterruption(session: SessionState, request: TurnSpeechRequest): void {
+    const delivery = this.deliverDirectiveInterruption(session, request);
+    this.trackDelivery(delivery, { sessionId: request.sessionId, turnId: request.turnId });
+  }
+
+  private trackDelivery(delivery: Promise<void>, context: SpeechErrorContext): void {
     this.pendingDeliveries.add(delivery);
     void delivery
       .catch((error: unknown) => {
-        this.reportError(error, SpeechGateRuntime.contextOf(active));
+        this.reportError(error, context);
       })
       .finally(() => this.pendingDeliveries.delete(delivery));
+  }
+
+  private async deliverDirectiveInterruption(
+    session: SessionState,
+    request: TurnSpeechRequest,
+  ): Promise<void> {
+    const deliveryId = directiveDeliveryId(request);
+    if (session.deliveredUtteranceIds.has(deliveryId)) {
+      return;
+    }
+    session.deliveredUtteranceIds.add(deliveryId);
+    await this.onBotSpoke({
+      sessionId: request.sessionId,
+      turnId: request.turnId,
+      actualSpokenText: "",
+      wasInterrupted: true,
+      consumedSparkIds: [],
+      speechKind: request.directive.kind === "ACK" ? "ack" : "utter",
+      mindVersion: request.mindVersion,
+      speechId: request.speechId,
+    });
   }
 
   protected async deliver(
@@ -456,14 +523,19 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
     result: SpeechDeliveryResult,
     wasInterrupted: boolean,
   ): Promise<void> {
-    if (
-      session.deliveredUtteranceIds.has(active.utteranceId) ||
-      session.deliveredUtteranceIds.has(result.utteranceId)
-    ) {
+    const deliveryIds = [
+      active.utteranceId,
+      result.utteranceId,
+      ...(active.directiveRequest === undefined
+        ? []
+        : [directiveDeliveryId(active.directiveRequest)]),
+    ];
+    if (deliveryIds.some((id) => session.deliveredUtteranceIds.has(id))) {
       return;
     }
-    session.deliveredUtteranceIds.add(active.utteranceId);
-    session.deliveredUtteranceIds.add(result.utteranceId);
+    for (const id of deliveryIds) {
+      session.deliveredUtteranceIds.add(id);
+    }
     // 截断对账：渠道回传的实际已播文本优先于服务端已推送缓冲，保证
     // BotSpokeEvent 与用户真正听到/看到的内容一致。
     const override = session.bargeInOverride;

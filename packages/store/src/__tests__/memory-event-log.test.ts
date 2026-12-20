@@ -64,4 +64,26 @@ describe("MemoryEventLog", () => {
     ]);
     expect(await log.listRecentTurns("session-1", 0)).toEqual([]);
   });
+
+  it("按 turnId 配对新旧回答，迟到/乱序 BOT_SPOKE 不消费其它用户输入，ACK 不进历史", async () => {
+    const log = new MemoryEventLog();
+    await log.append(userSpoke("session-1", "turn-old", "旧问题"));
+    await log.append(userSpoke("session-1", "turn-new", "新问题"));
+    await log.append(botSpoke("session-1", "turn-new", "新回答"));
+    await log.append(botSpoke("session-1", "turn-old", "旧回答一"));
+    await log.append(botSpoke("session-1", "turn-old", "旧回答二"));
+    await log.append(userSpoke("session-1", "turn-pending", "仍未回答"));
+    await log.append({
+      ...botSpoke("session-1", "turn-pending", "只是过渡"),
+      speechKind: "ack",
+    });
+
+    expect(await log.listRecentTurns("session-1", 3)).toEqual([
+      { role: "user", text: "旧问题" },
+      { role: "assistant", text: "旧回答一\n旧回答二" },
+      { role: "user", text: "新问题" },
+      { role: "assistant", text: "新回答" },
+      { role: "user", text: "仍未回答" },
+    ]);
+  });
 });

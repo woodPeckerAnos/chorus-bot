@@ -17,16 +17,19 @@ import {
 } from "@chorus-bot/contracts";
 import { safeTurnDecision } from "./turn-decision-gate.js";
 import {
+  completeTurnWorker,
+  failTurnWorker,
   finishTurnSpeech,
-  commitTurnFacts,
-  completeRecallHopTrace,
   publishTurnPresence,
   seedTurnFacts,
   type SpeechCompletionInput,
 } from "./turn-lifecycle.js";
 import { buildTurnDecisionInput, sanitizeTurnDecision } from "./turn-decision-runtime.js";
+import { abortTurnOperations, settleTurn } from "./turn-settlement.js";
 import {
   recallQueryHash,
+  queuePendingTurnEvent,
+  takePendingTurnEvent,
   resolveTurnCoordinatorLimits,
   turnErrorText,
   type ActiveSpeech,
@@ -34,7 +37,6 @@ import {
   type TurnCoordinatorLimits,
   type TurnCoordinatorPorts,
   type TurnRuntime,
-  type TurnSettlement,
   type WorkerCompletionInput,
 } from "./turn-coordinator-types.js";
 
@@ -56,6 +58,7 @@ export class TurnCoordinator {
   readonly #ownsScope: boolean;
   readonly #limits: Required<TurnCoordinatorLimits>;
   readonly #turns = new Map<string, TurnRuntime>();
+  readonly #retiring = new Map<string, TurnRuntime>();
   readonly #now: () => number;
 
   public constructor(
@@ -105,7 +108,7 @@ export class TurnCoordinator {
       speechInFlight: false,
       activeSpeech: undefined,
       pendingReentry: false,
-      pendingEvent: undefined,
+      pendingEvents: [],
       recallHopCount: 0,
       recallExhausted: false,
       ackCount: 0,
@@ -115,6 +118,8 @@ export class TurnCoordinator {
       stallTimerCancel: undefined,
       lastSpeechAtMs: undefined,
       wallExpired: false,
+      retireReason: undefined,
+      retireTimerCancel: undefined,
       settled: false,
       workerSequence: 0,
     };
@@ -135,17 +140,27 @@ export class TurnCoordinator {
   ): boolean {
     const turn = this.#turns.get(sessionId);
     if (turn === undefined) return false;
-    this.#settle(turn, reason);
+    if (turn.activeSpeech !== undefined) this.#retire(turn, reason);
+    else this.#settle(turn, reason);
     return true;
   }
 
   public async dispose(): Promise<void> {
-    for (const turn of [...this.#turns.values()]) this.#settle(turn, "SHUTDOWN");
+    for (const turn of [...this.#turns.values(), ...this.#retiring.values()]) {
+      this.#settle(turn, "SHUTDOWN");
+    }
     if (this.#ownsScope) await this.#parentScope.dispose("turn coordinator disposed");
   }
 
   public currentTurnId(sessionId: string): string | undefined {
     return this.#turns.get(sessionId)?.turnId;
+  }
+
+  /** 退休回合只允许完成既有发言对账，不允许 worker/决策写回。 */
+  public expectsSpeech(sessionId: string, turnId: string): boolean {
+    const active = this.#turns.get(sessionId);
+    if (active?.turnId === turnId) return true;
+    return this.#retiring.get(sessionId)?.turnId === turnId;
   }
 
   public workerTurnId(sessionId: string, workerId: string): string | undefined {
@@ -166,38 +181,10 @@ export class TurnCoordinator {
     return turn?.turnId === turnId ? turn.trace : undefined;
   }
 
-  /** 单个 DONE 原子应用整批事实；同一 wave 内全部新增共享一个 mindVersion。 */
-  public completeWorker(input: WorkerCompletionInput): {
-    readonly accepted: boolean;
-    readonly deltaFactIds: readonly string[];
-  } {
-    const turn = this.#turns.get(input.sessionId);
-    const active = turn?.activeWorkers.get(input.workerId);
-    if (turn === undefined || active === undefined || turn.settled || turn.scope.signal.aborted) {
-      return { accepted: false, deltaFactIds: [] };
-    }
-    const atMs = input.atMs ?? this.#now();
-    turn.mindState = input.mindState;
-    turn.activeWorkers.delete(input.workerId);
-    void active.request.scope.dispose("worker completed");
-
-    const deltaFactIds = commitTurnFacts(turn, input.facts ?? []);
-
-    if (active.request.kind === "memory_recall") {
-      completeRecallHopTrace(turn, input.workerId, atMs, deltaFactIds);
-      // 零进展只在真正 DONE 且没有其他活跃 worker 时熔断；STEP_CLUE 永远不进入这里。
-      if (deltaFactIds.length === 0 && turn.activeWorkers.size === 0) turn.recallExhausted = true;
-    }
-
-    const event: TurnReentryEvent = {
-      type: "WORKER_DONE",
-      workerId: input.workerId,
-      kind: active.request.kind,
-      deltaFactIds,
-      atMs,
-    };
-    this.#queueReentry(turn, event);
-    return { accepted: true, deltaFactIds };
+  public completeWorker(input: WorkerCompletionInput) {
+    return completeTurnWorker(this.#turns.get(input.sessionId), input, this.#now, (turn, event) =>
+      this.#queueReentry(turn, event),
+    );
   }
 
   public failWorker(
@@ -207,25 +194,20 @@ export class TurnCoordinator {
     reason: string,
     atMs = this.#now(),
   ): boolean {
-    const turn = this.#turns.get(sessionId);
-    const active = turn?.activeWorkers.get(workerId);
-    if (turn === undefined || active === undefined || turn.settled || turn.scope.signal.aborted)
-      return false;
-    turn.mindState = mindState;
-    turn.activeWorkers.delete(workerId);
-    void active.request.scope.dispose("worker failed");
-    this.#queueReentry(turn, {
-      type: "WORKER_FAILED",
+    return failTurnWorker(
+      this.#turns.get(sessionId),
       workerId,
-      kind: active.request.kind,
+      mindState,
       reason,
       atMs,
-    });
-    return true;
+      (turn, event) => this.#queueReentry(turn, event),
+    );
   }
 
   public finishSpeech(input: SpeechCompletionInput): boolean {
-    const turn = this.#turns.get(input.sessionId);
+    const active = this.#turns.get(input.sessionId);
+    const turn = active?.turnId === input.turnId ? active : this.#retiring.get(input.sessionId);
+    if (turn?.turnId !== input.turnId) return false;
     return finishTurnSpeech(turn, input, this.#now, {
       requestDecision: (current, event) => this.#requestDecision(current, event),
       settleIfQuiescent: (current) => this.#settleIfQuiescent(current),
@@ -240,8 +222,7 @@ export class TurnCoordinator {
     if (turn === undefined || turn.turnId !== turnId || turn.activeWorkers.size === 0) return false;
     const event: TurnReentryEvent = { type: "STALL_PULSE", atMs: this.#now() };
     if (turn.decidingInFlight || turn.speechInFlight) {
-      turn.pendingReentry = true;
-      turn.pendingEvent = event;
+      queuePendingTurnEvent(turn, event);
       return true;
     }
     this.#requestDecision(turn, event);
@@ -249,23 +230,19 @@ export class TurnCoordinator {
   }
 
   #queueReentry(turn: TurnRuntime, event: TurnReentryEvent): void {
-    turn.pendingReentry = true;
-    turn.pendingEvent = event;
+    queuePendingTurnEvent(turn, event);
     if (turn.decidingInFlight || turn.speechInFlight || turn.applyingDecision) return;
-    turn.pendingReentry = false;
-    turn.pendingEvent = undefined;
-    this.#requestDecision(turn, event);
+    this.#requestDecision(turn, takePendingTurnEvent(turn, event));
   }
 
   #requestDecision(turn: TurnRuntime, event: TurnReentryEvent, forceFallback = false): void {
     if (turn.settled || turn.decidingInFlight || turn.speechInFlight || turn.applyingDecision) {
-      turn.pendingReentry = true;
-      turn.pendingEvent = event;
+      queuePendingTurnEvent(turn, event);
       return;
     }
     if (turn.reentryCount >= turn.limits.maxReentries) {
       turn.pendingReentry = false;
-      turn.pendingEvent = undefined;
+      turn.pendingEvents = [];
       this.#settleIfQuiescent(turn);
       return;
     }
@@ -352,10 +329,8 @@ export class TurnCoordinator {
     turn.applyingDecision = false;
     turn.phase = turn.decidingInFlight ? "DECIDING" : "ACTIVE";
 
-    if (turn.pendingReentry && !turn.speechInFlight && !turn.decidingInFlight) {
-      const next = turn.pendingEvent ?? input.event;
-      turn.pendingReentry = false;
-      turn.pendingEvent = undefined;
+    if (turn.pendingEvents.length > 0 && !turn.speechInFlight && !turn.decidingInFlight) {
+      const next = takePendingTurnEvent(turn, input.event);
       this.#requestDecision(turn, next, turn.wallExpired);
       return;
     }
@@ -418,7 +393,7 @@ export class TurnCoordinator {
     decisionInput: TurnDecisionInput,
     directive: Extract<GateDecision["speech"], { kind: "ACK" | "UTTER" }>,
   ): void {
-    if (turn.speechInFlight || turn.decidingInFlight || turn.settled) return;
+    if (turn.speechInFlight || turn.decidingInFlight || turn.settled || turn.wallExpired) return;
     const scope = turn.scope.fork(`speech:${turn.utterCount + turn.ackCount + 1}`);
     const speechId = `${turn.turnId}:speech:${turn.utterCount + turn.ackCount + 1}`;
     const active: ActiveSpeech = {
@@ -483,47 +458,32 @@ export class TurnCoordinator {
     this.#settle(turn, reason);
   }
 
-  #settle(turn: TurnRuntime, reason: TurnSettledReason): void {
-    if (turn.settled) return;
-    turn.settled = true;
-    turn.phase = "SETTLED";
+  #retire(turn: TurnRuntime, reason: TurnSettledReason): void {
+    turn.retireReason = reason;
     turn.pendingReentry = false;
-    turn.pendingEvent = undefined;
+    turn.pendingEvents = [];
     turn.decidingInFlight = false;
-    turn.speechInFlight = false;
+    turn.decisionSequence += 1;
     this.#cancelStallTimer(turn);
     this.#turns.delete(turn.sessionId);
-    publishTurnPresence(turn, this.#ports.onPresence, "idle", this.#ports.onError);
-    // EffectScope 对子域的 LIFO 回收从微任务开始；抢占路径先逐一直接 dispose
-    // 操作子域，确保决策/发言/worker 的 signal 在当前 tick 已全部中止。
-    if (turn.decisionScope !== undefined) void turn.decisionScope.dispose(`turn ${reason}`);
-    if (turn.activeSpeech !== undefined) void turn.activeSpeech.scope.dispose(`turn ${reason}`);
-    for (const worker of turn.activeWorkers.values()) {
-      void worker.request.scope.dispose(`turn ${reason}`);
-    }
-    // 根域随后统一回收其余 timer 与嵌套资源；dispose 幂等，不重复执行清理。
-    void turn.scope.dispose(`turn ${reason}`);
-    turn.trace.tSettled = this.#now();
-    turn.trace.settledReason = reason;
-    const settlement: TurnSettlement = {
-      sessionId: turn.sessionId,
-      turnId: turn.turnId,
-      reason,
-      mindState: turn.mindState,
-      facts: [...turn.facts.values()],
-      spokenInThisTurn: turn.spokenInThisTurn.map((item) => ({ ...item })),
-      reentryCount: turn.reentryCount,
-      recallHopCount: turn.recallHopCount,
-      utterCount: turn.utterCount,
-      mindVersion: turn.mindVersion,
-      lastSpokenMindVersion: turn.lastSpokenMindVersion,
-      trace: turn.trace,
-    };
-    try {
-      this.#ports.onSettled(settlement);
-    } catch (error) {
-      this.#report(error);
-    }
+    this.#retiring.set(turn.sessionId, turn);
+    // 先同步 abort，再向渠道请求实际已播文本；Gate/worker 此时已失去写回资格。
+    abortTurnOperations(turn, reason);
+    void Promise.resolve(this.#ports.speech.cancel(turn.sessionId, turn.turnId, reason)).catch(
+      (error) => this.#report(error),
+    );
+    turn.retireTimerCancel = this.#parentScope.setTimeout(
+      "retire-grace",
+      () => this.#settle(turn, reason),
+      turn.limits.retireGraceMs,
+    );
+  }
+
+  #settle(turn: TurnRuntime, reason: TurnSettledReason): void {
+    if (turn.settled) return;
+    if (this.#turns.get(turn.sessionId) === turn) this.#turns.delete(turn.sessionId);
+    if (this.#retiring.get(turn.sessionId) === turn) this.#retiring.delete(turn.sessionId);
+    settleTurn(turn, reason, this.#ports, this.#now);
   }
 
   #scheduleStallPulse(turn: TurnRuntime): void {
@@ -588,6 +548,9 @@ export class TurnCoordinator {
       void Promise.resolve(this.#ports.speech.cancel(turn.sessionId, turn.turnId, reason)).catch(
         (error) => this.#report(error),
       );
+      // wall 是硬上限：取消是 best-effort，但不能等待不合作 Talker 的对账。
+      this.#settle(turn, "WALL_TIMEOUT");
+      return;
     }
     if (!turn.decidingInFlight && !turn.speechInFlight && turn.activeWorkers.size === 0) {
       this.#requestDecision(turn, { type: "STALL_PULSE", atMs: this.#now() }, true);

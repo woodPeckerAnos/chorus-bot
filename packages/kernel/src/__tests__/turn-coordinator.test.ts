@@ -87,13 +87,19 @@ function setup(
     | GateDecision
     | ((input: TurnDecisionInput) => GateDecision | Promise<GateDecision>)
   )[],
-  limits: { maxRecallHops?: number; workerHardTimeoutMs?: number } = {},
+  limits: {
+    maxRecallHops?: number;
+    workerHardTimeoutMs?: number;
+    turnWallTimeoutMs?: number;
+    allowedCapabilities?: readonly string[];
+  } = {},
 ) {
   const timers = fakeTimers();
   const parentScope = new EffectScope("turn-test", { timers });
   const gateInputs: TurnDecisionInput[] = [];
   const observations: TurnDecisionObservation[] = [];
   const speeches: TurnSpeechRequest[] = [];
+  const cancelSpeech = vi.fn();
   const workers: TurnWorkerRequest[] = [];
   const settlements: TurnSettlement[] = [];
   const remaining = [...answers];
@@ -106,10 +112,10 @@ function setup(
           return typeof answer === "function" ? await answer(input) : answer;
         },
       },
-      speech: { start: (request) => speeches.push(request), cancel: vi.fn() },
+      speech: { start: (request) => speeches.push(request), cancel: cancelSpeech },
       workers: { start: (request) => workers.push(request), cancel: vi.fn() },
       memoryRecallAvailable: () => true,
-      allowedCapabilities: () => [],
+      allowedCapabilities: () => limits.allowedCapabilities ?? [],
       onPresence: () => undefined,
       onSettled: (settlement) => settlements.push(settlement),
       onDecision: (observation) => observations.push(observation),
@@ -123,6 +129,7 @@ function setup(
     gateInputs,
     observations,
     speeches,
+    cancelSpeech,
     workers,
     settlements,
   };
@@ -329,6 +336,112 @@ describe("TurnCoordinator 确定性护栏", () => {
     expect(h.timers.size()).toBe(0);
     expect(h.parentScope.snapshot().children).toEqual([]);
     expect(h.parentScope.snapshot().activeTimers).toBe(0);
+    await cleanup(h.coordinator, h.parentScope);
+  });
+
+  it("抢占先 abort 但等实际旧发言对账后才 SETTLED，退休正文不丢失", async () => {
+    const h = setup([utter(["memory:n1"])]);
+    h.coordinator.startTurn({
+      sessionId: "retire",
+      turnId: "old",
+      userText: "旧问题",
+      mindState: mindState("retire", ["[factId=memory:n1] 旧事实"]),
+      recentHistory: [],
+    });
+    await vi.waitFor(() => expect(h.speeches).toHaveLength(1));
+    h.coordinator.preempt("retire", "SUPERSEDED");
+    expect(h.speeches[0]?.scope.signal.aborted).toBe(true);
+    expect(h.settlements).toHaveLength(0);
+    expect(h.coordinator.currentTurnId("retire")).toBeUndefined();
+    expect(
+      h.coordinator.finishSpeech({
+        sessionId: "retire",
+        turnId: "old",
+        speechId: h.speeches[0]?.speechId,
+        kind: "utter",
+        text: "实际已播出的旧文本",
+        spokenMindVersion: 0,
+        wasInterrupted: true,
+      }),
+    ).toBe(true);
+    expect(h.settlements).toHaveLength(1);
+    expect(h.settlements[0]).toMatchObject({ reason: "SUPERSEDED", utterCount: 1 });
+    expect(h.settlements[0]?.spokenInThisTurn[0]?.text).toBe("实际已播出的旧文本");
+    await cleanup(h.coordinator, h.parentScope);
+  });
+
+  it("wall 对不产生终端回调的 Talker 仍强制 WALL_TIMEOUT，迟到对账不重入", async () => {
+    const h = setup([utter([])], { turnWallTimeoutMs: 10 });
+    h.coordinator.startTurn({
+      sessionId: "wall",
+      turnId: "wall-turn",
+      userText: "问题",
+      mindState: mindState("wall"),
+      recentHistory: [],
+    });
+    await vi.waitFor(() => expect(h.speeches).toHaveLength(1));
+    h.timers.fire(1);
+    expect(h.cancelSpeech).toHaveBeenCalled();
+    expect(h.settlements).toHaveLength(1);
+    expect(h.settlements[0]?.reason).toBe("WALL_TIMEOUT");
+    expect(h.coordinator.currentTurnId("wall")).toBeUndefined();
+    expect(
+      h.coordinator.finishSpeech({
+        sessionId: "wall",
+        turnId: "wall-turn",
+        kind: "utter",
+        text: "迟到文本",
+        spokenMindVersion: 0,
+        wasInterrupted: true,
+      }),
+    ).toBe(false);
+    expect(h.timers.size()).toBe(0);
+    await cleanup(h.coordinator, h.parentScope);
+  });
+
+  it("在途发言期间 FAILED 与 DONE 按 FIFO 分别重入，失败不被后事件覆盖", async () => {
+    const first = utter(["memory:n1"]);
+    first.work = [
+      { kind: "SPAWN_WORKER", capability: "cap-a", input: {} },
+      { kind: "SPAWN_WORKER", capability: "cap-b", input: {} },
+    ];
+    const h = setup([first, silent(), silent()], {
+      allowedCapabilities: ["cap-a", "cap-b"],
+    });
+    h.coordinator.startTurn({
+      sessionId: "fifo",
+      turnId: "fifo-turn",
+      userText: "问题",
+      mindState: mindState("fifo", ["[factId=memory:n1] 旧事实"]),
+      recentHistory: [],
+    });
+    await vi.waitFor(() => expect(h.speeches).toHaveLength(1));
+    expect(h.workers).toHaveLength(2);
+    const [a, b] = h.workers;
+    expect(a).toBeDefined();
+    expect(b).toBeDefined();
+    h.coordinator.failWorker("fifo", a!.workerId, mindState("fifo"), "A failed");
+    h.coordinator.completeWorker({
+      sessionId: "fifo",
+      workerId: b!.workerId,
+      mindState: mindState("fifo"),
+      facts: [],
+    });
+    h.coordinator.finishSpeech({
+      sessionId: "fifo",
+      turnId: "fifo-turn",
+      speechId: h.speeches[0]?.speechId,
+      kind: "utter",
+      text: "首条",
+      spokenMindVersion: 0,
+      wasInterrupted: false,
+    });
+    await vi.waitFor(() => expect(h.settlements).toHaveLength(1));
+    expect(h.gateInputs.map((input) => input.event)).toEqual([
+      expect.objectContaining({ type: "USER_INPUT" }),
+      expect.objectContaining({ type: "WORKER_FAILED", workerId: a!.workerId }),
+      expect.objectContaining({ type: "WORKER_DONE", workerId: b!.workerId }),
+    ]);
     await cleanup(h.coordinator, h.parentScope);
   });
 });

@@ -24,6 +24,7 @@ export const DEFAULT_STALL_PULSE_MS = 4_500;
 export const DEFAULT_WORKER_HARD_TIMEOUT_MS = 15_000;
 export const DEFAULT_TURN_WALL_TIMEOUT_MS = 30_000;
 export const DEFAULT_MAX_TURN_FACTS = 20;
+export const DEFAULT_RETIRE_GRACE_MS = 1_000;
 
 export interface TurnCoordinatorLimits {
   readonly maxReentries?: number;
@@ -34,6 +35,7 @@ export interface TurnCoordinatorLimits {
   readonly workerHardTimeoutMs?: number;
   readonly turnWallTimeoutMs?: number;
   readonly maxTurnFacts?: number;
+  readonly retireGraceMs?: number;
 }
 
 export interface TurnSpeechPort {
@@ -116,7 +118,7 @@ export interface TurnRuntime {
   speechInFlight: boolean;
   activeSpeech: ActiveSpeech | undefined;
   pendingReentry: boolean;
-  pendingEvent: TurnReentryEvent | undefined;
+  pendingEvents: TurnReentryEvent[];
   recallHopCount: number;
   recallExhausted: boolean;
   ackCount: number;
@@ -126,6 +128,8 @@ export interface TurnRuntime {
   stallTimerCancel: (() => void) | undefined;
   lastSpeechAtMs: number | undefined;
   wallExpired: boolean;
+  retireReason: TurnSettledReason | undefined;
+  retireTimerCancel: (() => void) | undefined;
   settled: boolean;
   presence?: "recalling" | "working" | "idle";
   workerSequence: number;
@@ -166,6 +170,7 @@ export function resolveTurnCoordinatorLimits(
     ),
     turnWallTimeoutMs: positiveInteger(options.turnWallTimeoutMs, DEFAULT_TURN_WALL_TIMEOUT_MS),
     maxTurnFacts: positiveInteger(options.maxTurnFacts, DEFAULT_MAX_TURN_FACTS),
+    retireGraceMs: positiveInteger(options.retireGraceMs, DEFAULT_RETIRE_GRACE_MS),
   };
 }
 
@@ -189,4 +194,20 @@ export function seedNodeId(text: string): string | undefined {
 
 export function turnErrorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export function queuePendingTurnEvent(turn: TurnRuntime, event: TurnReentryEvent): void {
+  // 同一静默期重复的 STALL 可合并；worker 终态（尤其 FAILED）绝不合并或覆盖。
+  if (event.type === "STALL_PULSE" && turn.pendingEvents.at(-1)?.type === "STALL_PULSE") return;
+  turn.pendingEvents.push(event);
+  turn.pendingReentry = true;
+}
+
+export function takePendingTurnEvent(
+  turn: TurnRuntime,
+  fallback: TurnReentryEvent,
+): TurnReentryEvent {
+  const next = turn.pendingEvents.shift() ?? fallback;
+  turn.pendingReentry = turn.pendingEvents.length > 0;
+  return next;
 }

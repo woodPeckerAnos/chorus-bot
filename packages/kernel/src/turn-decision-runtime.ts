@@ -6,6 +6,7 @@ import type {
 } from "@chorus-bot/contracts";
 import {
   normalizeRecallQuery,
+  queuePendingTurnEvent,
   recallQueryHash,
   type TurnCoordinatorPorts,
   type TurnRuntime,
@@ -107,8 +108,7 @@ export function sanitizeTurnDecision(
   if (sawMemory && memoryDirective === undefined) {
     turn.recallExhausted = true;
     // 重复查询被剥离后必须让 Gate 以 recallExhausted=true 再看一次，而非假死。
-    turn.pendingReentry = true;
-    turn.pendingEvent = input.event;
+    queuePendingTurnEvent(turn, input.event);
   }
   if (memoryDirective !== undefined) work.unshift(memoryDirective);
 

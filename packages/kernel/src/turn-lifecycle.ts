@@ -7,8 +7,10 @@ import type {
 import {
   seedFactId,
   seedNodeId,
+  takePendingTurnEvent,
   type TurnCoordinatorPorts,
   type TurnRuntime,
+  type WorkerCompletionInput,
 } from "./turn-coordinator-types.js";
 
 export function seedTurnFacts(
@@ -69,6 +71,61 @@ export function completeRecallHopTrace(
   );
 }
 
+export function completeTurnWorker(
+  turn: TurnRuntime | undefined,
+  input: WorkerCompletionInput,
+  now: () => number,
+  queueReentry: (turn: TurnRuntime, event: TurnReentryEvent) => void,
+): { readonly accepted: boolean; readonly deltaFactIds: readonly string[] } {
+  const active = turn?.activeWorkers.get(input.workerId);
+  if (turn === undefined || active === undefined || turn.settled || turn.scope.signal.aborted) {
+    return { accepted: false, deltaFactIds: [] };
+  }
+  const atMs = input.atMs ?? now();
+  turn.mindState = input.mindState;
+  turn.activeWorkers.delete(input.workerId);
+  void active.request.scope.dispose("worker completed");
+  const deltaFactIds = commitTurnFacts(turn, input.facts ?? []);
+  if (active.request.kind === "memory_recall") {
+    completeRecallHopTrace(turn, input.workerId, atMs, deltaFactIds);
+    // STEP_CLUE 永不进入这里；空 DONE 且无其它活跃 worker 才熔断。
+    if (deltaFactIds.length === 0 && turn.activeWorkers.size === 0) turn.recallExhausted = true;
+  }
+  queueReentry(turn, {
+    type: "WORKER_DONE",
+    workerId: input.workerId,
+    kind: active.request.kind,
+    deltaFactIds,
+    atMs,
+  });
+  return { accepted: true, deltaFactIds };
+}
+
+export function failTurnWorker(
+  turn: TurnRuntime | undefined,
+  workerId: string,
+  mindState: MindState,
+  reason: string,
+  atMs: number,
+  queueReentry: (turn: TurnRuntime, event: TurnReentryEvent) => void,
+): boolean {
+  const active = turn?.activeWorkers.get(workerId);
+  if (turn === undefined || active === undefined || turn.settled || turn.scope.signal.aborted) {
+    return false;
+  }
+  turn.mindState = mindState;
+  turn.activeWorkers.delete(workerId);
+  void active.request.scope.dispose("worker failed");
+  queueReentry(turn, {
+    type: "WORKER_FAILED",
+    workerId,
+    kind: active.request.kind,
+    reason,
+    atMs,
+  });
+  return true;
+}
+
 export interface SpeechCompletionInput {
   readonly sessionId: string;
   readonly turnId: string;
@@ -121,19 +178,22 @@ export function finishTurnSpeech(
   turn.stallTimerCancel?.();
   turn.stallTimerCancel = undefined;
 
+  if (turn.retireReason !== undefined) {
+    // 已收到退休回合的真实对账，按原抢占原因只 finalize 一次，绝不重入新策略。
+    handlers.settle(turn, turn.retireReason);
+    return true;
+  }
   if (input.wasInterrupted) {
     handlers.settle(turn, "INTERRUPTED");
     return true;
   }
   const dirty = turn.mindVersion > turn.lastSpokenMindVersion;
-  if (turn.pendingReentry || dirty) {
-    const event = turn.pendingEvent ?? {
+  if (turn.pendingEvents.length > 0 || dirty) {
+    const event = takePendingTurnEvent(turn, {
       type: "SPEECH_FINISHED",
       spokenMindVersion: input.spokenMindVersion,
       atMs,
-    };
-    turn.pendingReentry = false;
-    turn.pendingEvent = undefined;
+    });
     handlers.requestDecision(turn, event);
     return true;
   }

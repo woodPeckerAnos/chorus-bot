@@ -11,7 +11,7 @@ export abstract class KernelUserInput extends KernelRuntime {
     for (const action of this.activeActions.get(sessionId)?.values() ?? []) {
       if (action.originTurnId === turnId) this.settledActions.add(action.actionId);
     }
-    this.retiredTurns.add(this.turnKey(sessionId, turnId));
+    this.markTurnRetired(sessionId, turnId);
     this.coordinator.preempt(sessionId, "INTERRUPTED");
   }
 
@@ -27,7 +27,7 @@ export abstract class KernelUserInput extends KernelRuntime {
       for (const action of this.activeActions.get(params.sessionId)?.values() ?? []) {
         if (action.originTurnId === previousTurnId) this.settledActions.add(action.actionId);
       }
-      this.retiredTurns.add(this.turnKey(params.sessionId, previousTurnId));
+      this.markTurnRetired(params.sessionId, previousTurnId);
       this.coordinator.preempt(params.sessionId, "SUPERSEDED");
     }
     return this.serialize(params.sessionId, async () => {

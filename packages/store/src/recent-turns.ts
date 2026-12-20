@@ -2,7 +2,13 @@ import type { DomainEvent } from "@chorus-bot/contracts";
 
 import type { ConversationMessage } from "./interfaces.js";
 
-/** 将事件流投影为逻辑轮次；同 turn 的多次 UTTER 聚合，纯 ACK 永远不进入历史前缀。 */
+interface MutableTurn {
+  readonly turnId: string;
+  readonly order: number;
+  readonly messages: ConversationMessage[];
+}
+
+/** 按 turnId 配对并聚合 UTTER；迟到回执不得消费另一 turn 的 pending user。 */
 export function projectRecentTurns(
   events: readonly DomainEvent[],
   limit: number,
@@ -10,49 +16,55 @@ export function projectRecentTurns(
   const normalizedLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
   if (normalizedLimit === 0) return [];
 
-  const completedTurns: { turnId: string; messages: ConversationMessage[] }[] = [];
-  const byTurnId = new Map<string, { turnId: string; messages: ConversationMessage[] }>();
+  const byTurnId = new Map<string, MutableTurn>();
   const usersByTurn = new Map<string, ConversationMessage>();
-  let pendingUser: ConversationMessage | undefined;
+  const orderByTurn = new Map<string, number>();
+  let nextOrder = 0;
+  let pendingUser: { readonly turnId: string; readonly message: ConversationMessage } | undefined;
 
   for (const event of events) {
     if (event.type === "USER_SPOKE") {
-      pendingUser = { role: "user", text: event.text };
-      usersByTurn.set(event.turnId, pendingUser);
+      const message = { role: "user" as const, text: event.text };
+      usersByTurn.set(event.turnId, message);
+      if (!orderByTurn.has(event.turnId)) orderByTurn.set(event.turnId, nextOrder++);
+      pendingUser = { turnId: event.turnId, message };
       continue;
     }
     if (event.type !== "BOT_SPOKE" || event.speechKind === "ack") continue;
 
     const turnId = event.turnId;
-    const user = pendingUser ?? usersByTurn.get(turnId);
+    if (!orderByTurn.has(turnId)) orderByTurn.set(turnId, nextOrder++);
     let turn = byTurnId.get(turnId);
     if (turn === undefined) {
-      turn = { turnId, messages: [] };
+      const order = orderByTurn.get(turnId);
+      if (order === undefined) throw new Error(`Missing order for turn ${turnId}`);
+      turn = {
+        turnId,
+        order,
+        messages: [],
+      };
+      const user = usersByTurn.get(turnId);
       if (user !== undefined) turn.messages.push(user);
       byTurnId.set(turnId, turn);
-      completedTurns.push(turn);
     }
     const previousAssistant = turn.messages.findLast((message) => message.role === "assistant");
     if (event.actualSpokenText.trim().length > 0) {
       if (previousAssistant === undefined) {
         turn.messages.push({ role: "assistant", text: event.actualSpokenText });
       } else {
-        // 保留实际增量边界，但不把同一逻辑 turn 拆成多个 assistant-only 历史项。
         turn.messages[turn.messages.lastIndexOf(previousAssistant)] = {
           ...previousAssistant,
           text: `${previousAssistant.text}\n${event.actualSpokenText}`,
         };
       }
     }
-    // 与旧语义一致：UTTER（即使空文本）消费当前 pending user；ACK 在上面已被跳过。
-    pendingUser = undefined;
+    if (pendingUser?.turnId === turnId) pendingUser = undefined;
   }
 
-  // 空 UTTER 的旧轮次不进入文本历史；若同 turn 后续有实际增量，仍保留原始 user。
-  const nonEmpty = completedTurns.filter((turn) =>
-    turn.messages.some((message) => message.role === "assistant"),
-  );
+  const nonEmpty = [...byTurnId.values()]
+    .filter((turn) => turn.messages.some((message) => message.role === "assistant"))
+    .sort((left, right) => left.order - right.order);
   const messages = nonEmpty.slice(-normalizedLimit).flatMap((turn) => turn.messages);
-  if (pendingUser !== undefined) messages.push(pendingUser);
+  if (pendingUser !== undefined) messages.push(pendingUser.message);
   return messages;
 }

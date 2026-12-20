@@ -11,6 +11,7 @@ import {
 import type { CapabilityRegistry } from "@chorus-bot/capabilities";
 import type { EventLogStore, MindStateStore } from "@chorus-bot/store";
 import type { EpochFlipController } from "../epoch-flip-controller.js";
+import { LegacyStep0DecisionGate } from "../legacy-step0-gate.js";
 import { TurnCoordinator, type TurnSettlement } from "../turn-coordinator.js";
 import type { ActiveAction, ForkConsolidationHandler, SilentKernelOptions } from "./contracts.js";
 import type { KernelEventSink, SlowOrchestrator, Step0Router } from "../silent-kernel.js";
@@ -68,6 +69,8 @@ export abstract class KernelRuntime {
     if (gate === undefined) {
       throw new Error("DefaultSilentKernel 需要显式注入 decisionGate（TurnDecisionGate）。");
     }
+    // 只有显式 legacy 夹具门允许旧慢规划器处理 memory；生产 Gate 永远只能走 MEMORY_RECALL wave。
+    const legacyMemoryFixture = gate instanceof LegacyStep0DecisionGate;
     this.kernelScope = options.parentScope?.fork("kernel") ?? new EffectScope("kernel");
     this.coordinator = new TurnCoordinator(
       {
@@ -89,7 +92,11 @@ export abstract class KernelRuntime {
         memoryRecallAvailable: () =>
           this.registry.hasCapability("memory_recall") &&
           this.orchestrator.spawnMemoryRecall !== undefined,
-        allowedCapabilities: () => this.registry.listRouterCards().map((card) => card.capId),
+        allowedCapabilities: () =>
+          this.registry
+            .listRouterCards()
+            .map((card) => card.capId)
+            .filter((capId) => legacyMemoryFixture || capId !== "memory_recall"),
         onPresence: (input) => {
           this.sink.onPresence?.(input);
           void this.serialize(input.sessionId, async () => {
@@ -104,7 +111,10 @@ export abstract class KernelRuntime {
           }).catch(this.onBackgroundError);
         },
         ...(options.onTurnDecision === undefined ? {} : { onDecision: options.onTurnDecision }),
-        onSettled: (settlement) => this.finalizeCoordinatedTurn(settlement),
+        onSettled: (settlement) => {
+          this.markTurnRetired(settlement.sessionId, settlement.turnId);
+          this.finalizeCoordinatedTurn(settlement);
+        },
         onWorkerTimeout: (request, reason) => this.recordPhysicalWorkerTimeout(request, reason),
         onError: this.onBackgroundError,
       },
@@ -141,6 +151,15 @@ export abstract class KernelRuntime {
       if (oldest !== undefined) this.completedTraces.delete(oldest);
     }
     this.completedTraces.set(key, settlement.trace);
+  }
+
+  protected markTurnRetired(sessionId: string, turnId: string): void {
+    const key = this.turnKey(sessionId, turnId);
+    if (this.retiredTurns.size >= 256) {
+      const oldest = this.retiredTurns.values().next().value;
+      if (oldest !== undefined) this.retiredTurns.delete(oldest);
+    }
+    this.retiredTurns.add(key);
   }
 
   /** 由协调器调用的同步派边界；真正的 worker 完成仍走 handleWorkerUpdate 串行写回。 */

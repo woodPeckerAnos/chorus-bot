@@ -56,4 +56,42 @@ describe("SilentKernel 侧车命名空间补丁", () => {
     expect(state.emotionalState["emotion"]).toEqual({ mood: "happy", affinity: 0.2 });
     expect(state.emotionalState["emotion"]).not.toHaveProperty("emotionalState");
   });
+
+  it("standalone ACK 保持真实 speechKind，且不触发 Epoch/记忆侧车提交", async () => {
+    const registry = new DefaultCapabilityRegistry();
+    const committed: string[] = [];
+    registry.registerSidecar({
+      sidecarId: "emotion",
+      prefetch: async () => [],
+      onTurnCommitted: async (input) => {
+        committed.push(input.actualBotSpokenText);
+        return {};
+      },
+    });
+    const eventLog = new MemoryEventLog();
+    const mindStates = new MemoryStateStore();
+    const kernel = new DefaultSilentKernel({
+      eventLog,
+      mindStates,
+      registry,
+      decisionGate: {
+        decide: async () => ({ speech: { kind: "SILENT" }, work: [], rationale: "unused" }),
+      },
+      orchestrator: { spawnAction: async () => undefined, cancelActions: async () => undefined },
+      sink: {},
+    });
+    await kernel.handleBotSpoke({
+      sessionId: "sidecar-session",
+      turnId: "standalone-ack",
+      actualSpokenText: "只是过渡",
+      speechKind: "ack",
+      wasInterrupted: false,
+      consumedSparkIds: [],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const events = await eventLog.replay("sidecar-session");
+    expect(events.find((event) => event.type === "BOT_SPOKE")).toMatchObject({ speechKind: "ack" });
+    expect(committed).toEqual([]);
+    await kernel.dispose();
+  });
 });

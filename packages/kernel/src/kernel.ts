@@ -229,7 +229,7 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
     readonly speechId?: string;
   }): Promise<void> {
     return this.serialize(params.sessionId, async () => {
-      const owned = this.coordinator.currentTurnId(params.sessionId) === params.turnId;
+      const owned = this.coordinator.expectsSpeech(params.sessionId, params.turnId);
       const turnKey = this.turnKey(params.sessionId, params.turnId);
       const standalone =
         !owned && !this.retiredTurns.has(turnKey) && !this.completedTraces.has(turnKey);
@@ -282,11 +282,15 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
           mindState: state,
           facts: [],
           spokenInThisTurn: [
-            { kind: "UTTER", text: params.actualSpokenText, mindVersion: params.mindVersion ?? 0 },
+            {
+              kind: params.speechKind === "ack" ? "ACK" : "UTTER",
+              text: params.actualSpokenText,
+              mindVersion: params.mindVersion ?? 0,
+            },
           ],
           reentryCount: 0,
           recallHopCount: 0,
-          utterCount: 1,
+          utterCount: params.speechKind === "ack" ? 0 : 1,
           mindVersion: params.mindVersion ?? 0,
           lastSpokenMindVersion: params.mindVersion ?? 0,
           trace: createTurnLatencyTrace(params.sessionId, params.turnId),
@@ -320,6 +324,8 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
       const botSpokeSeqId =
         this.lastBotSpokeSeqByTurn.get(this.turnKey(settlement.sessionId, settlement.turnId)) ?? 0;
       this.lastBotSpokeSeqByTurn.delete(this.turnKey(settlement.sessionId, settlement.turnId));
+      // 纯 standalone ACK 没有用户事实需要整理；绝不能伪造成 UTTER 或触发 Epoch/侧车。
+      if (userText.trim().length === 0 && actualBotSpokenText.trim().length === 0) return;
 
       const useForkStrategy =
         this.consolidationStrategy === "talker_cache_safe_fork" &&

@@ -150,6 +150,8 @@ export interface ActiveUtterance {
   readonly directiveRequest?: TurnSpeechRequest;
   readonly done: Promise<void>;
   resolveDone: () => void;
+  /** gateway.pushChunk 已成功接受的文本；渠道 abort/finish 失败时的最佳已知对账依据。 */
+  pushedText: string;
   finalizing: boolean;
   interruptionRequested: boolean;
 }
