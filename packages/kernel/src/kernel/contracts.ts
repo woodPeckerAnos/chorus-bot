@@ -7,6 +7,7 @@ import type {
 } from "@chorus-bot/contracts";
 import type { CapabilityRegistry } from "@chorus-bot/capabilities";
 import type { EventLogStore, MindStateStore } from "@chorus-bot/store";
+import type { EgressEventStream } from "../egress-stream.js";
 import type { EpochFlipController, EpochFlipTriggerReason } from "../epoch-flip-controller.js";
 import type {
   KernelEventSink,
@@ -50,6 +51,8 @@ export interface SilentKernelOptions {
   readonly orchestrator: SlowOrchestrator;
   readonly registry: CapabilityRegistry;
   readonly sink: KernelEventSink;
+  /** 可选稳态下行游标事件流；注入后自动将 speech_commit / failure_notice / turn_closed 落盘扇出。 */
+  readonly egressStream?: EgressEventStream;
   /**
    * 记忆整理执行策略（V2.2 双模式并存，默认 `"sidecar_async"` 零破坏 V2.1.3a 默认行为）：
    * - `"sidecar_async"`：沿用所有已注册 sidecar 的 `onTurnCommitted` 异步旁路；

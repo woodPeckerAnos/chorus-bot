@@ -1,4 +1,9 @@
-import type { CognitiveSidecar, EffectScope } from "@chorus-bot/contracts";
+import type {
+  CognitiveSidecar,
+  EffectScope,
+  FailureTaxonomy,
+  InputEnvelope,
+} from "@chorus-bot/contracts";
 import { type ParsedV2Projection, deduplicate, parseV2Projection } from "./helpers.js";
 import { KernelRuntime } from "./runtime.js";
 import type { TurnAcceptance } from "../silent-kernel.js";
@@ -20,6 +25,7 @@ export abstract class KernelUserInput extends KernelRuntime {
     readonly turnId: string;
     readonly userText: string;
     readonly modality: "text" | "voice";
+    readonly inputEnvelope?: InputEnvelope;
   }): Promise<TurnAcceptance> {
     // 抢占不能等数据库或 prefetch：先同步中止旧 turn 的所有操作，再把旧 action 墓碑化。
     const previousTurnId = this.coordinator.currentTurnId(params.sessionId);
@@ -40,6 +46,8 @@ export abstract class KernelUserInput extends KernelRuntime {
         turnId: params.turnId,
         text: params.userText,
         modality: params.modality,
+        visibility: "normal",
+        ...(params.inputEnvelope === undefined ? {} : { inputEnvelope: params.inputEnvelope }),
       });
       this.epochController?.recordPendingUserTurn(params.sessionId, params.turnId, params.userText);
 
@@ -73,6 +81,70 @@ export abstract class KernelUserInput extends KernelRuntime {
         mindState: nextMindState ?? currentMindState,
         recentHistory,
       });
+    });
+  }
+
+  /**
+   * 统一记录回合失败并执行风控防投毒隔离：
+   * - INPUT_BLOCKED：将触发本轮的 USER_SPOKE 标为 quarantined，阻止毒丸继续进入后续模型上下文；
+   * - OUTPUT_BLOCKED：将助手侧半截草稿标为 quarantined（无草稿时补写隔离态墓碑）；
+   * - 同步追加 FAILURE_NOTICE 领域事件并发布稳态 failure_notice 游标事件。
+   */
+  public handleTurnFailure(params: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly code: FailureTaxonomy;
+    readonly retryable: boolean;
+    readonly userHint: string;
+  }): Promise<readonly string[]> {
+    return this.serialize(params.sessionId, async () => {
+      let quarantinedNodeIds: readonly string[] = [];
+      if (params.code === "INPUT_BLOCKED") {
+        quarantinedNodeIds =
+          (await this.eventLog.quarantineTurn?.({
+            sessionId: params.sessionId,
+            turnId: params.turnId,
+            roles: ["user"],
+            reason: params.code,
+          })) ?? [];
+      } else if (params.code === "OUTPUT_BLOCKED") {
+        quarantinedNodeIds =
+          (await this.eventLog.quarantineTurn?.({
+            sessionId: params.sessionId,
+            turnId: params.turnId,
+            roles: ["assistant"],
+            reason: params.code,
+          })) ?? [];
+      }
+
+      await this.append({
+        type: "FAILURE_NOTICE",
+        eventId: this.createId(),
+        sessionId: params.sessionId,
+        timestamp: this.now().toISOString(),
+        turnId: params.turnId,
+        code: params.code,
+        retryable: params.retryable,
+        userHint: params.userHint,
+        ...(quarantinedNodeIds.length === 0 ? {} : { quarantinedNodeIds }),
+      });
+
+      this.egressStream?.publish({
+        sessionId: params.sessionId,
+        turnId: params.turnId,
+        kind: "failure_notice",
+        payload: {
+          code: params.code,
+          turnId: params.turnId,
+          retryable: params.retryable,
+          userHint: params.userHint,
+          ...(quarantinedNodeIds.length === 0
+            ? {}
+            : { quarantinedNodeIds: [...quarantinedNodeIds] }),
+        },
+      });
+
+      return quarantinedNodeIds;
     });
   }
 

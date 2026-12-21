@@ -10,6 +10,7 @@ import {
 } from "@chorus-bot/contracts";
 import type { CapabilityRegistry } from "@chorus-bot/capabilities";
 import type { EventLogStore, MindStateStore } from "@chorus-bot/store";
+import type { EgressEventStream } from "../egress-stream.js";
 import type { EpochFlipController } from "../epoch-flip-controller.js";
 import { LegacyStep0DecisionGate } from "../legacy-step0-gate.js";
 import { TurnCoordinator, type TurnSettlement } from "../turn-coordinator.js";
@@ -25,6 +26,7 @@ export abstract class KernelRuntime {
   protected readonly orchestrator: SlowOrchestrator;
   protected readonly registry: CapabilityRegistry;
   protected readonly sink: KernelEventSink;
+  protected readonly egressStream: EgressEventStream | undefined;
   protected readonly consolidationStrategy: ConsolidationStrategy;
   protected readonly onForkConsolidate: ForkConsolidationHandler | undefined;
   protected readonly epochController: EpochFlipController | undefined;
@@ -57,6 +59,7 @@ export abstract class KernelRuntime {
     this.orchestrator = options.orchestrator;
     this.registry = options.registry;
     this.sink = options.sink;
+    this.egressStream = options.egressStream;
     this.consolidationStrategy = options.consolidationStrategy ?? "sidecar_async";
     this.onForkConsolidate = options.onForkConsolidate;
     this.epochController = options.epochController;

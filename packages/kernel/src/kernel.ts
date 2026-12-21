@@ -1,20 +1,19 @@
-import { createHash } from "node:crypto";
 import {
   createTurnLatencyTrace,
   DEFAULT_MAX_FACTS_RETAINED,
   SparkUrgencySchema,
   type MindState,
   type SparkItem,
-  type TurnWorkerRequest,
-  type VerifiedFactSnapshot,
   type WorkerStepUpdate,
 } from "@chorus-bot/contracts";
 import type { InFlightEpochFlip } from "./epoch-flip-controller.js";
 import type { ForkConsolidationTriggerInput, SilentKernelOptions } from "./kernel/contracts.js";
 import {
+  buildTurnFacts,
   clipFact,
   collectArtifactUrls,
   deduplicate,
+  extractSidecarNamespacePatch,
   extractV2Projection,
   isRecord,
 } from "./kernel/helpers.js";
@@ -27,11 +26,6 @@ export type {
   ForkConsolidationTriggerInput,
   SilentKernelOptions,
 } from "./kernel/contracts.js";
-
-function factMetadata(text: string, key: "factId" | "node" | "createdAt"): string | undefined {
-  const sourceKey = key === "node" ? "node" : key;
-  return new RegExp(`(?:^|\\[|\\|)\\s*${sourceKey}=([^ |\\]]+)`, "u").exec(text)?.[1];
-}
 
 /** 全局唯一权威写者；EventLog/MindState 串行，Gate 与 Talker 异步执行永远在队列外。 */
 export class DefaultSilentKernel extends KernelUserInput implements SilentKernel {
@@ -124,7 +118,7 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
       );
       const bufferedFacts = this.workerFactBuffers.get(update.actionId) ?? [];
       const allFacts = deduplicate([...bufferedFacts, ...projectedFacts.facts]);
-      const turnFacts = this.createTurnFacts(request, allFacts);
+      const turnFacts = buildTurnFacts(request, allFacts);
       const mindState = await this.mindStates.update(sessionId, (current) => {
         // 若抢占发生在异步读取之间，updater 再做一次墓碑检查，保证旧写不落到新回合。
         if (this.settledActions.has(update.actionId)) return current;
@@ -191,33 +185,6 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
     });
   }
 
-  private createTurnFacts(
-    request: TurnWorkerRequest,
-    texts: readonly string[],
-  ): readonly Omit<VerifiedFactSnapshot, "mindVersion">[] {
-    const facts: Omit<VerifiedFactSnapshot, "mindVersion">[] = [];
-    const seen = new Set<string>();
-    for (const text of texts) {
-      const projectedId = factMetadata(text, "factId");
-      const factId =
-        projectedId ??
-        `fact:${createHash("sha256").update(`${request.workerId}\u0000${text}`).digest("hex").slice(0, 20)}`;
-      if (seen.has(factId)) continue;
-      seen.add(factId);
-      const nodeId = factMetadata(text, "node");
-      const createdAt = factMetadata(text, "createdAt");
-      facts.push({
-        factId,
-        text,
-        workerId: request.workerId,
-        kind: request.kind,
-        ...(nodeId === undefined ? {} : { nodeId }),
-        ...(createdAt === undefined ? {} : { createdAt }),
-      });
-    }
-    return facts;
-  }
-
   public handleBotSpoke(params: {
     readonly sessionId: string;
     readonly turnId: string;
@@ -227,6 +194,8 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
     readonly speechKind?: "ack" | "utter";
     readonly mindVersion?: number;
     readonly speechId?: string;
+    readonly visibility?: "normal" | "quarantined";
+    readonly quarantineReason?: string;
   }): Promise<void> {
     return this.serialize(params.sessionId, async () => {
       const owned = this.coordinator.expectsSpeech(params.sessionId, params.turnId);
@@ -253,7 +222,24 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
         ...(artifactUrls.length === 0 ? {} : { artifactUrls }),
         ...(params.speechKind === undefined ? {} : { speechKind: params.speechKind }),
         ...(params.mindVersion === undefined ? {} : { mindVersion: params.mindVersion }),
+        ...(params.visibility === undefined ? {} : { visibility: params.visibility }),
+        ...(params.quarantineReason === undefined
+          ? {}
+          : { quarantineReason: params.quarantineReason }),
       });
+      if (params.visibility !== "quarantined" && params.actualSpokenText.trim().length > 0) {
+        this.egressStream?.publish({
+          sessionId: params.sessionId,
+          turnId: params.turnId,
+          kind: "speech_commit",
+          payload: {
+            text: params.actualSpokenText,
+            wasInterrupted: params.wasInterrupted,
+            ...(artifactUrls.length === 0 ? {} : { artifactUrls: [...artifactUrls] }),
+            ...(params.speechKind === undefined ? {} : { speechKind: params.speechKind }),
+          },
+        });
+      }
       this.lastBotSpokeSeqByTurn.set(this.turnKey(params.sessionId, params.turnId), seqId);
       // 被抢占回合的迟到对账仍可写 BOT_SPOKE 历史，但不能修改新回合的 MindState。
       if (consumed.size > 0 && (owned || standalone)) {
@@ -315,6 +301,15 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
         reentryCount: settlement.reentryCount,
         recallHopCount: settlement.recallHopCount,
         utterCount: settlement.utterCount,
+      });
+      this.egressStream?.publish({
+        sessionId: settlement.sessionId,
+        turnId: settlement.turnId,
+        kind: "turn_closed",
+        payload: {
+          reason: settlement.reason,
+          mindVersion: settlement.mindVersion,
+        },
       });
       const userText = await this.findUserText(settlement.sessionId, settlement.turnId);
       const actualBotSpokenText = settlement.spokenInThisTurn
@@ -405,7 +400,7 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
                     }),
                 emotionalState: {
                   ...current.emotionalState,
-                  [sidecar.sidecarId]: this.sidecarNamespacePatch(sidecar.sidecarId, patch),
+                  [sidecar.sidecarId]: extractSidecarNamespacePatch(sidecar.sidecarId, patch),
                 },
               }));
             }
@@ -560,19 +555,5 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
       this.onBackgroundError(error);
       return false;
     }
-  }
-
-  private sidecarNamespacePatch(
-    sidecarId: string,
-    patch: Readonly<Record<string, unknown>>,
-  ): unknown {
-    const direct = patch[sidecarId];
-    if (isRecord(direct)) return direct;
-    const emotionalState = patch["emotionalState"];
-    if (isRecord(emotionalState)) {
-      const namespaced = emotionalState[sidecarId];
-      if (isRecord(namespaced)) return namespaced;
-    }
-    return patch;
   }
 }

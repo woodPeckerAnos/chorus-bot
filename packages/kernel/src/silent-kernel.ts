@@ -1,6 +1,9 @@
 import { z } from "zod";
 import {
   type EffectScope,
+  type FailureTaxonomy,
+  type InputEnvelope,
+  type MessageVisibility,
   PostureSchema,
   type MindState,
   type PresenceState,
@@ -129,6 +132,7 @@ export interface SilentKernel {
     readonly turnId: string;
     readonly userText: string;
     readonly modality: "text" | "voice";
+    readonly inputEnvelope?: InputEnvelope;
   }): Promise<TurnAcceptance>;
 
   handleWorkerUpdate(sessionId: string, update: WorkerStepUpdate): Promise<MindState | null>;
@@ -144,7 +148,18 @@ export interface SilentKernel {
     readonly speechKind?: "ack" | "utter";
     readonly mindVersion?: number;
     readonly speechId?: string;
+    readonly visibility?: MessageVisibility;
+    readonly quarantineReason?: string;
   }): Promise<void>;
+
+  /** 统一失败处理：对风控拦截执行节点隔离并落盘 FAILURE_NOTICE / failure_notice。 */
+  handleTurnFailure?(params: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly code: FailureTaxonomy;
+    readonly retryable: boolean;
+    readonly userHint: string;
+  }): Promise<readonly string[]>;
 
   handleExternalTrigger(params: {
     readonly sessionId: string;

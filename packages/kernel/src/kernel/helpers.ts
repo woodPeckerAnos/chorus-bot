@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   DEFAULT_MAX_SUMMARY_CHARS,
   PriorityDirectiveSchema,
@@ -6,6 +7,8 @@ import {
   type MindState,
   type PragmaticTelemetryItem,
   type PriorityDirective,
+  type TurnWorkerRequest,
+  type VerifiedFactSnapshot,
   type WorkingCanvasProjection,
 } from "@chorus-bot/contracts";
 
@@ -93,4 +96,50 @@ export function clipFact(text: string, maxChars: number = DEFAULT_MAX_SUMMARY_CH
 
 export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function factMetadata(text: string, key: "factId" | "node" | "createdAt"): string | undefined {
+  const sourceKey = key === "node" ? "node" : key;
+  return new RegExp(`(?:^|\\[|\\|)\\s*${sourceKey}=([^ |\\]]+)`, "u").exec(text)?.[1];
+}
+
+export function buildTurnFacts(
+  request: TurnWorkerRequest,
+  texts: readonly string[],
+): readonly Omit<VerifiedFactSnapshot, "mindVersion">[] {
+  const facts: Omit<VerifiedFactSnapshot, "mindVersion">[] = [];
+  const seen = new Set<string>();
+  for (const text of texts) {
+    const projectedId = factMetadata(text, "factId");
+    const factId =
+      projectedId ??
+      `fact:${createHash("sha256").update(`${request.workerId}\u0000${text}`).digest("hex").slice(0, 20)}`;
+    if (seen.has(factId)) continue;
+    seen.add(factId);
+    const nodeId = factMetadata(text, "node");
+    const createdAt = factMetadata(text, "createdAt");
+    facts.push({
+      factId,
+      text,
+      workerId: request.workerId,
+      kind: request.kind,
+      ...(nodeId === undefined ? {} : { nodeId }),
+      ...(createdAt === undefined ? {} : { createdAt }),
+    });
+  }
+  return facts;
+}
+
+export function extractSidecarNamespacePatch(
+  sidecarId: string,
+  patch: Readonly<Record<string, unknown>>,
+): unknown {
+  const direct = patch[sidecarId];
+  if (isRecord(direct)) return direct;
+  const emotionalState = patch.emotionalState;
+  if (isRecord(emotionalState)) {
+    const namespaced = emotionalState[sidecarId];
+    if (isRecord(namespaced)) return namespaced;
+  }
+  return patch;
 }
