@@ -133,6 +133,13 @@ export interface SilentKernel {
     readonly userText: string;
     readonly modality: "text" | "voice";
     readonly inputEnvelope?: InputEnvelope;
+    /** 当上游 Ring0Gateway.submitIngress 已写入 USER_SPOKE 时置 true，防止重复落盘。 */
+    readonly skipUserEventAppend?: boolean;
+    /** 可选由 ContextCompiler 预编译完成的净历史视图（已替换毒丸、隔离 thread_log、剥离历史思维链）。 */
+    readonly precompiledHistory?: readonly {
+      readonly role: "user" | "assistant";
+      readonly text: string;
+    }[];
   }): Promise<TurnAcceptance>;
 
   handleWorkerUpdate(sessionId: string, update: WorkerStepUpdate): Promise<MindState | null>;
@@ -150,6 +157,8 @@ export interface SilentKernel {
     readonly speechId?: string;
     readonly visibility?: MessageVisibility;
     readonly quarantineReason?: string;
+    /** 当上游 Ring0Gateway.commitSpeech 已完成渲染并落盘 speech_commit 时置 true，防止双写游标流。 */
+    readonly skipEgressPublish?: boolean;
   }): Promise<void>;
 
   /** 统一失败处理：对风控拦截执行节点隔离并落盘 FAILURE_NOTICE / failure_notice。 */

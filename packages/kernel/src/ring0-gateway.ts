@@ -167,6 +167,7 @@ export class Ring0Gateway {
     readonly baseSystemPrompt: string;
     readonly capabilities: ChannelCapabilities;
     readonly locale?: string;
+    readonly metadata?: Record<string, unknown>;
   }): Promise<ExtensionInvocationOutcome<DecoratePromptResult>> {
     if (this.#extensions === undefined) {
       return {
@@ -187,6 +188,9 @@ export class Ring0Gateway {
     readonly utteranceId?: string;
     readonly wasInterrupted?: boolean;
     readonly artifactUrls?: readonly string[];
+    readonly speechKind?: "ack" | "utter";
+    /** 当上层内核已负责追加 BOT_SPOKE 时置 true，避免重复落盘领域事件，仅执行外层渲染与稳态游标落盘。 */
+    readonly skipEventLogAppend?: boolean;
   }): Promise<{
     readonly render: ExtensionInvocationOutcome<RenderEgressResult>;
     readonly event: SteadyEgressEvent;
@@ -209,20 +213,23 @@ export class Ring0Gateway {
             capabilities: params.capabilities,
           });
 
-    await this.#eventLog.append({
-      type: "BOT_SPOKE",
-      eventId: this.#createId(),
-      sessionId: params.sessionId,
-      timestamp: new Date(this.#now()).toISOString(),
-      turnId: params.turnId,
-      actualSpokenText: render.result.text,
-      wasInterrupted: params.wasInterrupted ?? false,
-      consumedSparkIds: [],
-      visibility: "normal",
-      ...(params.artifactUrls === undefined || params.artifactUrls.length === 0
-        ? {}
-        : { artifactUrls: [...params.artifactUrls] }),
-    });
+    if (params.skipEventLogAppend !== true) {
+      await this.#eventLog.append({
+        type: "BOT_SPOKE",
+        eventId: this.#createId(),
+        sessionId: params.sessionId,
+        timestamp: new Date(this.#now()).toISOString(),
+        turnId: params.turnId,
+        actualSpokenText: render.result.text,
+        wasInterrupted: params.wasInterrupted ?? false,
+        consumedSparkIds: [],
+        visibility: "normal",
+        ...(params.speechKind === undefined ? {} : { speechKind: params.speechKind }),
+        ...(params.artifactUrls === undefined || params.artifactUrls.length === 0
+          ? {}
+          : { artifactUrls: [...params.artifactUrls] }),
+      });
+    }
 
     const event = this.#egressStream.publish({
       sessionId: params.sessionId,
@@ -234,6 +241,7 @@ export class Ring0Gateway {
         ...(params.utteranceId === undefined ? {} : { utteranceId: params.utteranceId }),
         ...(params.wasInterrupted === undefined ? {} : { wasInterrupted: params.wasInterrupted }),
         ...(params.artifactUrls === undefined ? {} : { artifactUrls: [...params.artifactUrls] }),
+        ...(params.speechKind === undefined ? {} : { speechKind: params.speechKind }),
       },
     });
 

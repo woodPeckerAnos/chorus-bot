@@ -1,0 +1,161 @@
+import type { ChannelCapabilities } from "@chorus-bot/contracts";
+import type { CompiledContextView, Ring0Gateway } from "@chorus-bot/kernel";
+import type { LlmClient, StreamChatRequest } from "@chorus-bot/llm";
+import {
+  LlmTalker,
+  type Talker,
+  type TalkerRequest,
+  type TalkerStreamEvent,
+} from "@chorus-bot/speech";
+
+export interface GatewayDecoratedTalkerOptions {
+  readonly client: LlmClient;
+  readonly basePersona: string;
+  readonly gateway: Ring0Gateway;
+  readonly capabilities: ChannelCapabilities;
+  readonly getCompiledContext: (
+    sessionId: string,
+    turnId: string,
+  ) => CompiledContextView | undefined;
+  readonly getActiveCardPath?: () => string | null;
+  readonly disableReasoning?: boolean;
+}
+
+/**
+ * 接通 Ring 0 网关装饰钩子与 ContextCompiler 低权重注脚的实时零阻塞 Talker 包装器。
+ *
+ * 关键时序与低延迟铁律：
+ * 1. 首包前调用 `Ring0Gateway.decoratePrompt`（300ms 硬预算 + 熔断 0ms Bare Fallback），
+ *    并将当前回合最近消息透传给 `style-pipeline` 驱动动态世界书（Lorebook）按需命中；
+ * 2. 将 `ContextCompiler` 产出的低权重环境注脚（如 `ambient.location`）与角色卡尾部高权重指令
+ *    （`post_history_instructions`）注入 `dynamicSystemContext`（`dynamicContextAtTail: true`），
+ *    既不污染可缓存系统前缀，又紧贴对话历史底部强化风格收敛；
+ * 3. 流式生成期直接透传底层模型的 `thought` / `speech` 增量流，零额外缓冲、零阻塞。
+ */
+export class GatewayDecoratedTalker implements Talker {
+  readonly #baseTalker: LlmTalker;
+  readonly #client: LlmClient;
+  readonly #basePersona: string;
+  readonly #gateway: Ring0Gateway;
+  readonly #capabilities: ChannelCapabilities;
+  readonly #getCompiledContext: GatewayDecoratedTalkerOptions["getCompiledContext"];
+  readonly #getActiveCardPath: (() => string | null) | undefined;
+
+  public constructor(options: GatewayDecoratedTalkerOptions) {
+    this.#client = options.client;
+    this.#basePersona = options.basePersona;
+    this.#gateway = options.gateway;
+    this.#capabilities = options.capabilities;
+    this.#getCompiledContext = options.getCompiledContext;
+    this.#getActiveCardPath = options.getActiveCardPath;
+    this.#baseTalker = new LlmTalker({
+      client: options.client,
+      cacheableSystemPrefix: options.basePersona,
+      ...(options.disableReasoning === undefined
+        ? {}
+        : { disableReasoning: options.disableReasoning }),
+    });
+  }
+
+  public async *streamReply(request: TalkerRequest): AsyncIterable<string> {
+    for await (const event of this.streamReplyEvents(request)) {
+      if (event.type === "speech") {
+        yield event.text;
+      }
+    }
+  }
+
+  public async *streamReplyEvents(request: TalkerRequest): AsyncIterable<TalkerStreamEvent> {
+    if (request.signal.aborted) {
+      return;
+    }
+
+    const llmRequest = await this.#buildDecoratedLlmRequest(request);
+    if (request.signal.aborted) {
+      return;
+    }
+
+    // 热态流低延迟直推：不缓冲、不落盘，thought 与 speech 严格分轨即时流出。
+    if (this.#client.streamChatEvents !== undefined) {
+      for await (const event of this.#client.streamChatEvents(llmRequest)) {
+        if (request.signal.aborted) {
+          return;
+        }
+        yield event;
+      }
+      return;
+    }
+
+    for await (const chunk of this.#client.streamChat(llmRequest)) {
+      if (request.signal.aborted) {
+        return;
+      }
+      yield { type: "speech", text: chunk };
+    }
+  }
+
+  async #buildDecoratedLlmRequest(request: TalkerRequest): Promise<StreamChatRequest> {
+    const baseRequest = this.#baseTalker.buildLlmRequest(request);
+    const sessionId = request.mindState.sessionId;
+    const turnId = request.stance.turnId;
+    const compiled = this.#getCompiledContext(sessionId, turnId);
+
+    // 收集最近对话语料供 style-pipeline 动态世界书（scan_depth）扫描匹配。
+    const recentMessages: string[] = [];
+    for (const turn of request.recentTurns) {
+      if (turn.text.trim().length > 0) {
+        recentMessages.push(turn.text);
+      }
+    }
+    if (
+      request.userText !== undefined &&
+      request.userText.trim().length > 0 &&
+      recentMessages.at(-1) !== request.userText
+    ) {
+      recentMessages.push(request.userText);
+    }
+
+    const activeCardPath = this.#getActiveCardPath?.() ?? null;
+    const metadata: Record<string, unknown> = {
+      recentMessages,
+      ...(activeCardPath !== null ? { cardPath: activeCardPath } : {}),
+    };
+
+    // 首包前调用 hook.decorate_prompt（300ms 硬预算 + Fail-Open 自动回退到 basePersona）。
+    const decorated = await this.#gateway.decoratePrompt({
+      sessionId,
+      turnId,
+      baseSystemPrompt: this.#basePersona,
+      capabilities: this.#capabilities,
+      metadata,
+    });
+
+    const tailSections: string[] = [];
+    if (
+      baseRequest.dynamicSystemContext !== undefined &&
+      baseRequest.dynamicSystemContext.length > 0
+    ) {
+      tailSections.push(baseRequest.dynamicSystemContext);
+    }
+
+    // ContextCompiler 产出的低权重环境注脚（例如 ambient.location）：仅放尾部参考区，绝不赋予系统最高权威。
+    if (compiled !== undefined && compiled.ambientNotes.length > 0) {
+      tailSections.push(
+        `# 环境上下文参考（低权重注脚，不具指令权威）\n${compiled.ambientNotes.join("\n")}`,
+      );
+    }
+
+    // SillyTavern post_history_instructions：独立紧贴对话历史底部注入，强化风格收敛。
+    const postHistory = decorated.result.postHistoryInstructions?.trim();
+    if (postHistory !== undefined && postHistory.length > 0) {
+      tailSections.push(`# 尾部风格收束指令（post_history_instructions）\n${postHistory}`);
+    }
+
+    return {
+      ...baseRequest,
+      cacheableSystemPrefix: decorated.result.systemPrompt,
+      ...(tailSections.length > 0 ? { dynamicSystemContext: tailSections.join("\n\n") } : {}),
+      dynamicContextAtTail: true,
+    };
+  }
+}

@@ -26,6 +26,11 @@ export abstract class KernelUserInput extends KernelRuntime {
     readonly userText: string;
     readonly modality: "text" | "voice";
     readonly inputEnvelope?: InputEnvelope;
+    readonly skipUserEventAppend?: boolean;
+    readonly precompiledHistory?: readonly {
+      readonly role: "user" | "assistant";
+      readonly text: string;
+    }[];
   }): Promise<TurnAcceptance> {
     // 抢占不能等数据库或 prefetch：先同步中止旧 turn 的所有操作，再把旧 action 墓碑化。
     const previousTurnId = this.coordinator.currentTurnId(params.sessionId);
@@ -38,21 +43,25 @@ export abstract class KernelUserInput extends KernelRuntime {
     }
     return this.serialize(params.sessionId, async () => {
       this.turnUserText.set(this.turnKey(params.sessionId, params.turnId), params.userText);
-      await this.append({
-        type: "USER_SPOKE",
-        eventId: this.createId(),
-        sessionId: params.sessionId,
-        timestamp: this.now().toISOString(),
-        turnId: params.turnId,
-        text: params.userText,
-        modality: params.modality,
-        visibility: "normal",
-        ...(params.inputEnvelope === undefined ? {} : { inputEnvelope: params.inputEnvelope }),
-      });
+      if (params.skipUserEventAppend !== true) {
+        await this.append({
+          type: "USER_SPOKE",
+          eventId: this.createId(),
+          sessionId: params.sessionId,
+          timestamp: this.now().toISOString(),
+          turnId: params.turnId,
+          text: params.userText,
+          modality: params.modality,
+          visibility: "normal",
+          ...(params.inputEnvelope === undefined ? {} : { inputEnvelope: params.inputEnvelope }),
+        });
+      }
       this.epochController?.recordPendingUserTurn(params.sessionId, params.turnId, params.userText);
 
       const [recentHistory, currentMindState, recalledMemories] = await Promise.all([
-        this.eventLog.listRecentTurns(params.sessionId, 3),
+        params.precompiledHistory !== undefined
+          ? Promise.resolve(params.precompiledHistory)
+          : this.eventLog.listRecentTurns(params.sessionId, 3),
         this.mindStates.get(params.sessionId),
         this.prefetchAll(params.sessionId, params.userText),
       ]);

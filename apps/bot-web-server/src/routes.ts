@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import type { WebBot } from "./app.js";
+import { parseActivateCardRequest, parseMessagePayload } from "./route-parsers.js";
 
 export type { WebBot } from "./app.js";
 
@@ -115,33 +116,49 @@ export function createHttpApp(bot: WebBot): Hono {
 
   app.post("/api/sessions/:id/messages", async (c) => {
     const sessionId = c.req.param("id");
-    const body = (await c.req.json().catch(() => ({}))) as {
-      text?: unknown;
-      coalesceMs?: unknown;
-    };
-    const text = typeof body.text === "string" ? body.text.trim() : "";
-    if (text.length === 0) return c.json({ error: "text 不能为空" }, 400);
+    const rawBody = await c.req.json().catch(() => ({}));
+    const parsed = parseMessagePayload(sessionId, rawBody);
+    if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+
     bot.sessions.ensure(sessionId);
     bot.sessions.touch(sessionId);
 
-    const coalesceMs = normalizeCoalesceMs(body.coalesceMs, bot.ingress.defaultCoalesceMs);
+    const coalesceMs = normalizeCoalesceMs(parsed.coalesceMsRaw, bot.ingress.defaultCoalesceMs);
     if (coalesceMs > 0) {
       // 聚合窗模式：立刻 202，姿态与回复统一走 SSE；连发碎片会合并为一个 Turn。
       const { messageId } = bot.ingress.enqueue({
         sessionId,
-        text,
+        text: parsed.text,
         modality: "text",
         coalesceMs,
+        ...(parsed.envelope === undefined ? {} : { envelope: parsed.envelope }),
       });
       return c.json({ accepted: true, coalesced: true, coalesceMs, messageId }, 202);
     }
 
-    const turnId = randomUUID();
+    const turnId = parsed.turnId ?? randomUUID();
     try {
+      if (bot.submitGatewayTurn !== undefined) {
+        const submitted = await bot.submitGatewayTurn({
+          sessionId,
+          turnId,
+          userText: parsed.text,
+          ...(parsed.idempotencyKey === undefined ? {} : { idempotencyKey: parsed.idempotencyKey }),
+          ...(parsed.envelope === undefined ? {} : { envelope: parsed.envelope }),
+        });
+        return c.json({
+          turnId: submitted.turnId,
+          duplicated: submitted.duplicated,
+          ...(submitted.state === undefined ? {} : { state: submitted.state }),
+          ...(submitted.cachedResponse === undefined
+            ? {}
+            : { cachedResponse: submitted.cachedResponse }),
+        });
+      }
       const acceptance = await bot.kernel.handleUserInput({
         sessionId,
         turnId,
-        userText: text,
+        userText: parsed.text,
         modality: "text",
       });
       return c.json({ turnId, state: acceptance.state });
@@ -221,6 +238,40 @@ export function createHttpApp(bot: WebBot): Hono {
       },
     ),
   );
+
+  // 列出可用 SillyTavern / YAML 角色卡元数据及当前激活项。
+  app.get("/api/extensions/cards", async (c) => {
+    if (bot.listCharacterCards === undefined) {
+      return c.json({ activeCardId: null, activeCard: null, cards: [] });
+    }
+    return c.json(await bot.listCharacterCards());
+  });
+
+  // 切换内置角色卡或上传本地 JSON / PNG / YAML 角色卡并热切生效（无需重启 Ring 0 核心）。
+  app.post("/api/extensions/cards/active", async (c) => {
+    if (bot.activateCharacterCard === undefined) {
+      return c.json({ error: "character card manager unavailable" }, 503);
+    }
+    const parsed = await parseActivateCardRequest(c);
+    if (!parsed.ok) {
+      return c.json({ error: parsed.error }, 400);
+    }
+    const outcome = await bot.activateCharacterCard(parsed.input);
+    if (!outcome.ok) {
+      return c.json(
+        { error: outcome.error ?? "切换角色卡失败" },
+        outcome.status as 400 | 404 | 422 | 502,
+      );
+    }
+    return c.json({
+      ok: true,
+      activeCardId: outcome.activeCardId,
+      activeCard: outcome.activeCard,
+      hotSwapped: outcome.hotSwapped,
+      ...(outcome.buildRef === undefined ? {} : { buildRef: outcome.buildRef }),
+      cards: outcome.cards ?? [],
+    });
+  });
 
   app.get("/api/sessions/:id/interactions", (c) =>
     c.json({

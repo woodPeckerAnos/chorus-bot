@@ -196,6 +196,7 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
     readonly speechId?: string;
     readonly visibility?: "normal" | "quarantined";
     readonly quarantineReason?: string;
+    readonly skipEgressPublish?: boolean;
   }): Promise<void> {
     return this.serialize(params.sessionId, async () => {
       const owned = this.coordinator.expectsSpeech(params.sessionId, params.turnId);
@@ -227,7 +228,11 @@ export class DefaultSilentKernel extends KernelUserInput implements SilentKernel
           ? {}
           : { quarantineReason: params.quarantineReason }),
       });
-      if (params.visibility !== "quarantined" && params.actualSpokenText.trim().length > 0) {
+      if (
+        params.skipEgressPublish !== true &&
+        params.visibility !== "quarantined" &&
+        params.actualSpokenText.trim().length > 0
+      ) {
         this.egressStream?.publish({
           sessionId: params.sessionId,
           turnId: params.turnId,

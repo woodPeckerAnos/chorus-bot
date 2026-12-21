@@ -1,11 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { EffectScope } from "@chorus-bot/contracts";
+import {
+  EffectScope,
+  type InputAmbient,
+  type InputEnvelope,
+  type InputPart,
+} from "@chorus-bot/contracts";
 
 export interface IngressDispatchInput {
   readonly sessionId: string;
   readonly turnId: string;
   readonly userText: string;
   readonly modality: "text" | "voice";
+  /** 当上游提交了多模态/情景 InputEnvelope 时完整透传给 Ring0Gateway。 */
+  readonly envelope?: InputEnvelope;
 }
 
 export interface WebIngressOptions {
@@ -19,8 +26,14 @@ export interface WebIngressOptions {
   readonly scope?: EffectScope;
 }
 
+interface PendingFragment {
+  readonly turnId: string;
+  readonly text: string;
+  readonly envelope?: InputEnvelope;
+}
+
 interface PendingTurn {
-  readonly fragments: Array<{ readonly turnId: string; readonly text: string }>;
+  readonly fragments: PendingFragment[];
   /** 作用域托管的窗口定时器的取消函数；自然到期后由作用域自动摘除。 */
   cancel: (() => void) | undefined;
 }
@@ -32,15 +45,77 @@ function normalizeWindow(value: unknown, fallback: number): number {
   return Math.min(MAX_COALESCE_MS, Math.max(0, Math.floor(value)));
 }
 
+function summarizeEnvelopeText(envelope: InputEnvelope): string {
+  return envelope.parts
+    .map((part) => {
+      if (part.type === "text") return part.content.trim();
+      if (part.type === "media") {
+        return part.fastSummary?.trim() || `[media:${part.kind} assetId=${part.assetId}]`;
+      }
+      return part.title?.trim() || `[thread_log:${part.messages.length} messages]`;
+    })
+    .filter((item) => item.length > 0)
+    .join("\n");
+}
+
+function mergePendingEnvelopes(
+  sessionId: string,
+  latestTurnId: string,
+  fragments: readonly PendingFragment[],
+): InputEnvelope | undefined {
+  const hasAnyEnvelope = fragments.some((fragment) => fragment.envelope !== undefined);
+  if (!hasAnyEnvelope) return undefined;
+
+  const parts: InputPart[] = [];
+  let mergedAmbient: InputAmbient | undefined;
+  const keys: string[] = [];
+
+  for (const fragment of fragments) {
+    if (fragment.envelope !== undefined) {
+      parts.push(...fragment.envelope.parts);
+      keys.push(fragment.envelope.idempotencyKey);
+      const ambient = fragment.envelope.ambient;
+      if (ambient !== undefined) {
+        mergedAmbient = {
+          clientSurface: ambient.clientSurface,
+          ...(ambient.location !== undefined
+            ? { location: ambient.location }
+            : mergedAmbient?.location !== undefined
+              ? { location: mergedAmbient.location }
+              : {}),
+          ...(ambient.quotedTurnId !== undefined
+            ? { quotedTurnId: ambient.quotedTurnId }
+            : mergedAmbient?.quotedTurnId !== undefined
+              ? { quotedTurnId: mergedAmbient.quotedTurnId }
+              : {}),
+        };
+      }
+    } else if (fragment.text.trim().length > 0) {
+      parts.push({ type: "text", content: fragment.text.trim() });
+      keys.push(`web:${sessionId}:${fragment.turnId}`);
+    }
+  }
+
+  if (parts.length === 0) return undefined;
+
+  return {
+    turnId: latestTurnId,
+    sessionId,
+    idempotencyKey:
+      keys.length === 1 && keys[0] !== undefined ? keys[0] : `coalesced:${keys.join("+")}`,
+    parts,
+    ...(mergedAmbient === undefined ? {} : { ambient: mergedAmbient }),
+  };
+}
+
 /**
  * Web 侧的同 session trailing 聚合窗。
  *
- * 连发碎片在窗口内合并为一个 Turn，只跑一次 Step 0；HTTP 入口因此可以立刻
- * 返回 202 Accepted，姿态与回复统一走 SSE。合并只拼接正文，不加机械头，
- * SilentKernel.handleUserInput 的签名保持不变。
+ * 连发碎片（含纯文本与多模态/情景 InputEnvelope）在窗口内合并为一个 Turn，只跑一次决策门；
+ * HTTP 入口因此可以立刻返回 202 Accepted，姿态与回复统一走 SSE。
  *
  * 窗口定时器交给 EffectScope 托管：停机时作用域销毁会同步清空待发队列，
- * 不会再有悬空的 handleUserInput 打进已关闭的内核与 SQLite。
+ * 不会再有悬空的派发打进已关闭的内核与 SQLite。
  */
 export class WebIngress {
   public readonly defaultCoalesceMs: number;
@@ -53,11 +128,7 @@ export class WebIngress {
     this.defaultCoalesceMs = normalizeWindow(options.defaultCoalesceMs, 900);
     this.#dispatch = options.dispatch;
     this.#onDispatchError = options.onDispatchError;
-    // 传入作用域时派生 ingress 子域：窗口定时器与同属 sessions 域的 SSE 连接互不
-    // 干扰，dispose() 也只销毁自己的子域。
     this.#scope = options.scope?.fork("ingress") ?? new EffectScope("web-ingress");
-    // 作用域中止即停机：定时器由作用域清掉，这里同步清空账本，保证之后
-    // flushAll() 也不会派发悬空 turn。
     this.#scope.signal.addEventListener("abort", () => this.#clear(), { once: true });
   }
 
@@ -66,18 +137,22 @@ export class WebIngress {
     readonly text: string;
     readonly modality: "text";
     readonly coalesceMs: number;
+    readonly envelope?: InputEnvelope;
   }): { readonly messageId: string } {
-    const messageId = randomUUID();
+    const messageId = params.envelope?.turnId ?? randomUUID();
     const windowMs = normalizeWindow(params.coalesceMs, this.defaultCoalesceMs);
     if (windowMs === 0) {
-      this.#run(params.sessionId, messageId, params.text, params.modality);
+      this.#run(params.sessionId, messageId, params.text, params.modality, params.envelope);
       return { messageId };
     }
 
     const pending = this.#pending.get(params.sessionId) ?? { fragments: [], cancel: undefined };
     this.#pending.set(params.sessionId, pending);
-    pending.fragments.push({ turnId: messageId, text: params.text });
-    // 连发：先取消上一个窗口再登记新的；自然到期后作用域会自动摘除清理项。
+    pending.fragments.push({
+      turnId: messageId,
+      text: params.text,
+      ...(params.envelope === undefined ? {} : { envelope: params.envelope }),
+    });
     pending.cancel?.();
     pending.cancel = this.#scope.setTimeout(
       `coalesce:${params.sessionId}`,
@@ -100,7 +175,6 @@ export class WebIngress {
     void this.#scope.dispose("ingress disposed");
   }
 
-  /** 同步取消全部待发窗口并清空账本；作用域销毁时也会触发。 */
   #clear(): void {
     for (const pending of this.#pending.values()) pending.cancel?.();
     this.#pending.clear();
@@ -110,25 +184,41 @@ export class WebIngress {
     const pending = this.#pending.get(sessionId);
     if (pending === undefined) return;
     this.#pending.delete(sessionId);
-    // 定时器已自然到期时取消是空操作；来自 flushAll 时则真正清掉未到期的窗口。
     pending.cancel?.();
     pending.cancel = undefined;
     const latest = pending.fragments.at(-1);
     if (latest === undefined) return;
-    const userText = pending.fragments
-      .map((fragment) => fragment.text.trim())
-      .filter((text) => text.length > 0)
-      .join("\n");
-    if (userText.length === 0) return;
-    this.#run(sessionId, latest.turnId, userText, "text");
+
+    const mergedEnvelope = mergePendingEnvelopes(sessionId, latest.turnId, pending.fragments);
+    const userText =
+      mergedEnvelope !== undefined
+        ? summarizeEnvelopeText(mergedEnvelope)
+        : pending.fragments
+            .map((fragment) => fragment.text.trim())
+            .filter((text) => text.length > 0)
+            .join("\n");
+    if (userText.length === 0 && mergedEnvelope === undefined) return;
+    this.#run(sessionId, latest.turnId, userText, "text", mergedEnvelope);
   }
 
-  #run(sessionId: string, turnId: string, userText: string, modality: "text" | "voice"): void {
-    // 停机后的迟到输入一律丢弃：派发只会打进已关闭的内核与 SQLite。
+  #run(
+    sessionId: string,
+    turnId: string,
+    userText: string,
+    modality: "text" | "voice",
+    envelope?: InputEnvelope,
+  ): void {
     if (this.#scope.signal.aborted) return;
-    // 派发是后台任务：HTTP 入口已经在 202 返回，绝不能让慢核拖住响应。
     void Promise.resolve()
-      .then(() => this.#dispatch({ sessionId, turnId, userText, modality }))
+      .then(() =>
+        this.#dispatch({
+          sessionId,
+          turnId,
+          userText,
+          modality,
+          ...(envelope === undefined ? {} : { envelope }),
+        }),
+      )
       .catch((error: unknown) => {
         try {
           this.#onDispatchError?.(error, { sessionId, turnId });

@@ -267,6 +267,9 @@ importers:
       '@chorus-bot/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@chorus-bot/ext-style-pipeline':
+        specifier: workspace:*
+        version: link:../../extensions/style-pipeline
       '@chorus-bot/kernel':
         specifier: workspace:*
         version: link:../../packages/kernel

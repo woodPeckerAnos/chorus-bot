@@ -34,7 +34,7 @@ import {
   MemoryRecallProjector,
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechRunner, LlmTalker, type DefaultSpeechGateOptions } from "@chorus-bot/speech";
+import { DefaultSpeechRunner, type DefaultSpeechGateOptions } from "@chorus-bot/speech";
 import {
   LocalArtifactStore,
   openChorusDatabase,
@@ -47,7 +47,8 @@ import {
 import { logCapabilityHealth, type WebBot, type WebBotOptions, type WebLlm } from "./app-types.js";
 import { EventBus } from "./event-bus.js";
 import { describeError, formatErrorForConsole } from "./errors.js";
-import { createWebGatewayRuntime } from "./gateway-runtime.js";
+import { createGatewayLiveBridge, createWebGatewayRuntime } from "./gateway-runtime.js";
+import { GatewayDecoratedTalker } from "./gateway-talker.js";
 import { WebIngress } from "./ingress.js";
 import { ReloadableModelRouter } from "./reloadable-router.js";
 import { TelemetryRecorder } from "./telemetry.js";
@@ -301,6 +302,9 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       rootScope,
       dataDirectory: options.dataDirectory,
       ...(options.extensionSpecs === undefined ? {} : { extensionSpecs: options.extensionSpecs }),
+      ...(options.builtinCardsDirectory === undefined
+        ? {}
+        : { builtinCardsDirectory: options.builtinCardsDirectory }),
       onError: reportError,
     });
 
@@ -349,7 +353,14 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
         ? {}
         : { idlePushThresholdMs: options.idlePushThresholdMs }),
     });
-    const talker = new LlmTalker({ client: llm, cacheableSystemPrefix: persona });
+    const talker = new GatewayDecoratedTalker({
+      client: llm,
+      basePersona: persona,
+      gateway: gatewayRuntime.gateway,
+      capabilities: gatewayRuntime.capabilities,
+      getCompiledContext: gatewayRuntime.getCompiledContext,
+      getActiveCardPath: () => gatewayRuntime.cardManager.activeCardPath,
+    });
 
     let gate: DefaultSpeechRunner;
     const sink: KernelEventSink = {
@@ -384,14 +395,18 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       prefetchTimeoutMs: PREFETCH_BUDGET_MS,
       onBackgroundError: reportError,
     });
+    const liveBridge = createGatewayLiveBridge({
+      runtime: gatewayRuntime,
+      eventLog,
+      kernel,
+      touchSession: (sessionId) => sessions.touch(sessionId),
+    });
+
     const gateOptions: WithParentScope<DefaultSpeechGateOptions> = {
       gateway,
       talker,
-      recentTurns: (sessionId) => eventLog.listRecentTurns(sessionId, 3),
-      onBotSpoke: (delivery) => {
-        sessions.touch(delivery.sessionId);
-        return kernel.handleBotSpoke(delivery);
-      },
+      recentTurns: liveBridge.compileRecentTurns,
+      onBotSpoke: liveBridge.commitBotSpoke,
       onTurnFailure: async (failure) => {
         const quarantinedNodeIds =
           (await kernel.handleTurnFailure?.({
@@ -437,7 +452,13 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
         ? {}
         : { defaultCoalesceMs: options.defaultCoalesceMs }),
       scope: sessionsScope,
-      dispatch: (input) => kernel.handleUserInput(input),
+      dispatch: (input) =>
+        liveBridge.submitGatewayTurn({
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          userText: input.userText,
+          ...(input.envelope === undefined ? {} : { envelope: input.envelope }),
+        }),
       onDispatchError: (error, context) => {
         publishTurnError({ ...context, stage: "ingress", error });
       },
@@ -509,10 +530,14 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       ingress,
       rootScope,
       sessionsScope,
+      gateway: gatewayRuntime.gateway,
       egressStream: gatewayRuntime.egressStream,
       interactions: gatewayRuntime.interactions,
       extensions: gatewayRuntime.extensions,
       extensionsDebugSnapshot: gatewayRuntime.debugSnapshot,
+      submitGatewayTurn: liveBridge.submitGatewayTurn,
+      listCharacterCards: gatewayRuntime.listCharacterCards,
+      activateCharacterCard: gatewayRuntime.activateCharacterCard,
       capabilitiesStatus: () => registry.status(),
       reloadCapabilities: async () => {
         const outcome = await registry.reloadFromYaml(capabilitiesPath);

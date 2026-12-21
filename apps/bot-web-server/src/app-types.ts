@@ -1,10 +1,16 @@
 import type { CapabilityRegistry, WorkerPool } from "@chorus-bot/capabilities";
-import type { CapabilitiesStatusSummary, EffectScope } from "@chorus-bot/contracts";
+import type {
+  CapabilitiesStatusSummary,
+  EffectScope,
+  InputEnvelope,
+  TurnPhysicalState,
+} from "@chorus-bot/contracts";
 import type {
   EgressEventStream,
   ExtensionProcessSpec,
   ExtensionSupervisor,
   InteractionManager,
+  Ring0Gateway,
   SilentKernel,
 } from "@chorus-bot/kernel";
 import type { LlmClient } from "@chorus-bot/llm";
@@ -15,6 +21,11 @@ import type {
   MindStateStore,
   SessionRegistry,
 } from "@chorus-bot/store";
+import type {
+  ActivateCharacterCardInput,
+  ActivateCharacterCardOutcome,
+  CharacterCardListResponse,
+} from "./card-manager.js";
 import type { EventBus } from "./event-bus.js";
 import type { ExtensionsDebugPayload } from "./gateway-runtime.js";
 import type { LlmStatus, ReloadOutcome } from "./reloadable-router.js";
@@ -24,6 +35,14 @@ export interface WebLlm extends LlmClient {
   status(): LlmStatus;
   reload(): Promise<ReloadOutcome>;
   dispose(): void;
+}
+
+export interface GatewayTurnSubmitResult {
+  readonly duplicated: boolean;
+  readonly turnId: string;
+  readonly state?: TurnPhysicalState;
+  readonly cachedResponse?: unknown;
+  readonly preprocessFallbackUsed?: boolean;
 }
 
 export interface WebBotOptions {
@@ -48,6 +67,8 @@ export interface WebBotOptions {
   readonly llm?: WebLlm;
   /** 可选随 Web 进程托管的 Ring 2/3 外层扩展子进程列表；缺省为空以兼容既有 MCP 计数测试。 */
   readonly extensionSpecs?: readonly ExtensionProcessSpec[];
+  /** 可选覆盖内置角色卡目录（默认 `extensions/style-pipeline/cards`）。 */
+  readonly builtinCardsDirectory?: string;
 }
 
 export interface WebBot {
@@ -64,10 +85,23 @@ export interface WebBot {
   readonly rootScope: EffectScope;
   /** 会话域：输入聚合窗定时器与每条 SSE 长连接都挂在这里。 */
   readonly sessionsScope: EffectScope;
+  readonly gateway?: Ring0Gateway;
   readonly egressStream?: EgressEventStream;
   readonly interactions?: InteractionManager;
   readonly extensions?: ExtensionSupervisor;
   readonly extensionsDebugSnapshot?: () => ExtensionsDebugPayload;
+  /** 统一经 Ring0Gateway（幂等去重 + preprocess_input + ContextCompiler）受理一轮实时对话。 */
+  readonly submitGatewayTurn?: (params: {
+    readonly sessionId: string;
+    readonly turnId?: string;
+    readonly userText?: string;
+    readonly idempotencyKey?: string;
+    readonly envelope?: InputEnvelope;
+  }) => Promise<GatewayTurnSubmitResult>;
+  readonly listCharacterCards?: () => Promise<CharacterCardListResponse>;
+  readonly activateCharacterCard?: (
+    input: ActivateCharacterCardInput,
+  ) => Promise<ActivateCharacterCardOutcome>;
 
   readonly artifacts: ArtifactStore & {
     read(artifactId: string): Promise<{
@@ -82,6 +116,7 @@ export interface WebBot {
       readonly text: string;
       readonly modality: "text";
       readonly coalesceMs: number;
+      readonly envelope?: InputEnvelope;
     }): { readonly messageId: string };
   };
   capabilitiesStatus(): CapabilitiesStatusSummary;
