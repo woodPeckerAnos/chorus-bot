@@ -17,6 +17,7 @@ describe("turn latency trace", () => {
     expect(trace).toEqual({
       sessionId: "session-1",
       turnId: "turn-1",
+      traceId: "turn-1",
       tIngress: trace.tIngress,
       step0Attempts: 0,
       step0FallbackUsed: false,
@@ -25,6 +26,7 @@ describe("turn latency trace", () => {
       decisionFallbackCount: 0,
       reentries: [],
       recallHops: [],
+      extensionCalls: [],
       holdWaitMs: 0,
       droppedReasoningChars: 0,
       outputGuardBufferedChars: 0,
