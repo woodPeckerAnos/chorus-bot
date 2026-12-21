@@ -1,9 +1,12 @@
+import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const matrix: Record<string, readonly string[]> = {
+
+/** 内部工作区包（@chorus-bot/*）依赖白名单矩阵。 */
+const INTERNAL_MATRIX: Record<string, readonly string[]> = {
   "packages/contracts": [],
   "packages/llm": ["@chorus-bot/contracts"],
   "packages/store": ["@chorus-bot/contracts"],
@@ -18,48 +21,239 @@ const matrix: Record<string, readonly string[]> = {
   "plugins/sidecar-memory": ["@chorus-bot/contracts", "@chorus-bot/llm"],
   "plugins/sidecar-emotion": ["@chorus-bot/contracts", "@chorus-bot/llm"],
   "plugins/trigger-scheduler": ["@chorus-bot/contracts", "@chorus-bot/llm"],
-  // Ring 2/3 外层扩展：机器强制只允许依赖 @chorus-bot/contracts，禁止反向 import 内核或存储实现。
+  // Ring 2/3 外层扩展：对内部 @chorus-bot/* 包仅允许依赖 @chorus-bot/contracts，
+  // 允许在各自 package.json 中显式声明并使用成熟的第三方 npm 解析库。
   "extensions/ingress-ux": ["@chorus-bot/contracts"],
   "extensions/style-pipeline": ["@chorus-bot/contracts"],
   "extensions/platform-render": ["@chorus-bot/contracts"],
 };
+
+const EXTENSION_DIRS = [
+  "extensions/ingress-ux",
+  "extensions/style-pipeline",
+  "extensions/platform-render",
+] as const;
+
+const ALL_PACKAGES_DIRS = [
+  "packages/contracts",
+  "packages/llm",
+  "packages/store",
+  "packages/capabilities",
+  "packages/kernel",
+  "packages/speech",
+] as const;
+
+/**
+ * Ring 0 核心禁止引入的外层富文本/角色卡解析依赖前缀与包名。
+ * 注：`packages/capabilities` 因加载 `capabilities.yaml` 既有配置单独豁免 `yaml`，
+ * 其余 Ring 0 核心包一律严禁引入 `yaml`。
+ */
+const RING0_FORBIDDEN_PARSERS = [
+  /^unified$/u,
+  /^remark-/u,
+  /^mdast/u,
+  /^png-chunks-/u,
+  /^png-chunk-/u,
+] as const;
+const RING0_YAML_FREE_DIRS = new Set<string>([
+  "packages/contracts",
+  "packages/llm",
+  "packages/store",
+  "packages/kernel",
+  "packages/speech",
+]);
+
+/** Ring 2/3 外层扩展严禁触碰的危险底层能力黑名单。 */
+const EXTENSION_FORBIDDEN_MODULES = new Set([
+  "better-sqlite3",
+  "node:child_process",
+  "child_process",
+  "node:vm",
+  "vm",
+]);
+
+const DANGEROUS_CODE_PATTERNS: readonly { readonly label: string; readonly regex: RegExp }[] = [
+  { label: "eval()", regex: /\beval\s*\(/u },
+  { label: "new Function()", regex: /\bnew\s+Function\s*\(/u },
+];
 
 // Ring 0 内核与 Talker 禁止出现具体 IM 平台分支判断（必须严格走 ChannelCapabilities 能力矩阵）。
 const RING0_PLATFORM_FREE_DIRS = ["packages/kernel/src", "packages/speech/src"] as const;
 const PLATFORM_BRANCH_PATTERN =
   /\bplatform\s*={2,3}\s*["'](?:wechat|wecom|feishu|lark|dingtalk|qq|telegram|discord|slack)["']/iu;
 
-const violations: string[] = [];
-for (const [directory, allowed] of Object.entries(matrix)) {
-  const packagePath = join(root, directory, "package.json");
-  const manifest = JSON.parse(await readFile(packagePath, "utf8")) as {
-    name: string;
-    dependencies?: Record<string, string>;
-    devDependencies?: Record<string, string>;
-  };
-  const declared = new Set(
-    [
-      ...Object.keys(manifest.dependencies ?? {}),
-      ...Object.keys(manifest.devDependencies ?? {}),
-    ].filter((name) => name.startsWith("@chorus-bot/")),
+interface PackageManifest {
+  readonly name: string;
+  readonly dependencies?: Record<string, string>;
+  readonly devDependencies?: Record<string, string>;
+}
+
+/** 轻量剥离单行与块级注释，避免文档注释中提及“严禁 eval”触发误报。 */
+function stripComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//gu, (block) => block.replace(/[^\n]/gu, " "))
+    .replace(/(^|[^:])\/\/.*$/gmu, "$1");
+}
+
+function normalizePackageName(specifier: string): string {
+  if (specifier.startsWith("node:")) return specifier;
+  if (specifier.startsWith("@")) {
+    const parts = specifier.split("/");
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
+  }
+  return specifier.split("/")[0] ?? specifier;
+}
+
+function extractImportSpecifiers(source: string): readonly string[] {
+  const specs: string[] = [];
+  const patterns = [
+    /(?:^|[\s;])(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/gmu,
+    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/gu,
+    /\brequire\s*\(\s*["']([^"']+)["']\s*\)/gu,
+  ];
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(pattern)) {
+      const value = match[1];
+      if (value !== undefined) specs.push(value);
+    }
+  }
+  return specs;
+}
+
+function isForbiddenRing0Parser(pkgName: string, directory: string): boolean {
+  if (pkgName === "yaml" && RING0_YAML_FREE_DIRS.has(directory)) {
+    return true;
+  }
+  return RING0_FORBIDDEN_PARSERS.some((pattern) => pattern.test(pkgName));
+}
+
+async function listTypeScript(directory: string): Promise<string[]> {
+  if (!existsSync(directory)) return [];
+  const entries = await readdir(directory, { withFileTypes: true });
+  const files = await Promise.all(
+    entries.map(async (entry) => {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) return listTypeScript(path);
+      return entry.isFile() && entry.name.endsWith(".ts") ? [path] : [];
+    }),
   );
-  for (const dependency of declared) {
-    if (dependency !== manifest.name && !allowed.includes(dependency)) {
-      violations.push(`${directory}/package.json 声明了越权依赖 ${dependency}`);
+  return files.flat();
+}
+
+const violations: string[] = [];
+
+// 1. 内部 @chorus-bot/* 跨层依赖矩阵校验（覆盖 packages/*、plugins/*、extensions/*）。
+for (const [directory, allowed] of Object.entries(INTERNAL_MATRIX)) {
+  const packagePath = join(root, directory, "package.json");
+  const manifest = JSON.parse(await readFile(packagePath, "utf8")) as PackageManifest;
+  const allDeclared = new Set([
+    ...Object.keys(manifest.dependencies ?? {}),
+    ...Object.keys(manifest.devDependencies ?? {}),
+  ]);
+
+  for (const dependency of allDeclared) {
+    if (
+      dependency.startsWith("@chorus-bot/") &&
+      dependency !== manifest.name &&
+      !allowed.includes(dependency)
+    ) {
+      violations.push(`${directory}/package.json 声明了越权内部依赖 ${dependency}`);
     }
   }
 
   for (const sourcePath of await listTypeScript(join(root, directory, "src"))) {
-    const text = await readFile(sourcePath, "utf8");
-    for (const match of text.matchAll(/(?:from\s+|import\s*\()["'](@chorus-bot\/[^"']+)["']/g)) {
-      const dependency = match[1];
-      if (dependency === undefined || dependency === manifest.name || allowed.includes(dependency))
-        continue;
-      violations.push(`${relative(root, sourcePath)} 引用了禁止依赖 ${dependency}`);
+    const raw = await readFile(sourcePath, "utf8");
+    const code = stripComments(raw);
+    for (const spec of extractImportSpecifiers(code)) {
+      if (spec.startsWith(".") || spec.startsWith("/")) continue;
+      const pkgName = normalizePackageName(spec);
+      if (pkgName.startsWith("@chorus-bot/")) {
+        if (pkgName !== manifest.name && !allowed.includes(pkgName)) {
+          violations.push(`${relative(root, sourcePath)} 引用了禁止内部依赖 ${pkgName}`);
+        }
+      }
     }
   }
 }
 
+// 2. Ring 0 核心外层解析库隔离检查：packages/* 严禁引入 unified / remark-* / png-chunks-* 等外层解析库。
+for (const directory of ALL_PACKAGES_DIRS) {
+  const packagePath = join(root, directory, "package.json");
+  const manifest = JSON.parse(await readFile(packagePath, "utf8")) as PackageManifest;
+  const declaredDeps = [
+    ...Object.keys(manifest.dependencies ?? {}),
+    ...Object.keys(manifest.devDependencies ?? {}),
+  ];
+  for (const dep of declaredDeps) {
+    if (isForbiddenRing0Parser(dep, directory)) {
+      violations.push(
+        `${directory}/package.json 违反 Ring 0 最小依赖红线：禁止引入外层解析库 ${dep}`,
+      );
+    }
+  }
+
+  for (const sourcePath of await listTypeScript(join(root, directory, "src"))) {
+    const code = stripComments(await readFile(sourcePath, "utf8"));
+    for (const spec of extractImportSpecifiers(code)) {
+      if (spec.startsWith(".") || spec.startsWith("/")) continue;
+      const pkgName = normalizePackageName(spec);
+      if (isForbiddenRing0Parser(pkgName, directory)) {
+        violations.push(
+          `${relative(root, sourcePath)} 违反 Ring 0 最小依赖红线：禁止引用 ${pkgName}`,
+        );
+      }
+    }
+  }
+}
+
+// 3. Ring 2/3 外层扩展危险能力黑名单与显式依赖声明校验。
+for (const directory of EXTENSION_DIRS) {
+  const packagePath = join(root, directory, "package.json");
+  const manifest = JSON.parse(await readFile(packagePath, "utf8")) as PackageManifest;
+  const runtimeDeclared = new Set(Object.keys(manifest.dependencies ?? {}));
+  const allDeclared = new Set([
+    ...Object.keys(manifest.dependencies ?? {}),
+    ...Object.keys(manifest.devDependencies ?? {}),
+  ]);
+
+  for (const dep of allDeclared) {
+    if (EXTENSION_FORBIDDEN_MODULES.has(dep)) {
+      violations.push(`${directory}/package.json 声明了外层危险黑名单依赖 ${dep}`);
+    }
+  }
+
+  for (const sourcePath of await listTypeScript(join(root, directory, "src"))) {
+    const isTest = sourcePath.includes("__tests__");
+    const rel = relative(root, sourcePath);
+    const code = stripComments(await readFile(sourcePath, "utf8"));
+
+    for (const spec of extractImportSpecifiers(code)) {
+      if (spec.startsWith(".") || spec.startsWith("/")) continue;
+      const pkgName = normalizePackageName(spec);
+      if (EXTENSION_FORBIDDEN_MODULES.has(pkgName)) {
+        violations.push(`${rel} 引用了外层危险黑名单模块 ${pkgName}`);
+        continue;
+      }
+      if (pkgName.startsWith("node:") || pkgName.startsWith("@chorus-bot/")) continue;
+      if (isTest && pkgName === "vitest") continue;
+      // 非测试源码引用的第三方 npm 包必须显式声明在该扩展自己的 package.json 中（含类型包 @types/*）。
+      const declaredTypePkg = `@types/${pkgName}`;
+      if (!isTest && !runtimeDeclared.has(pkgName) && !allDeclared.has(declaredTypePkg)) {
+        violations.push(
+          `${rel} 引用了未在 ${directory}/package.json 显式声明的第三方依赖 ${pkgName}`,
+        );
+      }
+    }
+
+    for (const { label, regex } of DANGEROUS_CODE_PATTERNS) {
+      if (regex.test(code)) {
+        violations.push(`${rel} 包含禁止的动态执行能力 ${label}`);
+      }
+    }
+  }
+}
+
+// 4. Ring 0 零平台分支红线检查。
 for (const dir of RING0_PLATFORM_FREE_DIRS) {
   for (const sourcePath of await listTypeScript(join(root, dir))) {
     if (sourcePath.includes("__tests__")) continue;
@@ -75,18 +269,6 @@ if (violations.length > 0) {
   process.exitCode = 1;
 } else {
   console.log(
-    "架构依赖边界校验通过：Ring 0 零平台分支，extensions/* 仅依赖 @chorus-bot/contracts，无越权跨层引用。",
+    "架构依赖边界校验通过：Ring 0 零平台分支且无外层解析库；extensions/* 内部仅依赖 @chorus-bot/contracts、第三方解析库显式声明且无危险能力越权。",
   );
-}
-
-async function listTypeScript(directory: string): Promise<string[]> {
-  const entries = await readdir(directory, { withFileTypes: true });
-  const files = await Promise.all(
-    entries.map(async (entry) => {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) return listTypeScript(path);
-      return entry.isFile() && entry.name.endsWith(".ts") ? [path] : [];
-    }),
-  );
-  return files.flat();
 }

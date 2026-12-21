@@ -21,5 +21,11 @@
       "@chorus-bot/ext-platform-render": ["extensions/platform-render/src/index.ts"]
     }
   },
-  "include": ["vitest.shared.ts", "vitest.workspace.ts", "scripts/**/*.ts", "tests/**/*.ts"]
+  "include": [
+    "vitest.shared.ts",
+    "vitest.workspace.ts",
+    "scripts/**/*.ts",
+    "extensions/_harness/**/*.ts",
+    "tests/**/*.ts"
+  ]
 }

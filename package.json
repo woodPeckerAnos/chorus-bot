@@ -25,6 +25,7 @@
     "bench:locomo": "tsx tests/benchmark/locomo/cli.ts",
     "bench:locomo:rejudge": "tsx tests/benchmark/locomo/rejudge.ts",
     "check:deps": "tsx scripts/check-dependencies.ts",
+    "check:evolution-gate": "tsx scripts/check-dependencies.ts && tsx scripts/evolution-gate/check-boundaries.ts && tsx extensions/_harness/smoke-runner.ts",
     "format": "biome format --write .",
     "format:check": "biome format .",
     "lint": "biome lint .",

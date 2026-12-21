@@ -1,0 +1,61 @@
+{
+  "extensionId": "platform-render",
+  "entry": "dist/cli.js",
+  "expectedHooks": ["hook.render_egress"],
+  "cases": [
+    {
+      "name": "plain-text-ast-table-links-and-code-fence-protection",
+      "method": "hook.render_egress",
+      "timeoutMs": 500,
+      "params": {
+        "sessionId": "smoke-sess-render",
+        "turnId": "smoke-render-1",
+        "text": "# 发布摘要\n\n| 服务 | 状态 |\n| --- | --- |\n| kernel | HEALTHY |\n\n```bash\n### shell comment inside fence\necho '| a | b |'\n```\n\n查看 [文档](https://docs.example.com/smoke)。",
+        "capabilities": {
+          "streamingEdit": "none",
+          "markdown": "plain_text",
+          "thinkingChannel": "drop",
+          "interactionUI": "numbered_text",
+          "maxMessageChars": 140,
+          "mediaInbound": ["image"]
+        }
+      },
+      "assertions": {
+        "nonEmpty": true,
+        "enforceMaxMessageChars": true,
+        "contains": [
+          "【发布摘要】",
+          "服务: kernel；状态: HEALTHY",
+          "### shell comment inside fence",
+          "echo '| a | b |'",
+          "[1] https://docs.example.com/smoke"
+        ],
+        "notContains": ["【shell comment inside fence】"]
+      }
+    },
+    {
+      "name": "grapheme-safe-zwj-emoji-and-intact-url-chunking",
+      "method": "hook.render_egress",
+      "timeoutMs": 500,
+      "params": {
+        "sessionId": "smoke-sess-render",
+        "turnId": "smoke-render-2",
+        "text": "周末家庭出游记录 👨‍👩‍👧‍👦 完整指南见 https://docs.chorus-bot.example.com/guide/smoke-check 确认无误后直接发布。",
+        "capabilities": {
+          "streamingEdit": "none",
+          "markdown": "plain_text",
+          "thinkingChannel": "drop",
+          "interactionUI": "numbered_text",
+          "maxMessageChars": 70,
+          "mediaInbound": ["image"]
+        }
+      },
+      "assertions": {
+        "nonEmpty": true,
+        "enforceMaxMessageChars": true,
+        "contains": ["👨‍👩‍👧‍👦", "https://docs.chorus-bot.example.com/guide/smoke-check"],
+        "intactTokens": ["👨‍👩‍👧‍👦", "https://docs.chorus-bot.example.com/guide/smoke-check"]
+      }
+    }
+  ]
+}

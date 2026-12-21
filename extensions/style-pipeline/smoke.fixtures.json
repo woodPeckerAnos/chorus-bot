@@ -1,0 +1,68 @@
+{
+  "extensionId": "style-pipeline",
+  "entry": "dist/cli.js",
+  "expectedHooks": ["hook.decorate_prompt"],
+  "cases": [
+    {
+      "name": "plain-im-anti-ai-and-lorebook-single-key",
+      "method": "hook.decorate_prompt",
+      "timeoutMs": 300,
+      "params": {
+        "sessionId": "smoke-sess-style",
+        "turnId": "smoke-style-1",
+        "baseSystemPrompt": "Ring 0 核心对话基线。",
+        "capabilities": {
+          "streamingEdit": "none",
+          "markdown": "plain_text",
+          "thinkingChannel": "drop",
+          "interactionUI": "numbered_text",
+          "maxMessageChars": 400,
+          "mediaInbound": ["image", "audio"]
+        },
+        "metadata": {
+          "userName": "SmokeTester",
+          "recentMessages": ["请介绍下 Ring 0 网关与 ContextCompiler 的边界"]
+        }
+      },
+      "assertions": {
+        "nonEmpty": true,
+        "requirePostHistoryInstructions": true,
+        "contains": [
+          "Ring 0 核心对话基线。",
+          "禁止总-分-总八股结构",
+          "目标端仅支持纯文本",
+          "[世界书·常驻]",
+          "[世界书·架构]"
+        ],
+        "notContains": ["FORBIDDEN_DISABLED_LOREBOOK_SENTINEL"]
+      }
+    },
+    {
+      "name": "web-full-selective-dual-key-lorebook",
+      "method": "hook.decorate_prompt",
+      "timeoutMs": 300,
+      "params": {
+        "sessionId": "smoke-sess-style",
+        "turnId": "smoke-style-2",
+        "baseSystemPrompt": "Web 调试基线。",
+        "capabilities": {
+          "streamingEdit": "native",
+          "markdown": "full",
+          "thinkingChannel": "collapsible",
+          "interactionUI": "modal_overlay",
+          "maxMessageChars": 4000,
+          "mediaInbound": ["image", "audio", "video", "location", "thread_log"]
+        },
+        "metadata": {
+          "userName": "SmokeTester",
+          "recentMessages": ["周末去东京旅游，顺便推荐一家好吃的拉面"]
+        }
+      },
+      "assertions": {
+        "nonEmpty": true,
+        "contains": ["[世界书·常驻]", "[世界书·东京拉面]"],
+        "notContains": ["FORBIDDEN_DISABLED_LOREBOOK_SENTINEL"]
+      }
+    }
+  ]
+}

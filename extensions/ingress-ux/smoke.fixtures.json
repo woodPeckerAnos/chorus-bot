@@ -1,0 +1,60 @@
+{
+  "extensionId": "ingress-ux",
+  "entry": "dist/cli.js",
+  "expectedHooks": ["hook.preprocess_input"],
+  "cases": [
+    {
+      "name": "multimodal-media-fallback-and-thread-log-ordering",
+      "method": "hook.preprocess_input",
+      "timeoutMs": 3000,
+      "params": {
+        "envelope": {
+          "turnId": "smoke-ingress-1",
+          "sessionId": "smoke-sess-ingress",
+          "idempotencyKey": "smoke-idem-ingress-1",
+          "parts": [
+            { "type": "text", "content": "帮我看下这张截图和群聊记录" },
+            {
+              "type": "media",
+              "kind": "image",
+              "assetId": "smoke-img-01",
+              "mimeType": "image/png"
+            },
+            {
+              "type": "thread_log",
+              "title": "发布群",
+              "messages": [
+                { "sender": "Bob", "ts": "2026-12-22T10:02:00Z", "text": "后发的消息" },
+                { "sender": "Alice", "ts": "2026-12-22T10:01:00Z", "text": "先发的消息" }
+              ]
+            }
+          ]
+        }
+      },
+      "assertions": {
+        "nonEmpty": true,
+        "requireMediaSummary": true
+      }
+    },
+    {
+      "name": "pure-text-with-ambient-location",
+      "method": "hook.preprocess_input",
+      "timeoutMs": 3000,
+      "params": {
+        "envelope": {
+          "turnId": "smoke-ingress-2",
+          "sessionId": "smoke-sess-ingress",
+          "idempotencyKey": "smoke-idem-ingress-2",
+          "parts": [{ "type": "text", "content": "附近有什么安静的咖啡馆？" }],
+          "ambient": {
+            "clientSurface": "smoke-harness",
+            "location": { "label": "杭州", "precision": "city" }
+          }
+        }
+      },
+      "assertions": {
+        "nonEmpty": true
+      }
+    }
+  ]
+}
