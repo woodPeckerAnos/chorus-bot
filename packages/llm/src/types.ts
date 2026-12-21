@@ -94,10 +94,16 @@ export interface EmbedResponse {
   readonly usage?: LlmUsage;
 }
 
+export type LlmStreamDelta =
+  | { readonly type: "thought"; readonly text: string }
+  | { readonly type: "speech"; readonly text: string };
+
 export interface LlmClient {
   generateStructured<T extends z.ZodTypeAny>(request: StructuredRequest<T>): Promise<z.infer<T>>;
   planToolCalls(request: ToolPlanRequest): Promise<ToolPlanResponse>;
   streamChat(request: StreamChatRequest): AsyncIterable<string>;
+  /** 可选分轨文本流：严格区分思考增量（thought）与正文增量（speech）。 */
+  streamChatEvents?(request: StreamChatRequest): AsyncIterable<LlmStreamDelta>;
   /** 在线向量化（可选能力）；未配置或不支持时由调用方平滑降级。 */
   embed?(request: EmbedRequest): Promise<EmbedResponse>;
   /** 判断当前客户端是否已配置可用的在线 Embedding。 */
@@ -196,6 +202,7 @@ export interface LlmCompletionResponse {
 }
 
 export type LlmCompletionStreamEvent =
+  | { readonly type: "thought"; readonly text: string }
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "tool_call"; readonly toolCall: LlmToolCall }
   | { readonly type: "done"; readonly response: LlmCompletionResponse };

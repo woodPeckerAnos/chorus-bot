@@ -1,6 +1,11 @@
 import type { MindState, PriorityDirective, StanceFrame } from "@chorus-bot/contracts";
 import type { LlmClient, LlmMessage, LlmToolDefinition, StreamChatRequest } from "@chorus-bot/llm";
-import type { SpeechConversationTurn, Talker, TalkerRequest } from "./speech-gate.js";
+import type {
+  SpeechConversationTurn,
+  Talker,
+  TalkerRequest,
+  TalkerStreamEvent,
+} from "./speech-gate.js";
 
 /**
  * 生产与 LoCoMo 基准语义同构的双维度记忆存储客观物理分工说明（纯客观架构事实，零机械规则清单）。
@@ -29,6 +34,8 @@ export interface LlmTalkerOptions {
   readonly tools?: readonly LlmToolDefinition[];
   readonly temperature?: number;
   readonly maxOutputTokens?: number;
+  /** 是否禁用上游思考流；默认 true 维持既有低延迟行为，设为 false 时透传 thought_delta。 */
+  readonly disableReasoning?: boolean;
 }
 
 /**
@@ -79,6 +86,7 @@ export class LlmTalker implements Talker {
   private readonly client: LlmClient;
   private readonly temperature: number | undefined;
   private readonly maxOutputTokens: number | undefined;
+  private readonly disableReasoning: boolean;
 
   public constructor(options: LlmTalkerOptions);
   public constructor(
@@ -97,6 +105,7 @@ export class LlmTalker implements Talker {
       this.tools = extra.tools;
       this.temperature = extra.temperature;
       this.maxOutputTokens = extra.maxOutputTokens;
+      this.disableReasoning = true;
     } else {
       this.client = optionsOrClient.client;
       this.cacheableSystemPrefix =
@@ -106,6 +115,7 @@ export class LlmTalker implements Talker {
       this.tools = optionsOrClient.tools;
       this.temperature = optionsOrClient.temperature;
       this.maxOutputTokens = optionsOrClient.maxOutputTokens;
+      this.disableReasoning = optionsOrClient.disableReasoning ?? true;
     }
   }
 
@@ -135,12 +145,35 @@ export class LlmTalker implements Talker {
     }
   }
 
+  /** 分轨流式输出：优先透传底层模型的 thought/speech 事件流，避免思维链混入正文守卫。 */
+  public async *streamReplyEvents(request: TalkerRequest): AsyncIterable<TalkerStreamEvent> {
+    if (request.signal.aborted) {
+      return;
+    }
+    const llmRequest = this.buildLlmRequest(request);
+    if (this.client.streamChatEvents !== undefined) {
+      for await (const event of this.client.streamChatEvents(llmRequest)) {
+        if (request.signal.aborted) {
+          return;
+        }
+        yield event;
+      }
+      return;
+    }
+    for await (const chunk of this.client.streamChat(llmRequest)) {
+      if (request.signal.aborted) {
+        return;
+      }
+      yield { type: "speech", text: chunk };
+    }
+  }
+
   /** 公开纯构造过程，便于测试缓存边界与 posture 提示，不需要真实模型。 */
   public buildLlmRequest(request: TalkerRequest): StreamChatRequest {
     const stablePrefix = this.buildStablePrefix(request.mindState, request.recentTurns);
     return {
       profile: "talker_chat",
-      disableReasoning: true,
+      disableReasoning: this.disableReasoning,
       // KV Cache 保护顺序：1. 静态 persona → 2. 低频 Priority 护栏 → 3. recentTurns → 4. 动态尾部
       cacheableSystemPrefix: stablePrefix.cacheableSystemPrefix,
       ...(stablePrefix.prioritySystemContext !== undefined

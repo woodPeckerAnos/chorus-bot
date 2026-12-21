@@ -19,6 +19,8 @@ import type {
   SpeechErrorContext,
   SpeechErrorReporter,
   SpeechScheduler,
+  SpeechTurnFailure,
+  SpeechTurnFailureReporter,
   Talker,
 } from "./types.js";
 
@@ -53,6 +55,7 @@ export abstract class SpeechGateBase {
   protected readonly outputGuard: OutputGuard;
   protected readonly scheduler: SpeechScheduler;
   protected readonly onError?: SpeechErrorReporter;
+  protected readonly onTurnFailure?: SpeechTurnFailureReporter;
   protected readonly gateScope: EffectScope;
   protected readonly sessions = new Map<string, SessionState>();
   protected readonly pendingDeliveries = new Set<Promise<void>>();
@@ -69,6 +72,9 @@ export abstract class SpeechGateBase {
     this.scheduler = options.scheduler ?? defaultScheduler;
     if (options.onError !== undefined) {
       this.onError = options.onError;
+    }
+    if (options.onTurnFailure !== undefined) {
+      this.onTurnFailure = options.onTurnFailure;
     }
     // 业务定时器必须走注入的 scheduler：既有 FakeScheduler 的 callbacks.size 断言
     // 与手动推进语义保持不变；SpeechScheduler 没有 interval 能力，用全局定时器兜底。
@@ -206,6 +212,25 @@ export abstract class SpeechGateBase {
   protected readonly reportError = (error: unknown, context?: SpeechErrorContext): void => {
     if (this.onError !== undefined) {
       this.onError(error, context);
+    }
+  };
+
+  protected readonly reportTurnFailure = (failure: SpeechTurnFailure): void => {
+    if (this.onTurnFailure === undefined) return;
+    try {
+      void Promise.resolve(this.onTurnFailure(failure)).catch((error: unknown) => {
+        this.reportError(error, {
+          sessionId: failure.sessionId,
+          turnId: failure.turnId,
+          ...(failure.utteranceId === undefined ? {} : { utteranceId: failure.utteranceId }),
+        });
+      });
+    } catch (error: unknown) {
+      this.reportError(error, {
+        sessionId: failure.sessionId,
+        turnId: failure.turnId,
+        ...(failure.utteranceId === undefined ? {} : { utteranceId: failure.utteranceId }),
+      });
     }
   };
 

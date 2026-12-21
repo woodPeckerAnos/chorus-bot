@@ -2,6 +2,8 @@ import type {
   ChannelGateway,
   DisposeReport,
   EffectScope,
+  FailureTaxonomy,
+  MessageVisibility,
   MindState,
   SpeechDirective,
   StanceFrame,
@@ -30,8 +32,14 @@ export interface TalkerRequest {
 }
 
 /** 只负责生成候选文本；交付、槽位水合与安全检查均不属于 Talker。 */
+export type TalkerStreamEvent =
+  | { readonly type: "thought"; readonly text: string }
+  | { readonly type: "speech"; readonly text: string };
+
 export interface Talker {
   streamReply(request: TalkerRequest): AsyncIterable<string>;
+  /** 可选分轨事件流：thought 片段严禁经过 OutputGuard，仅 speech 片段受守卫保护。 */
+  streamReplyEvents?(request: TalkerRequest): AsyncIterable<TalkerStreamEvent>;
 }
 
 export interface OutputGuardRequest {
@@ -89,7 +97,24 @@ export interface BotSpokeDelivery {
   readonly speechKind?: "ack" | "utter";
   readonly mindVersion?: number;
   readonly speechId?: string;
+  /** 若本轮在生成中途被安全策略掐断，携带隔离标记避免污染后续模型上下文。 */
+  readonly visibility?: MessageVisibility;
+  readonly quarantineReason?: string;
 }
+
+/** 表达链路统一失败通知（供内核执行毒丸隔离并发布 failure_notice）。 */
+export interface SpeechTurnFailure {
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly utteranceId?: string;
+  readonly code: FailureTaxonomy;
+  readonly retryable: boolean;
+  readonly userHint: string;
+  /** 是否在流式中途掐断并丢弃了半截草稿。 */
+  readonly partialDiscarded: boolean;
+}
+
+export type SpeechTurnFailureReporter = (failure: SpeechTurnFailure) => void | Promise<void>;
 
 export type DeliverySink = (delivery: BotSpokeDelivery) => Promise<void>;
 
@@ -120,6 +145,8 @@ export interface DefaultSpeechGateOptions {
   readonly outputGuard?: OutputGuard;
   readonly scheduler?: SpeechScheduler;
   readonly onError?: SpeechErrorReporter;
+  /** 可选统一失败回调（INPUT_BLOCKED / OUTPUT_BLOCKED / UPSTREAM_TRANSIENT / TOOL_OR_SCHEMA_FAIL）。 */
+  readonly onTurnFailure?: SpeechTurnFailureReporter;
   /**
    * 可选父域：传入时 gate 作为它的 `speech-gate` 子域，父域停机会触发同一套收尾；
    * 未传入时内部自建独立作用域，既有调用方无需改动。

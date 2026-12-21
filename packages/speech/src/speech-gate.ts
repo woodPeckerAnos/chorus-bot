@@ -28,10 +28,13 @@ export type {
   SpeechErrorReporter,
   SpeechGate,
   SpeechScheduler,
+  SpeechTurnFailure,
+  SpeechTurnFailureReporter,
   SpeechUpdateTrigger,
   StanceFrameInput,
   Talker,
   TalkerRequest,
+  TalkerStreamEvent,
 } from "./speech-gate/types.js";
 
 /**

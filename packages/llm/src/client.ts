@@ -5,6 +5,7 @@ import type {
   EmbedResponse,
   LlmClient,
   LlmProviderFactory,
+  LlmStreamDelta,
   LlmUsageObserver,
   ModelProfile,
   ModelProfileConfiguration,
@@ -139,6 +140,19 @@ export class ModelRouter implements LlmClient {
 
   public streamChat(request: StreamChatRequest): AsyncIterable<string> {
     return this.getClient(request.profile).streamChat(request);
+  }
+
+  public async *streamChatEvents(request: StreamChatRequest): AsyncIterable<LlmStreamDelta> {
+    const client = this.getClient(request.profile);
+    if (client.streamChatEvents !== undefined) {
+      yield* client.streamChatEvents(request);
+      return;
+    }
+    for await (const chunk of client.streamChat(request)) {
+      if (chunk.length > 0) {
+        yield { type: "speech", text: chunk };
+      }
+    }
   }
 
   /** 检查 memory_embed 档位是否已注册且具备可用配置（缺 Key 时返回 false）。 */

@@ -7,7 +7,7 @@
  */
 import { throwIfAborted } from "../abort.js";
 import { l2Normalize } from "../embedding.js";
-import { LlmProviderError } from "../errors.js";
+import { LlmContentSafetyError, LlmProviderError } from "../errors.js";
 import { recordDroppedReasoning } from "../trace.js";
 import type {
   EmbedRequest,
@@ -204,6 +204,8 @@ export class OpenAICompatibleClient extends BaseLlmClient {
     let finishReason: LlmFinishReason | undefined;
     let usage: LlmUsage | undefined;
     const pendingToolCalls = new Map<number, PendingToolCall>();
+    const suppressReasoning =
+      (request.disableReasoning ?? this.configuration.disableReasoning) === true;
 
     for await (const data of decodeSseData(response.body, request.signal)) {
       throwIfAborted(request.signal);
@@ -223,7 +225,14 @@ export class OpenAICompatibleClient extends BaseLlmClient {
       }
       finishReason = parseFinishReason(choice.finish_reason) ?? finishReason;
       const delta = asObject(choice.delta) ?? {};
-      recordDroppedReasoning(parseContent(delta.reasoning_content));
+      const reasoning = parseContent(delta.reasoning_content);
+      if (reasoning.length > 0) {
+        if (suppressReasoning) {
+          recordDroppedReasoning(reasoning);
+        } else {
+          yield { type: "thought", text: reasoning };
+        }
+      }
       const text = parseContent(delta.content);
       if (text.length > 0) {
         content += text;
@@ -260,6 +269,13 @@ export class OpenAICompatibleClient extends BaseLlmClient {
     }
 
     // 某些服务结束时不发送 [DONE]，正常 EOF 也可作为事件边界。
+    if (finishReason === "content_filter") {
+      // 上游内容审核中断：按是否已有正文首包严格区分 INPUT_BLOCKED / OUTPUT_BLOCKED。
+      throw new LlmContentSafetyError("OpenAI-compatible stream interrupted by content_filter.", {
+        phase: content.length > 0 ? "output" : "input",
+        partialText: content,
+      });
+    }
     const toolCalls = [...pendingToolCalls.entries()]
       .sort(([left], [right]) => left - right)
       .map(([index, pending]) => {

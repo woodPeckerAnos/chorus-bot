@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import { LlmError } from "../errors.js";
 import { parseStructuredOutputAsync } from "../structured.js";
-import { markLlmFirstContent } from "../trace.js";
+import { markLlmFirstContent, recordDroppedReasoning } from "../trace.js";
 import type {
   EmbedRequest,
   EmbedResponse,
@@ -9,6 +9,7 @@ import type {
   LlmCompletionRequest,
   LlmCompletionResponse,
   LlmCompletionStreamEvent,
+  LlmStreamDelta,
   StreamChatRequest,
   StructuredRequest,
   ToolPlanRequest,
@@ -68,11 +69,31 @@ export abstract class BaseLlmClient implements LlmClient {
 
   public async *streamChat(request: StreamChatRequest): AsyncIterable<string> {
     for await (const event of this.streamCompletion(request)) {
+      if (event.type === "thought") {
+        // 纯文本 streamChat 通道丢弃思考内容，但必须继续记入 ALS 遥测指标。
+        recordDroppedReasoning(event.text);
+      }
       if (event.type === "text") {
         if (event.text.length > 0) {
           markLlmFirstContent();
         }
         yield event.text;
+      }
+    }
+  }
+
+  /** 分轨流式输出：thought 与 speech 互斥透传，供表达层绕过 OutputGuard 仅守卫正文。 */
+  public async *streamChatEvents(request: StreamChatRequest): AsyncIterable<LlmStreamDelta> {
+    for await (const event of this.streamCompletion(request)) {
+      if (event.type === "thought") {
+        if (event.text.length > 0) {
+          yield { type: "thought", text: event.text };
+        }
+      } else if (event.type === "text") {
+        if (event.text.length > 0) {
+          markLlmFirstContent();
+          yield { type: "speech", text: event.text };
+        }
       }
     }
   }

@@ -10,6 +10,13 @@ import {
 import { StreamingOutputGuard } from "../output-gate/streaming-output-guard.js";
 import { SpeechGateBase, runWithSavedTrace } from "./base.js";
 import { waitForDoneWithGrace } from "./cancellation.js";
+import {
+  buildSpeechTurnFailure,
+  buildTalkerRequest,
+  iterateTalkerEvents,
+  selectIdlePendingSpark,
+  selectPendingSpark,
+} from "./pump-helpers.js";
 import type { ActiveUtterance, PendingHold, SessionState, SpeechErrorContext } from "./types.js";
 
 function directiveDeliveryId(request: TurnSpeechRequest): string {
@@ -237,6 +244,7 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
     const guarded = new StreamingOutputGuard(this.outputGuard, active.stance, guardMindState);
     let deliveredGuardedText = false;
     let emittedAckChars = 0;
+    let thoughtChunkIndex = 0;
     const maxAckChars = directive?.kind === "ACK" ? directive.maxChars : undefined;
 
     const pushGuarded = async (rawText: string): Promise<boolean> => {
@@ -268,35 +276,28 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
       const recentTurns =
         active.directiveRequest?.turnContext.recentHistory ??
         (await this.recentTurns(active.sessionId));
-      const request = {
-        ...(active.directiveRequest !== undefined
-          ? { userText: active.directiveRequest.turnContext.userMessage }
-          : active.userText !== undefined
-            ? { userText: active.userText }
-            : {}),
-        stance: active.stance,
-        mindState: active.mindState,
-        recentTurns,
-        signal: active.turnScope.signal,
-        ...(active.directiveRequest === undefined
-          ? {}
-          : {
-              speechDirective: active.directiveRequest.directive,
-              verifiedFacts: active.directiveRequest.verifiedFacts,
-              turnContext: active.directiveRequest.turnContext,
-              mindVersion: active.directiveRequest.mindVersion,
-            }),
-      };
+      const request = buildTalkerRequest(active, recentTurns);
       const trace = getCurrentTurnTrace();
       if (trace !== undefined && trace.tTalkerDispatch === undefined) {
         trace.tTalkerDispatch = performance.now();
       }
-      const reply = this.talker.streamReply(request);
-      for await (const rawChunk of reply) {
+      for await (const event of iterateTalkerEvents(this.talker, request)) {
         if (!this.isCurrent(session, active)) {
           return;
         }
-        if (!(await pushGuarded(guarded.push(rawChunk)))) {
+        // 强不变量：OutputGuard 只作用于 speech_delta，严禁拦截或改写 thought_delta。
+        if (event.type === "thought") {
+          if (event.text.length > 0 && this.gateway.pushThoughtChunk !== undefined) {
+            await this.gateway.pushThoughtChunk({
+              utteranceId: active.utteranceId,
+              turnId: active.turnId,
+              deltaText: event.text,
+              chunkIndex: thoughtChunkIndex++,
+            });
+          }
+          continue;
+        }
+        if (!(await pushGuarded(guarded.push(event.text)))) {
           return;
         }
         if (maxAckChars !== undefined && emittedAckChars >= maxAckChars) break;
@@ -337,29 +338,44 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
       active.resolveDone();
       this.scheduleDelivery(session, active, result, wasInterrupted);
     } catch (error) {
+      const { failure, isSafetyBlock } = buildSpeechTurnFailure({
+        sessionId: active.sessionId,
+        turnId: active.turnId,
+        utteranceId: active.utteranceId,
+        error,
+        hadOutputDelta: deliveredGuardedText,
+      });
       if (active.finalizing) {
-        // finish 已给出（或取消宽限后仍未给出）失败终态；不能再并发 abort，
-        // 但必须释放 active，并用最后成功 push 的文本完成 exactly-once 对账。
         this.settleActiveBestEffort(session, active);
       } else if (this.isCurrent(session, active)) {
         active.finalizing = true;
         try {
           const result = await this.gateway.abortUtterance(
             active.utteranceId,
-            "TALKER_OR_GATEWAY_ERROR",
+            isSafetyBlock ? failure.code : "TALKER_OR_GATEWAY_ERROR",
           );
           if (session.active === active) {
             session.active = undefined;
           }
           active.resolveDone();
-          this.scheduleDelivery(session, active, result, true);
+          // 风控拦截时丢弃半截草稿（不写入正常 assistant 历史），以隔离态空对账释放协调器。
+          const reconciled = isSafetyBlock
+            ? { ...result, actualSpokenText: "", wasInterrupted: true }
+            : result;
+          this.scheduleDelivery(
+            session,
+            active,
+            reconciled,
+            true,
+            isSafetyBlock ? failure.code : undefined,
+          );
         } catch (abortError) {
           this.reportError(abortError, SpeechGateRuntime.contextOf(active));
-          // Talker 与 abort 双失败不能吞掉终态，也不能把 active 留给后续轮次。
           this.settleActiveBestEffort(session, active);
         }
       }
       if (!active.turnScope.signal.aborted) {
+        this.reportTurnFailure(failure);
         this.reportError(error, SpeechGateRuntime.contextOf(active));
       }
     } finally {
@@ -471,13 +487,14 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
     active: ActiveUtterance,
     result: SpeechDeliveryResult,
     wasInterrupted: boolean,
+    quarantineReason?: string,
   ): void {
     /*
      * 对账绝不能在 session 协调队列内 await。常见桥接是 sink -> kernel ->
      * 同一 session 串行队列；若这里等待 sink，而 kernel 正等待 gate 回调，
      * 就会形成跨层死锁。delivery 只追踪到后台集合，dispose 时才统一等待。
      */
-    const delivery = this.deliver(session, active, result, wasInterrupted);
+    const delivery = this.deliver(session, active, result, wasInterrupted, quarantineReason);
     this.trackDelivery(delivery, SpeechGateRuntime.contextOf(active));
   }
 
@@ -522,6 +539,7 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
     active: ActiveUtterance,
     result: SpeechDeliveryResult,
     wasInterrupted: boolean,
+    quarantineReason?: string,
   ): Promise<void> {
     const deliveryIds = [
       active.utteranceId,
@@ -553,6 +571,9 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
       actualSpokenText,
       wasInterrupted,
       consumedSparkIds: active.consumedSparkIds,
+      ...(quarantineReason === undefined
+        ? {}
+        : { visibility: "quarantined" as const, quarantineReason }),
       ...(active.directiveRequest === undefined
         ? {}
         : {
@@ -571,19 +592,10 @@ export abstract class SpeechGateRuntime extends SpeechGateBase {
     mindState: MindState,
     urgency?: SparkItem["urgency"],
   ): SparkItem | undefined {
-    return mindState.pendingSparks.find(
-      (spark) =>
-        !session.consumedSparkIds.has(spark.sparkId) &&
-        (urgency === undefined || spark.urgency === urgency),
-    );
+    return selectPendingSpark(session, mindState, urgency);
   }
 
   protected selectIdleSpark(mindState: MindState, session: SessionState): SparkItem | undefined {
-    const eligible = mindState.pendingSparks.filter(
-      (spark) =>
-        !session.consumedSparkIds.has(spark.sparkId) &&
-        (spark.urgency === "OPPORTUNISTIC" || spark.urgency === "IDLE_PUSH"),
-    );
-    return eligible.find((spark) => spark.urgency === "IDLE_PUSH") ?? eligible[0];
+    return selectIdlePendingSpark(mindState, session);
   }
 }
