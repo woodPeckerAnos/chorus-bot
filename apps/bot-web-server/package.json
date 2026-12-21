@@ -12,7 +12,6 @@
   "dependencies": {
     "@chorus-bot/capabilities": "workspace:*",
     "@chorus-bot/contracts": "workspace:*",
-    "@chorus-bot/ext-style-pipeline": "workspace:*",
     "@chorus-bot/kernel": "workspace:*",
     "@chorus-bot/llm": "workspace:*",
     "@chorus-bot/plugin-emotion": "workspace:*",

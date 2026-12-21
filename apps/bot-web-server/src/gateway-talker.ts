@@ -17,7 +17,8 @@ export interface GatewayDecoratedTalkerOptions {
     sessionId: string,
     turnId: string,
   ) => CompiledContextView | undefined;
-  readonly getActiveCardPath?: () => string | null;
+  /** 宿主内存中记录的已激活角色卡 ID（纯字符串透传，宿主不直接碰触外层卡片文件）。 */
+  readonly getActiveCardId?: () => string | null;
   readonly disableReasoning?: boolean;
 }
 
@@ -39,7 +40,7 @@ export class GatewayDecoratedTalker implements Talker {
   readonly #gateway: Ring0Gateway;
   readonly #capabilities: ChannelCapabilities;
   readonly #getCompiledContext: GatewayDecoratedTalkerOptions["getCompiledContext"];
-  readonly #getActiveCardPath: (() => string | null) | undefined;
+  readonly #getActiveCardId: (() => string | null) | undefined;
 
   public constructor(options: GatewayDecoratedTalkerOptions) {
     this.#client = options.client;
@@ -47,7 +48,7 @@ export class GatewayDecoratedTalker implements Talker {
     this.#gateway = options.gateway;
     this.#capabilities = options.capabilities;
     this.#getCompiledContext = options.getCompiledContext;
-    this.#getActiveCardPath = options.getActiveCardPath;
+    this.#getActiveCardId = options.getActiveCardId;
     this.#baseTalker = new LlmTalker({
       client: options.client,
       cacheableSystemPrefix: options.basePersona,
@@ -115,10 +116,9 @@ export class GatewayDecoratedTalker implements Talker {
       recentMessages.push(request.userText);
     }
 
-    const activeCardPath = this.#getActiveCardPath?.() ?? null;
+    const activeCardId = this.#getActiveCardId?.() ?? null;
     const metadata: Record<string, unknown> = {
       recentMessages,
-      ...(activeCardPath !== null ? { cardPath: activeCardPath } : {}),
     };
 
     // 首包前调用 hook.decorate_prompt（300ms 硬预算 + Fail-Open 自动回退到 basePersona）。
@@ -127,6 +127,7 @@ export class GatewayDecoratedTalker implements Talker {
       turnId,
       baseSystemPrompt: this.#basePersona,
       capabilities: this.#capabilities,
+      ...(activeCardId !== null ? { activeCardId } : {}),
       metadata,
     });
 

@@ -32,6 +32,8 @@ export const IpcMethodSchema = z.enum([
   "hook.preprocess_input",
   "hook.decorate_prompt",
   "hook.render_egress",
+  "card.list",
+  "card.activate",
 ]);
 export type IpcMethod = z.infer<typeof IpcMethodSchema>;
 
@@ -186,9 +188,14 @@ export const DecoratePromptParamsSchema = z.object({
   baseSystemPrompt: z.string(),
   capabilities: ChannelCapabilitiesSchema,
   locale: z.string().min(1).optional(),
+  /** 宿主透传的当前激活角色卡 ID；子进程重启或金丝雀回滚后据此恢复目标卡片而非退回默认卡。 */
+  activeCardId: z.string().min(1).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
+/** 与外部文档命名对齐的别名。 */
+export const DecoratePromptInputSchema = DecoratePromptParamsSchema;
 export type DecoratePromptParams = z.infer<typeof DecoratePromptParamsSchema>;
+export type DecoratePromptInput = DecoratePromptParams;
 
 export const DecoratePromptResultSchema = z.object({
   systemPrompt: z.string().min(1),
@@ -218,6 +225,63 @@ export const RenderEgressResultSchema = z.object({
   format: z.enum(["full", "subset", "plain_text"]),
 });
 export type RenderEgressResult = z.infer<typeof RenderEgressResultSchema>;
+
+/** 角色卡管理子进程 IPC 契约（card.list / card.activate）：宿主不直接解析或引用外层卡片模块。 */
+export const CharacterCardMetadataSchema = z.object({
+  name: z.string().min(1),
+  spec: z.enum(["chara_card_v2", "chara_card_v3", "legacy_yaml"]),
+  specVersion: z.string().min(1),
+  sourceFormat: z.enum(["json", "png", "yaml"]),
+  description: z.string(),
+  tags: z.array(z.string()),
+  creator: z.string(),
+  hasLorebook: z.boolean(),
+  lorebookEntryCount: z.number().int().nonnegative(),
+  hasPostHistoryInstructions: z.boolean(),
+});
+export type CharacterCardMetadata = z.infer<typeof CharacterCardMetadataSchema>;
+
+export const ManagedCharacterCardItemSchema = z.object({
+  id: z.string().min(1),
+  filename: z.string().min(1),
+  source: z.enum(["builtin", "uploaded"]),
+  active: z.boolean(),
+  name: z.string().min(1),
+  format: z.enum(["json", "png", "yaml"]),
+  tags: z.array(z.string()),
+  metadata: CharacterCardMetadataSchema,
+});
+export type ManagedCharacterCardItem = z.infer<typeof ManagedCharacterCardItemSchema>;
+
+export const CardListParamsSchema = z.object({
+  activeCardId: z.string().min(1).optional(),
+});
+export type CardListParams = z.infer<typeof CardListParamsSchema>;
+
+export const CardListResultSchema = z.object({
+  activeCardId: z.string().min(1).nullable(),
+  activeCard: ManagedCharacterCardItemSchema.nullable(),
+  cards: z.array(ManagedCharacterCardItemSchema),
+});
+export type CardListResult = z.infer<typeof CardListResultSchema>;
+
+export const CardActivateParamsSchema = z.union([
+  z.object({
+    cardId: z.string().min(1),
+  }),
+  z.object({
+    filename: z.string().min(1),
+    contentBase64: z.string().min(1),
+  }),
+]);
+export type CardActivateParams = z.infer<typeof CardActivateParamsSchema>;
+
+export const CardActivateResultSchema = z.object({
+  activeCardId: z.string().min(1),
+  activeCard: ManagedCharacterCardItemSchema,
+  cards: z.array(ManagedCharacterCardItemSchema),
+});
+export type CardActivateResult = z.infer<typeof CardActivateResultSchema>;
 
 /** 四态熔断机与诊断快照契约。 */
 export const CircuitBreakerStateSchema = z.enum(["CLOSED", "OPEN", "HALF_OPEN", "ROLLBACK"]);

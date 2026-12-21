@@ -259,8 +259,11 @@ export function createHttpApp(bot: WebBot): Hono {
     const outcome = await bot.activateCharacterCard(parsed.input);
     if (!outcome.ok) {
       return c.json(
-        { error: outcome.error ?? "切换角色卡失败" },
-        outcome.status as 400 | 404 | 422 | 502,
+        {
+          error: outcome.error ?? "切换角色卡失败",
+          ...(outcome.errorCode === undefined ? {} : { code: outcome.errorCode }),
+        },
+        outcome.status as 400 | 404 | 422 | 502 | 503,
       );
     }
     return c.json({
@@ -268,7 +271,6 @@ export function createHttpApp(bot: WebBot): Hono {
       activeCardId: outcome.activeCardId,
       activeCard: outcome.activeCard,
       hotSwapped: outcome.hotSwapped,
-      ...(outcome.buildRef === undefined ? {} : { buildRef: outcome.buildRef }),
       cards: outcome.cards ?? [],
     });
   });

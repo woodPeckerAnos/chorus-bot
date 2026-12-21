@@ -82,6 +82,7 @@ function createCapturingLlm(captured: StreamChatRequest[]): WebLlm {
       { type: "speech", text: "第二轮正常回复。" },
     ],
     [{ type: "speech", text: "新角色卡已热生效，船长就位。" }],
+    [{ type: "speech", text: "子进程强杀重建后仍保持 Captain-Vega。" }],
   ];
   let callIndex = 0;
 
@@ -305,7 +306,12 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
     expect(listed.cards.some((c) => c.id === "builtin:default.v2.json")).toBe(true);
     expect(listed.cards.some((c) => c.id === "builtin:default.yaml")).toBe(true);
 
-    // 非法角色卡应返回 422 且不影响当前服务。
+    const pidBeforeBadUpload = bot
+      .extensionsDebugSnapshot?.()
+      .extensions.find((e) => e.extensionId === "style-pipeline")?.pid;
+    expect(pidBeforeBadUpload).toBeTypeOf("number");
+
+    // 非法角色卡应由子进程返回结构化 SCHEMA_INVALID（HTTP 422）且绝不崩溃子进程。
     const badUpload = await app.request("/api/extensions/cards/active", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -315,8 +321,14 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
       }),
     });
     expect(badUpload.status).toBe(422);
+    const badBody = (await badUpload.json()) as { code?: string; error: string };
+    expect(badBody.code).toBe("SCHEMA_INVALID");
+    const pidAfterBadUpload = bot
+      .extensionsDebugSnapshot?.()
+      .extensions.find((e) => e.extensionId === "style-pipeline")?.pid;
+    expect(pidAfterBadUpload).toBe(pidBeforeBadUpload);
 
-    // 上传合法自定义 SillyTavern V2 角色卡并热切。
+    // 通过纯 IPC 上传合法 SillyTavern V2 PNG 角色卡并立即激活（子进程完成 PNG 提取、校验与热缓存刷新）。
     const customV2Card = {
       spec: "chara_card_v2",
       spec_version: "2.0",
@@ -332,12 +344,13 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
         extensions: { custom_fleet: "alpha" },
       },
     };
+    const pngBytes = buildSillyTavernPng(customV2Card);
     const activateRes = await app.request("/api/extensions/cards/active", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        filename: "captain-vega.v2.json",
-        cardJson: customV2Card,
+        filename: "captain-vega.png",
+        contentBase64: pngBytes.toString("base64"),
       }),
     });
     expect(activateRes.status).toBe(200);
@@ -347,10 +360,10 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
       hotSwapped: boolean;
     };
     expect(activated.ok).toBe(true);
-    expect(activated.activeCardId).toBe("uploaded:captain-vega.v2.json");
+    expect(activated.activeCardId).toBe("uploaded:captain-vega.png");
     expect(activated.hotSwapped).toBe(true);
 
-    // 紧接着发送第 3 轮消息：无需重启核心，立即命中新角色卡 Captain-Vega！
+    // 紧接着发送第 3 轮消息：子进程缓存立即生效新角色卡 Captain-Vega！
     const res3 = await app.request(`/api/sessions/${sessionId}/messages`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -364,9 +377,80 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
     expect(req3.cacheableSystemPrefix).toContain("星际航行领航员");
     expect(req3.dynamicSystemContext).toContain("Captain-Vega 专属尾部收束");
 
+    // 7. 强杀重建持久保持验证：SIGKILL 杀死 style-pipeline 子进程后，下一轮自动拉起新进程并凭 activeCardId 保持 Captain-Vega。
+    const stylePidBeforeKill = bot
+      .extensionsDebugSnapshot?.()
+      .extensions.find((e) => e.extensionId === "style-pipeline")?.pid;
+    expect(stylePidBeforeKill).toBeTypeOf("number");
+    process.kill(stylePidBeforeKill as number, "SIGKILL");
+    await waitUntil(
+      () =>
+        bot?.extensionsDebugSnapshot?.().extensions.find((e) => e.extensionId === "style-pipeline")
+          ?.pid === null,
+    );
+
+    const res4 = await app.request(`/api/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "重启后再次核对航向", coalesceMs: 0 }),
+    });
+    expect(res4.status).toBe(200);
+    await waitUntil(() => capturedTalkerRequests.length >= 4);
+
+    const stylePidAfterRespawn = bot
+      .extensionsDebugSnapshot?.()
+      .extensions.find((e) => e.extensionId === "style-pipeline")?.pid;
+    expect(stylePidAfterRespawn).toBeTypeOf("number");
+    expect(stylePidAfterRespawn).not.toBe(stylePidBeforeKill);
+
+    const req4 = capturedTalkerRequests[3]!;
+    expect(req4.cacheableSystemPrefix).toContain("Captain-Vega");
+    expect(req4.cacheableSystemPrefix).toContain("星际航行领航员");
+    expect(req4.dynamicSystemContext).toContain("Captain-Vega 专属尾部收束");
+
     reading = false;
     await reader.cancel();
     await drainSse;
     expect(errors).toEqual([]);
   });
 });
+import { deflateSync } from "node:zlib";
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ ((crc & 1) !== 0 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function encodePngChunk(type: string, data: Uint8Array): Buffer {
+  const typeBytes = Buffer.from(type, "ascii");
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBytes, Buffer.from(data)])), 0);
+  return Buffer.concat([lenBuf, typeBytes, Buffer.from(data), crcBuf]);
+}
+
+/** 构造带 SillyTavern `chara` Base64 tEXt 块的合法最小 1x1 PNG，用于验证纯 IPC 上传解析。 */
+function buildSillyTavernPng(card: Record<string, unknown>): Buffer {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+  const idat = deflateSync(Buffer.from([0, 0, 0, 0, 0]));
+  const b64 = Buffer.from(JSON.stringify(card), "utf8").toString("base64");
+  const textChunkData = Buffer.concat([
+    Buffer.from("chara", "latin1"),
+    Buffer.from([0]),
+    Buffer.from(b64, "latin1"),
+  ]);
+  return Buffer.concat([
+    signature,
+    encodePngChunk("IHDR", ihdr),
+    encodePngChunk("tEXt", textChunkData),
+    encodePngChunk("IDAT", idat),
+    encodePngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}

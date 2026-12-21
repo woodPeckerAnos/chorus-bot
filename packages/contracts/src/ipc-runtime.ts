@@ -16,6 +16,25 @@ export type IpcRequestHandler = (
   frame: IpcRequestFrame,
 ) => Promise<unknown> | unknown;
 
+/** 供外层扩展处理器返回结构化业务/校验错误码（如 SCHEMA_INVALID / NOT_FOUND），避免吞成通用异常或崩进程。 */
+export class IpcHandlerError extends Error {
+  public readonly code: string;
+  public readonly retryable: boolean;
+  public readonly details?: unknown;
+
+  public constructor(
+    code: string,
+    message: string,
+    options: ErrorOptions & { readonly retryable?: boolean; readonly details?: unknown } = {},
+  ) {
+    super(message, options);
+    this.name = "IpcHandlerError";
+    this.code = code;
+    this.retryable = options.retryable ?? false;
+    this.details = options.details;
+  }
+}
+
 export interface ExtensionIpcServerOptions {
   readonly manifest: ExtensionManifest;
   readonly handlers: Partial<Record<IpcMethod, IpcRequestHandler>>;
@@ -161,6 +180,9 @@ export function startExtensionIpcServer(options: ExtensionIpcServerOptions): {
       });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
+      const code = error instanceof IpcHandlerError ? error.code : "HANDLER_ERROR";
+      const retryable = error instanceof IpcHandlerError ? error.retryable : true;
+      const details = error instanceof IpcHandlerError ? error.details : undefined;
       process.stderr.write(`[${options.manifest.extensionId}] ${frame.method} error: ${message}\n`);
       writeFrame({
         v: IPC_PROTOCOL_VERSION,
@@ -169,9 +191,10 @@ export function startExtensionIpcServer(options: ExtensionIpcServerOptions): {
         traceId: frame.traceId,
         ok: false,
         error: {
-          code: "HANDLER_ERROR",
+          code,
           message,
-          retryable: true,
+          retryable,
+          ...(details === undefined ? {} : { details }),
         },
       });
     } finally {

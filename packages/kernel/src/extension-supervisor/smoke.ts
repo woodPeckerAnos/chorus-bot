@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   DecoratePromptResultSchema,
+  getCurrentTurnTrace,
   PreprocessInputResultSchema,
   RenderEgressResultSchema,
   type ChannelCapabilities,
@@ -9,11 +11,15 @@ import {
   type DecoratePromptResult,
   type ExtensionFaultSnapshot,
   type ExtensionHookName,
+  type ExtensionManifest,
+  type ExtensionRuntimeSnapshot,
   type PreprocessInputParams,
   type PreprocessInputResult,
   type RenderEgressParams,
   type RenderEgressResult,
 } from "@chorus-bot/contracts";
+import type { ExtensionCircuitBreaker } from "./circuit-breaker.js";
+import type { ExtensionProcessSpec } from "./types.js";
 import { ExtensionCallError, type ManagedExtensionProcess } from "./worker-process.js";
 
 const SMOKE_CAPABILITIES: ChannelCapabilities = {
@@ -141,4 +147,94 @@ export async function persistFaultSnapshot(
   const filePath = path.join(directory, `${snapshot.snapshotId}.json`);
   await writeFile(filePath, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
   return filePath;
+}
+
+/** 构造金丝雀自动回滚时的结构化故障诊断快照。 */
+export function buildFaultSnapshot(input: {
+  readonly extensionId: string;
+  readonly buildRef: string;
+  readonly rollbackToRef: string;
+  readonly reason: string;
+  readonly nowMs: number;
+  readonly inputSummary: string;
+  readonly stderrTail: readonly string[];
+  readonly failureCount: number;
+  readonly failureRate: number;
+}): ExtensionFaultSnapshot {
+  return {
+    snapshotId: `fault_${input.extensionId}_${Date.now()}_${randomUUID().slice(0, 6)}`,
+    extensionId: input.extensionId,
+    buildRef: input.buildRef,
+    rollbackToRef: input.rollbackToRef,
+    reason: input.reason,
+    circuitState: "ROLLBACK",
+    failedAt: new Date(input.nowMs).toISOString(),
+    inputSummary: input.inputSummary,
+    stderrTail: [...input.stderrTail],
+    failureCount: input.failureCount,
+    failureRate: input.failureRate,
+  };
+}
+
+/** 将外挂同步调用耗时与降级状态写入当前 TurnLatencyTrace。 */
+export function recordExtensionCallTrace(input: {
+  readonly extensionId: string;
+  readonly buildRef: string;
+  readonly method: ExtensionHookName;
+  readonly durationMs: number;
+  readonly ok: boolean;
+  readonly fallbackUsed: boolean;
+  readonly error?: string;
+}): void {
+  const trace = getCurrentTurnTrace();
+  if (trace === undefined) return;
+  trace.extensionCalls ??= [];
+  trace.extensionCalls.push({
+    extensionId: input.extensionId,
+    method: input.method,
+    durationMs: Math.round(input.durationMs * 100) / 100,
+    ok: input.ok,
+    fallbackUsed: input.fallbackUsed,
+    buildRef: input.buildRef,
+    ...(input.error === undefined ? {} : { error: input.error }),
+  });
+}
+
+/** 将单个托管扩展槽位投影为可观测诊断快照。 */
+export function buildExtensionRuntimeSnapshot(input: {
+  readonly extensionId: string;
+  readonly worker: ManagedExtensionProcess;
+  readonly manifest: ExtensionManifest;
+  readonly breaker: ExtensionCircuitBreaker;
+  readonly bannedBuildRefs: ReadonlySet<string>;
+  readonly lastKnownGoodSpec: ExtensionProcessSpec | undefined;
+  readonly inCanary: boolean;
+  readonly canaryStartedAt: number | undefined;
+  readonly nowMs: number;
+}): ExtensionRuntimeSnapshot {
+  const stats = input.breaker.windowStats(input.nowMs);
+  return {
+    extensionId: input.extensionId,
+    buildRef: input.worker.spec.buildRef,
+    ...(input.lastKnownGoodSpec === undefined
+      ? {}
+      : { lastKnownGoodRef: input.lastKnownGoodSpec.buildRef }),
+    bannedBuildRefs: [...input.bannedBuildRefs],
+    state: input.breaker.state,
+    pid: input.worker.pid,
+    rssBytes: input.worker.rssBytes,
+    pendingCount: input.worker.pendingCount,
+    failureCount: stats.failureCount,
+    totalCalls: stats.totalCalls,
+    failureRate: stats.failureRate,
+    consecutiveFailures: input.breaker.consecutiveFailures,
+    consecutiveTimeouts: input.breaker.consecutiveTimeouts,
+    inCanary: input.inCanary,
+    ...(input.inCanary && input.canaryStartedAt !== undefined
+      ? { canaryStartedAt: input.canaryStartedAt }
+      : {}),
+    ...(input.breaker.openUntil === undefined ? {} : { openUntil: input.breaker.openUntil }),
+    ...(input.breaker.lastError === undefined ? {} : { lastError: input.breaker.lastError }),
+    hooks: [...input.manifest.hooks],
+  };
 }

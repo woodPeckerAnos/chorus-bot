@@ -9,6 +9,7 @@ import {
   type ExtensionHookName,
   type ExtensionManifest,
   type ExtensionRuntimeSnapshot,
+  type IpcMethod,
   type PreprocessInputParams,
   type PreprocessInputResult,
   type RenderEgressParams,
@@ -17,7 +18,10 @@ import {
 import { bareDecoratePrompt, barePreprocessInput, bareRenderEgress } from "../bare-fallback.js";
 import { ExtensionCircuitBreaker } from "./circuit-breaker.js";
 import {
+  buildExtensionRuntimeSnapshot,
+  buildFaultSnapshot,
   persistFaultSnapshot,
+  recordExtensionCallTrace,
   runSmokePacket,
   summarizeHookInput,
   validateDecorateOutput,
@@ -262,6 +266,34 @@ export class ExtensionSupervisor {
     );
   }
 
+  /**
+   * 受硬超时保护的扩展控制面 IPC 转发（如 `card.list` / `card.activate`）。
+   * 宿主不直接 import 外层模块，统一经由此边界跨进程委托；业务校验错误（SCHEMA_INVALID / NOT_FOUND）
+   * 原样向上抛给接口层，不误伤子进程熔断器。
+   */
+  public async invokeControlMethod<TResult>(input: {
+    readonly extensionId: string;
+    readonly method: IpcMethod;
+    readonly params: unknown;
+    readonly timeoutMs: number;
+    readonly parse: (raw: unknown) => TResult;
+  }): Promise<TResult> {
+    const slot = this.#slots.get(input.extensionId);
+    if (slot === undefined) {
+      throw new ExtensionCallError(
+        "EXTENSION_UNAVAILABLE",
+        `Extension "${input.extensionId}" is not registered`,
+      );
+    }
+    if (!slot.worker.alive) {
+      await this.#respawnSlotWorker(slot);
+    }
+    const trace = getCurrentTurnTrace();
+    const traceId = trace?.traceId ?? `ctrl-${input.method}-${randomUUID().slice(0, 8)}`;
+    const raw = await slot.worker.call(input.method, input.params, input.timeoutMs, traceId);
+    return input.parse(raw);
+  }
+
   /** 对单个扩展发起 sys.ping 并校验 RSS 上限；超限时强杀并立刻熔断 OPEN。 */
   public async pingExtension(extensionId: string): Promise<void> {
     const slot = this.#slots.get(extensionId);
@@ -293,34 +325,19 @@ export class ExtensionSupervisor {
 
   public snapshots(): readonly ExtensionRuntimeSnapshot[] {
     const nowMs = this.#now();
-    return [...this.#slots.values()].map((slot) => {
-      const stats = slot.breaker.windowStats(nowMs);
-      const inCanary = this.#isInActiveCanary(slot, nowMs);
-      return {
+    return [...this.#slots.values()].map((slot) =>
+      buildExtensionRuntimeSnapshot({
         extensionId: slot.extensionId,
-        buildRef: slot.worker.spec.buildRef,
-        ...(slot.lastKnownGoodSpec === undefined
-          ? {}
-          : { lastKnownGoodRef: slot.lastKnownGoodSpec.buildRef }),
-        bannedBuildRefs: [...slot.bannedBuildRefs],
-        state: slot.breaker.state,
-        pid: slot.worker.pid,
-        rssBytes: slot.worker.rssBytes,
-        pendingCount: slot.worker.pendingCount,
-        failureCount: stats.failureCount,
-        totalCalls: stats.totalCalls,
-        failureRate: stats.failureRate,
-        consecutiveFailures: slot.breaker.consecutiveFailures,
-        consecutiveTimeouts: slot.breaker.consecutiveTimeouts,
-        inCanary,
-        ...(inCanary && slot.canaryStartedAt !== undefined
-          ? { canaryStartedAt: slot.canaryStartedAt }
-          : {}),
-        ...(slot.breaker.openUntil === undefined ? {} : { openUntil: slot.breaker.openUntil }),
-        ...(slot.breaker.lastError === undefined ? {} : { lastError: slot.breaker.lastError }),
-        hooks: [...slot.manifest.hooks],
-      };
-    });
+        worker: slot.worker,
+        manifest: slot.manifest,
+        breaker: slot.breaker,
+        bannedBuildRefs: slot.bannedBuildRefs,
+        lastKnownGoodSpec: slot.lastKnownGoodSpec,
+        inCanary: this.#isInActiveCanary(slot, nowMs),
+        canaryStartedAt: slot.canaryStartedAt,
+        nowMs,
+      }),
+    );
   }
 
   public faultSnapshots(): readonly ExtensionFaultSnapshot[] {
@@ -356,7 +373,15 @@ export class ExtensionSupervisor {
     if (allowance === "BYPASS") {
       const result = fallback();
       const durationMs = Math.max(0, performance.now() - startedAt);
-      this.#recordTrace(slot, method, durationMs, false, true, `circuit=${slot.breaker.state}`);
+      recordExtensionCallTrace({
+        extensionId: slot.extensionId,
+        buildRef: slot.worker.spec.buildRef,
+        method,
+        durationMs,
+        ok: false,
+        fallbackUsed: true,
+        error: `circuit=${slot.breaker.state}`,
+      });
       return {
         result,
         fallbackUsed: true,
@@ -380,7 +405,14 @@ export class ExtensionSupervisor {
       const validated = validate(raw);
       slot.breaker.recordSuccess(this.#now());
       const durationMs = Math.max(0, performance.now() - startedAt);
-      this.#recordTrace(slot, method, durationMs, true, false);
+      recordExtensionCallTrace({
+        extensionId: slot.extensionId,
+        buildRef: slot.worker.spec.buildRef,
+        method,
+        durationMs,
+        ok: true,
+        fallbackUsed: false,
+      });
       return {
         result: validated,
         fallbackUsed: false,
@@ -415,7 +447,15 @@ export class ExtensionSupervisor {
 
       const result = fallback();
       const durationMs = Math.max(0, performance.now() - startedAt);
-      this.#recordTrace(slot, method, durationMs, false, true, message);
+      recordExtensionCallTrace({
+        extensionId: slot.extensionId,
+        buildRef: slot.worker.spec.buildRef,
+        method,
+        durationMs,
+        ok: false,
+        fallbackUsed: true,
+        error: message,
+      });
       return {
         result,
         fallbackUsed: true,
@@ -498,19 +538,17 @@ export class ExtensionSupervisor {
         slot.breaker.enterRollback(reason);
         slot.bannedBuildRefs.add(faultyBuildRef);
 
-        const snapshot: ExtensionFaultSnapshot = {
-          snapshotId: `fault_${slot.extensionId}_${Date.now()}_${randomUUID().slice(0, 6)}`,
+        const snapshot = buildFaultSnapshot({
           extensionId: slot.extensionId,
           buildRef: faultyBuildRef,
           rollbackToRef: restoreSpec.buildRef,
           reason,
-          circuitState: "ROLLBACK",
-          failedAt: new Date(nowMs).toISOString(),
+          nowMs,
           inputSummary,
-          stderrTail: [...faultyWorker.stderrTail()],
+          stderrTail: faultyWorker.stderrTail(),
           failureCount: Math.max(stats.failureCount, slot.canaryCrashCount),
           failureRate: stats.totalCalls > 0 ? stats.failureRate : 1,
-        };
+        });
         this.#faultSnapshots.push(snapshot);
         if (this.#faultSnapshots.length > 50) {
           this.#faultSnapshots.shift();
@@ -575,27 +613,5 @@ export class ExtensionSupervisor {
       slot.canaryCrashCount = 0;
       slot.lastKnownGoodSpec = slot.worker.spec;
     }
-  }
-
-  #recordTrace(
-    slot: ExtensionSlot,
-    method: ExtensionHookName,
-    durationMs: number,
-    ok: boolean,
-    fallbackUsed: boolean,
-    error?: string,
-  ): void {
-    const trace = getCurrentTurnTrace();
-    if (trace === undefined) return;
-    trace.extensionCalls ??= [];
-    trace.extensionCalls.push({
-      extensionId: slot.extensionId,
-      method,
-      durationMs: Math.round(durationMs * 100) / 100,
-      ok,
-      fallbackUsed,
-      buildRef: slot.worker.spec.buildRef,
-      ...(error === undefined ? {} : { error }),
-    });
   }
 }

@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
+  CardActivateParamsSchema,
+  CardActivateResultSchema,
+  CardListParamsSchema,
+  CardListResultSchema,
   InputEnvelopeSchema,
+  type CardActivateParams,
+  type CardActivateResult,
+  type CardListParams,
+  type CardListResult,
   type ChannelCapabilities,
   type DecoratePromptResult,
   type FailureTaxonomy,
@@ -11,9 +19,10 @@ import {
 import type { EventLogStore, SqliteIngressDedupStore } from "@chorus-bot/store";
 import { ContextCompiler, type CompiledContextView } from "./context-compiler.js";
 import type { EgressEventStream } from "./egress-stream.js";
-import type {
-  ExtensionInvocationOutcome,
-  ExtensionSupervisor,
+import {
+  ExtensionCallError,
+  type ExtensionInvocationOutcome,
+  type ExtensionSupervisor,
 } from "./extension-supervisor/index.js";
 import type { InteractionManager, ResolveInteractionResult } from "./interaction-manager.js";
 
@@ -167,6 +176,7 @@ export class Ring0Gateway {
     readonly baseSystemPrompt: string;
     readonly capabilities: ChannelCapabilities;
     readonly locale?: string;
+    readonly activeCardId?: string;
     readonly metadata?: Record<string, unknown>;
   }): Promise<ExtensionInvocationOutcome<DecoratePromptResult>> {
     if (this.#extensions === undefined) {
@@ -177,6 +187,38 @@ export class Ring0Gateway {
       };
     }
     return this.#extensions.invokeDecoratePrompt(params);
+  }
+
+  /** 经 IPC 委托 style-pipeline 子进程列出角色卡元数据（受硬超时保护，零宿主耦合）。 */
+  public listCharacterCards(params: CardListParams = {}): Promise<CardListResult> {
+    if (this.#extensions === undefined) {
+      return Promise.reject(
+        new ExtensionCallError("EXTENSION_UNAVAILABLE", "ExtensionSupervisor is not configured"),
+      );
+    }
+    return this.#extensions.invokeControlMethod({
+      extensionId: "style-pipeline",
+      method: "card.list",
+      params: CardListParamsSchema.parse(params),
+      timeoutMs: 3_000,
+      parse: (raw) => CardListResultSchema.parse(raw),
+    });
+  }
+
+  /** 经 IPC 委托 style-pipeline 子进程切换或上传校验角色卡（非法卡片返回 SCHEMA_INVALID）。 */
+  public activateCharacterCard(params: CardActivateParams): Promise<CardActivateResult> {
+    if (this.#extensions === undefined) {
+      return Promise.reject(
+        new ExtensionCallError("EXTENSION_UNAVAILABLE", "ExtensionSupervisor is not configured"),
+      );
+    }
+    return this.#extensions.invokeControlMethod({
+      extensionId: "style-pipeline",
+      method: "card.activate",
+      params: CardActivateParamsSchema.parse(params),
+      timeoutMs: 5_000,
+      parse: (raw) => CardActivateResultSchema.parse(raw),
+    });
   }
 
   /** 经外层声明式渲染器编译下行文本（故障或熔断 OPEN 时 0ms 自动走 Bare Fallback），并落盘稳态事件。 */

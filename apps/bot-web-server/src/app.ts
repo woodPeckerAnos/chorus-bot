@@ -359,7 +359,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       gateway: gatewayRuntime.gateway,
       capabilities: gatewayRuntime.capabilities,
       getCompiledContext: gatewayRuntime.getCompiledContext,
-      getActiveCardPath: () => gatewayRuntime.cardManager.activeCardPath,
+      getActiveCardId: () => gatewayRuntime.cardManager.activeCardId,
     });
 
     let gate: DefaultSpeechRunner;

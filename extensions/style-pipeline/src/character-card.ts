@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { CharacterCardMetadata } from "@chorus-bot/contracts";
 import { parse as parseYaml } from "yaml";
 import {
   extractSillyTavernCardFromPng,
@@ -32,19 +33,7 @@ export type StyleCard =
       readonly card: CharacterCard;
     };
 
-/** 供管理接口（如 GET /api/extensions/cards）返回的只读角色卡元数据摘要。 */
-export interface CharacterCardMetadata {
-  readonly name: string;
-  readonly spec: "chara_card_v2" | "chara_card_v3" | "legacy_yaml";
-  readonly specVersion: string;
-  readonly sourceFormat: "json" | "png" | "yaml";
-  readonly description: string;
-  readonly tags: readonly string[];
-  readonly creator: string;
-  readonly hasLorebook: boolean;
-  readonly lorebookEntryCount: number;
-  readonly hasPostHistoryInstructions: boolean;
-}
+export type { CharacterCardMetadata };
 
 export const DEFAULT_V2_CARD_PATH = fileURLToPath(
   new URL("../cards/default.v2.json", import.meta.url),

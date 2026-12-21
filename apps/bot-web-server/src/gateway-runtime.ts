@@ -289,12 +289,24 @@ export async function createWebGatewayRuntime(
     onDiagnosticError: options.onError,
   });
 
-  const styleExtensionSpec = options.extensionSpecs?.find(
-    (spec) => spec.extensionId === "style-pipeline",
-  );
+  const uploadCardsDir = resolve(options.dataDirectory, "character-cards");
 
   if (options.extensionSpecs !== undefined && options.extensionSpecs.length > 0) {
-    for (const spec of options.extensionSpecs) {
+    for (const rawSpec of options.extensionSpecs) {
+      // 为 style-pipeline 注入持久化角色卡目录环境变量，保证子进程崩溃重建后仍可读取已上传卡片。
+      const spec: ExtensionProcessSpec =
+        rawSpec.extensionId === "style-pipeline"
+          ? {
+              ...rawSpec,
+              env: {
+                CHORUS_CHARACTER_CARDS_DIR: uploadCardsDir,
+                ...(options.builtinCardsDirectory === undefined
+                  ? {}
+                  : { CHORUS_BUILTIN_CARDS_DIR: options.builtinCardsDirectory }),
+                ...rawSpec.env,
+              },
+            }
+          : rawSpec;
       try {
         await extensions.register(spec);
       } catch (error: unknown) {
@@ -331,15 +343,7 @@ export async function createWebGatewayRuntime(
     extensions,
   });
 
-  const cardManager = new CharacterCardManager({
-    ...(options.builtinCardsDirectory === undefined
-      ? {}
-      : { builtinDirectory: options.builtinCardsDirectory }),
-    uploadDirectory: resolve(options.dataDirectory, "character-cards"),
-    extensions,
-    ...(styleExtensionSpec === undefined ? {} : { styleExtensionSpec }),
-    onError: options.onError,
-  });
+  const cardManager = new CharacterCardManager({ gateway });
 
   const compiledContextCache = new Map<string, CompiledContextView>();
   const contextKey = (sessionId: string, turnId: string): string => `${sessionId}\u0000${turnId}`;
