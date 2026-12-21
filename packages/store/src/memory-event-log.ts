@@ -1,7 +1,7 @@
 import type { DomainEvent } from "@chorus-bot/contracts";
 
 import { parseDomainEvent } from "./domain-event-codec.js";
-import type { ConversationMessage, EventLogStore } from "./interfaces.js";
+import type { ConversationMessage, EventLogStore, QuarantineTurnParams } from "./interfaces.js";
 import { projectRecentTurns } from "./recent-turns.js";
 
 /** 进程内追加式事件日志；seqId 在所有 session 之间全局递增。 */
@@ -40,6 +40,31 @@ export class MemoryEventLog implements EventLogStore {
       .map((event) => parseDomainEvent(event));
 
     return events;
+  }
+
+  public async quarantineTurn(params: QuarantineTurnParams): Promise<readonly string[]> {
+    const targetTypes = new Set<string>();
+    const roles = params.roles ?? ["user"];
+    if (roles.includes("user")) targetTypes.add("USER_SPOKE");
+    if (roles.includes("assistant")) targetTypes.add("BOT_SPOKE");
+    if (targetTypes.size === 0) return [];
+
+    const quarantinedIds: string[] = [];
+    for (let index = 0; index < this.#events.length; index += 1) {
+      const event = this.#events[index];
+      if (event === undefined || event.sessionId !== params.sessionId) continue;
+      if (!targetTypes.has(event.type)) continue;
+      if (event.type !== "USER_SPOKE" && event.type !== "BOT_SPOKE") continue;
+      if (event.turnId !== params.turnId) continue;
+
+      this.#events[index] = {
+        ...event,
+        visibility: "quarantined",
+        quarantineReason: params.reason,
+      };
+      quarantinedIds.push(event.eventId);
+    }
+    return quarantinedIds;
   }
 }
 

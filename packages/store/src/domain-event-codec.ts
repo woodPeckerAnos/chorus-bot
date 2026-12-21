@@ -1,4 +1,4 @@
-import type { DomainEvent } from "@chorus-bot/contracts";
+import { InputEnvelopeSchema, type DomainEvent } from "@chorus-bot/contracts";
 
 function invalid(reason: string): never {
   throw new TypeError(`Invalid domain event: ${reason}`);
@@ -71,6 +71,18 @@ export function parseDomainEvent(value: unknown): DomainEvent {
       requireString(value, "turnId");
       requireString(value, "text");
       requireOneOf(value, "modality", ["text", "voice"]);
+      if (value.visibility !== undefined) {
+        requireOneOf(value, "visibility", ["normal", "quarantined"]);
+      }
+      if (value.quarantineReason !== undefined) {
+        requireString(value, "quarantineReason");
+      }
+      if (value.inputEnvelope !== undefined) {
+        const parsed = InputEnvelopeSchema.safeParse(value.inputEnvelope);
+        if (!parsed.success) {
+          invalid(`inputEnvelope is invalid: ${parsed.error.message}`);
+        }
+      }
       break;
     case "BOT_SPOKE":
       requireString(value, "turnId");
@@ -86,6 +98,12 @@ export function parseDomainEvent(value: unknown): DomainEvent {
       }
       if (value.mindVersion !== undefined) {
         requireNonnegativeNumber(value, "mindVersion");
+      }
+      if (value.visibility !== undefined) {
+        requireOneOf(value, "visibility", ["normal", "quarantined"]);
+      }
+      if (value.quarantineReason !== undefined) {
+        requireString(value, "quarantineReason");
       }
       break;
     case "STANCE_ISSUED":
@@ -129,6 +147,20 @@ export function parseDomainEvent(value: unknown): DomainEvent {
       requireNonnegativeNumber(value, "reentryCount");
       requireNonnegativeNumber(value, "recallHopCount");
       requireNonnegativeNumber(value, "utterCount");
+      break;
+    case "FAILURE_NOTICE":
+      requireString(value, "turnId");
+      requireOneOf(value, "code", [
+        "INPUT_BLOCKED",
+        "OUTPUT_BLOCKED",
+        "UPSTREAM_TRANSIENT",
+        "TOOL_OR_SCHEMA_FAIL",
+      ]);
+      requireBoolean(value, "retryable");
+      requireString(value, "userHint");
+      if (value.quarantinedNodeIds !== undefined) {
+        requireStringArray(value, "quarantinedNodeIds");
+      }
       break;
     default:
       invalid("type has an unsupported value");

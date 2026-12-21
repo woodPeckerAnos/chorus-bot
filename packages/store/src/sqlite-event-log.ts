@@ -5,11 +5,12 @@ import {
   parseDomainEvent,
   serializeDomainEvent,
 } from "./domain-event-codec.js";
-import type { ConversationMessage, EventLogStore } from "./interfaces.js";
+import type { ConversationMessage, EventLogStore, QuarantineTurnParams } from "./interfaces.js";
 import { projectRecentTurns } from "./recent-turns.js";
 import {
   DOMAIN_EVENTS_INDEX_SQL,
   DOMAIN_EVENTS_TABLE_SQL,
+  ensureDomainEventVisibilityColumns,
   readTableColumnNames,
   SqliteDatabase,
 } from "./sqlite-database.js";
@@ -114,6 +115,7 @@ function ensureSchema(database: SqliteDatabase): void {
     migrateLegacyEvents(database);
     return;
   }
+  ensureDomainEventVisibilityColumns(database);
   database.exec(DOMAIN_EVENTS_INDEX_SQL);
 }
 
@@ -157,13 +159,23 @@ export class SqliteEventLog implements EventLogStore {
     // seq_id，再在同一事务内回填完整序列化事件。事务持有写锁，占位内容对
     // 其他连接不可见，replay 永远不会读到它。
     let inserted: unknown;
+    const visibility =
+      (validated.type === "USER_SPOKE" || validated.type === "BOT_SPOKE") &&
+      validated.visibility !== undefined
+        ? validated.visibility
+        : "normal";
+    const quarantineReason =
+      (validated.type === "USER_SPOKE" || validated.type === "BOT_SPOKE") &&
+      validated.quarantineReason !== undefined
+        ? validated.quarantineReason
+        : null;
     try {
       inserted = this.#database
         .prepare(`
         INSERT INTO domain_events (
-          event_id, session_id, event_type, payload_json, created_at
+          event_id, session_id, event_type, payload_json, created_at, visibility, quarantine_reason
         )
-        VALUES (?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         RETURNING seq_id
       `)
         .get(
@@ -172,6 +184,8 @@ export class SqliteEventLog implements EventLogStore {
           validated.type,
           PENDING_PAYLOAD,
           validated.timestamp,
+          visibility,
+          quarantineReason,
         );
     } catch (error) {
       if (isDuplicateEventIdError(error)) {
@@ -225,6 +239,54 @@ export class SqliteEventLog implements EventLogStore {
         throw new Error("Stored event metadata does not match its SQLite row");
       }
       return event;
+    });
+  }
+
+  /**
+   * 在单事务内把指定 turn 的消息节点标为 `quarantined`。
+   * 原始文本完整保留在 payload_json 中供 AuditLog UI 展示；模型上下文编译器看到
+   * `visibility === "quarantined"` 时会自动以中性安全墓碑替换原文。
+   */
+  public async quarantineTurn(params: QuarantineTurnParams): Promise<readonly string[]> {
+    const targetTypes = new Set<string>();
+    const roles = params.roles ?? ["user"];
+    if (roles.includes("user")) targetTypes.add("USER_SPOKE");
+    if (roles.includes("assistant")) targetTypes.add("BOT_SPOKE");
+    if (targetTypes.size === 0) return [];
+
+    return this.#database.transaction(() => {
+      const rows = this.#database
+        .prepare(`
+          SELECT seq_id, payload_json
+          FROM domain_events
+          WHERE session_id = ? AND event_type IN ('USER_SPOKE', 'BOT_SPOKE')
+          ORDER BY seq_id ASC
+        `)
+        .all(params.sessionId);
+
+      const quarantinedIds: string[] = [];
+      const updateStmt = this.#database.prepare(`
+        UPDATE domain_events
+        SET visibility = 'quarantined', quarantine_reason = ?, payload_json = ?
+        WHERE seq_id = ?
+      `);
+
+      for (const raw of rows) {
+        const row = readEventRow(raw);
+        const event = deserializeDomainEvent(row.payload_json);
+        if (!targetTypes.has(event.type)) continue;
+        if (event.type !== "USER_SPOKE" && event.type !== "BOT_SPOKE") continue;
+        if (event.turnId !== params.turnId) continue;
+
+        const updated = {
+          ...event,
+          visibility: "quarantined" as const,
+          quarantineReason: params.reason,
+        };
+        updateStmt.run(params.reason, serializeDomainEvent(updated), row.seq_id);
+        quarantinedIds.push(event.eventId);
+      }
+      return quarantinedIds;
     });
   }
 

@@ -1,4 +1,4 @@
-import type { DomainEvent } from "@chorus-bot/contracts";
+import { SAFETY_QUARANTINE_TOMBSTONE, type DomainEvent } from "@chorus-bot/contracts";
 
 import type { ConversationMessage } from "./interfaces.js";
 
@@ -24,13 +24,20 @@ export function projectRecentTurns(
 
   for (const event of events) {
     if (event.type === "USER_SPOKE") {
-      const message = { role: "user" as const, text: event.text };
+      // 纵深防御：被风控隔离的用户消息即便经旧接口 listRecentTurns 投影，也不得把毒丸原文送入模型。
+      const message: ConversationMessage =
+        event.visibility === "quarantined"
+          ? { role: "user", text: SAFETY_QUARANTINE_TOMBSTONE }
+          : { role: "user", text: event.text };
       usersByTurn.set(event.turnId, message);
       if (!orderByTurn.has(event.turnId)) orderByTurn.set(event.turnId, nextOrder++);
       pendingUser = { turnId: event.turnId, message };
       continue;
     }
     if (event.type !== "BOT_SPOKE" || event.speechKind === "ack") continue;
+    // 被隔离的助手草稿不得拼入正常 assistant 历史；用中性墓碑占位并释放 pendingUser。
+    const effectiveSpokenText =
+      event.visibility === "quarantined" ? SAFETY_QUARANTINE_TOMBSTONE : event.actualSpokenText;
 
     const turnId = event.turnId;
     if (!orderByTurn.has(turnId)) orderByTurn.set(turnId, nextOrder++);
@@ -48,13 +55,13 @@ export function projectRecentTurns(
       byTurnId.set(turnId, turn);
     }
     const previousAssistant = turn.messages.findLast((message) => message.role === "assistant");
-    if (event.actualSpokenText.trim().length > 0) {
+    if (effectiveSpokenText.trim().length > 0) {
       if (previousAssistant === undefined) {
-        turn.messages.push({ role: "assistant", text: event.actualSpokenText });
+        turn.messages.push({ role: "assistant", text: effectiveSpokenText });
       } else {
         turn.messages[turn.messages.lastIndexOf(previousAssistant)] = {
           ...previousAssistant,
-          text: `${previousAssistant.text}\n${event.actualSpokenText}`,
+          text: `${previousAssistant.text}\n${effectiveSpokenText}`,
         };
       }
     }

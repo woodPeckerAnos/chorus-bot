@@ -195,7 +195,16 @@ describe("SqliteEventLog", () => {
         .prepare("PRAGMA table_info(domain_events);")
         .all()
         .map((column) => String(column.name)),
-    ).toEqual(["seq_id", "event_id", "session_id", "event_type", "payload_json", "created_at"]);
+    ).toEqual([
+      "seq_id",
+      "event_id",
+      "session_id",
+      "event_type",
+      "payload_json",
+      "created_at",
+      "visibility",
+      "quarantine_reason",
+    ]);
     expect(
       inspector
         .prepare(`

@@ -132,7 +132,9 @@ export const DOMAIN_EVENTS_TABLE_SQL = `
     session_id TEXT NOT NULL,
     event_type TEXT NOT NULL,
     payload_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    visibility TEXT NOT NULL DEFAULT 'normal',
+    quarantine_reason TEXT
   );
 `;
 
@@ -301,6 +303,74 @@ export const MEMORY_V2_SCHEMA_SQL: string = [
 ].join("\n");
 
 /**
+ * Ring 0 隔离 I/O 网关增量迁移表（幂等）：
+ * 1. egress_events：稳态下行里程碑事件流（单调 seq，不含热态 delta）；
+ * 2. consumer_cursors：外层消费者断点续传游标；
+ * 3. pending_interactions：强交互状态机持久化；
+ * 4. ingress_dedup：基于 idempotencyKey 的上行防重放去重表。
+ */
+export const EGRESS_EVENTS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS egress_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    expires_at INTEGER,
+    created_at INTEGER NOT NULL
+  );
+`;
+
+export const EGRESS_EVENTS_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_egress_events_session_seq
+    ON egress_events(session_id, seq);
+`;
+
+export const CONSUMER_CURSORS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS consumer_cursors (
+    consumer_id TEXT PRIMARY KEY,
+    last_acked_seq INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  );
+`;
+
+export const PENDING_INTERACTIONS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS pending_interactions (
+    interaction_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'resolved', 'expired', 'cancelled')),
+    payload_json TEXT NOT NULL,
+    resolution_json TEXT,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_pending_interactions_session_status
+    ON pending_interactions(session_id, status, expires_at);
+`;
+
+export const INGRESS_DEDUP_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS ingress_dedup (
+    idempotency_key TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    response_json TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_ingress_dedup_session
+    ON ingress_dedup(session_id, created_at);
+`;
+
+export const GATEWAY_MIGRATION_SCHEMA_SQL: string = [
+  EGRESS_EVENTS_TABLE_SQL,
+  EGRESS_EVENTS_INDEX_SQL,
+  CONSUMER_CURSORS_TABLE_SQL,
+  PENDING_INTERACTIONS_TABLE_SQL,
+  INGRESS_DEDUP_TABLE_SQL,
+].join("\n");
+
+/**
  * 完整 schema。拆成上面几段常量，是为了让每个 store 在“单表用法”下也能
  * 只建自己那张表；这里再拼回整体，保证两处结构永不漂移。
  */
@@ -312,13 +382,32 @@ export const CHORUS_SCHEMA_SQL: string = [
   ARTIFACTS_TABLE_SQL,
   ARTIFACTS_INDEX_SQL,
   MEMORY_V2_SCHEMA_SQL,
+  GATEWAY_MIGRATION_SCHEMA_SQL,
 ].join("\n");
+
+/**
+ * 幂等为既有 chorus.db 的 domain_events 表补齐可见性隔离列，兼容升级前存量库。
+ * 仅在表存在且缺列时执行 ALTER TABLE，不会触碰任何已有历史行。
+ */
+export function ensureDomainEventVisibilityColumns(database: SqliteDatabase): void {
+  const columns = readTableColumnNames(database, "domain_events");
+  if (columns.length === 0) return;
+  if (!columns.includes("visibility")) {
+    database.exec(
+      "ALTER TABLE domain_events ADD COLUMN visibility TEXT NOT NULL DEFAULT 'normal';",
+    );
+  }
+  if (!columns.includes("quarantine_reason")) {
+    database.exec("ALTER TABLE domain_events ADD COLUMN quarantine_reason TEXT;");
+  }
+}
 
 /** 打开数据库并幂等地建好全部表；建表失败时关闭连接，避免泄漏句柄。 */
 export function openChorusDatabase(databasePath: string): SqliteDatabase {
   const database = SqliteDatabase.open(databasePath);
   try {
     database.exec(CHORUS_SCHEMA_SQL);
+    ensureDomainEventVisibilityColumns(database);
   } catch (error) {
     database.close();
     throw error;

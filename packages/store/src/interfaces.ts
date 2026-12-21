@@ -1,9 +1,19 @@
-import type { DomainEvent, MindState } from "@chorus-bot/contracts";
+import type { DomainEvent, MessageVisibility, MindState } from "@chorus-bot/contracts";
 
 /** 提供给模型上下文的用户/助手消息。 */
 export interface ConversationMessage {
   readonly role: "user" | "assistant";
   readonly text: string;
+  readonly visibility?: MessageVisibility;
+  readonly quarantineReason?: string;
+}
+
+export interface QuarantineTurnParams {
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly reason: string;
+  /** 需要隔离的角色节点；缺省为 ["user"]。 */
+  readonly roles?: readonly ("user" | "assistant")[];
 }
 
 /** 追加式领域事件日志。所有返回值均按全局 seqId 严格升序排列。 */
@@ -19,6 +29,12 @@ export interface EventLogStore {
 
   /** 从断点之后续播；未传 fromSeqId 时返回该 session 的全部事件。 */
   replay(sessionId: string, fromSeqId?: number): Promise<readonly DomainEvent[]>;
+
+  /**
+   * 原子将指定 turn 的消息节点标为 `quarantined`（保留审计原文供 UI 展示，
+   * 但阻止其原文继续进入后续模型上下文）。返回受影响的 eventId 列表。
+   */
+  quarantineTurn?(params: QuarantineTurnParams): Promise<readonly string[]>;
 }
 
 export type MindStateUpdater = (
