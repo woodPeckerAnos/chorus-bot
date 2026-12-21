@@ -6,6 +6,96 @@
 export type Posture = "DIRECT" | "HOLD" | "BRIDGE";
 export type LatencyTier = "FAST" | "MEDIUM" | "LONG";
 export type SparkUrgency = "OPPORTUNISTIC" | "IDLE_PUSH" | "INTERRUPT";
+export type MessageVisibility = "normal" | "quarantined";
+export type FailureTaxonomy =
+  "INPUT_BLOCKED" | "OUTPUT_BLOCKED" | "UPSTREAM_TRANSIENT" | "TOOL_OR_SCHEMA_FAIL";
+export type CircuitBreakerState = "CLOSED" | "OPEN" | "HALF_OPEN" | "ROLLBACK";
+
+export interface FailureNotice {
+  code: FailureTaxonomy;
+  turnId: string;
+  retryable: boolean;
+  userHint: string;
+  quarantinedNodeIds?: readonly string[];
+}
+
+export interface InteractionOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface InteractionRequestedPayload {
+  interactionId: string;
+  kind: "confirm" | "select" | "form";
+  title: string;
+  prompt: string;
+  options?: readonly InteractionOption[];
+  schema?: Record<string, unknown>;
+  expiresAt: number;
+}
+
+export interface PendingInteractionRecord {
+  interactionId: string;
+  sessionId: string;
+  turnId: string;
+  status: "pending" | "resolved" | "expired" | "cancelled";
+  payload: InteractionRequestedPayload;
+  resolution?: unknown;
+  expiresAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ExtensionRuntimeSnapshot {
+  extensionId: string;
+  buildRef: string;
+  lastKnownGoodRef?: string;
+  bannedBuildRefs: readonly string[];
+  state: CircuitBreakerState;
+  pid: number | null;
+  rssBytes: number;
+  pendingCount: number;
+  failureCount: number;
+  totalCalls: number;
+  failureRate: number;
+  consecutiveFailures: number;
+  consecutiveTimeouts: number;
+  inCanary: boolean;
+  canaryStartedAt?: number;
+  openUntil?: number;
+  lastError?: string;
+  hooks: readonly string[];
+}
+
+export interface ConsumerCursorDiagnostic {
+  consumerId: string;
+  lastAckedSeq: number;
+  latestSeq: number;
+  unackedCount: number;
+  lagging: boolean;
+  updatedAt: number;
+}
+
+export interface ExtensionFaultSnapshot {
+  snapshotId: string;
+  extensionId: string;
+  buildRef: string;
+  rollbackToRef?: string;
+  reason: string;
+  circuitState: CircuitBreakerState;
+  failedAt: string;
+  inputSummary: string;
+  stderrTail: readonly string[];
+  failureCount: number;
+  failureRate: number;
+}
+
+export interface ExtensionsDebugSnapshot {
+  extensions: readonly ExtensionRuntimeSnapshot[];
+  cursors: readonly ConsumerCursorDiagnostic[];
+  faultSnapshots: readonly ExtensionFaultSnapshot[];
+}
 
 export interface SessionInfo {
   sessionId: string;
@@ -97,6 +187,8 @@ export type DomainEvent =
       turnId: string;
       text: string;
       modality: "text" | "voice";
+      visibility?: MessageVisibility;
+      quarantineReason?: string;
     })
   | (BaseDomainEvent & {
       type: "BOT_SPOKE";
@@ -111,6 +203,8 @@ export type DomainEvent =
       artifactUrls?: readonly string[];
       speechKind?: "ack" | "utter";
       mindVersion?: number;
+      visibility?: MessageVisibility;
+      quarantineReason?: string;
     })
   | (BaseDomainEvent & {
       type: "STANCE_ISSUED";
@@ -153,6 +247,14 @@ export type DomainEvent =
       reentryCount: number;
       recallHopCount: number;
       utterCount: number;
+    })
+  | (BaseDomainEvent & {
+      type: "FAILURE_NOTICE";
+      turnId: string;
+      code: FailureTaxonomy;
+      retryable: boolean;
+      userHint: string;
+      quarantinedNodeIds?: readonly string[];
     });
 
 export interface ActiveActionRef {
@@ -258,6 +360,33 @@ export type ServerEvent =
       deltaText: string;
       isFinal: boolean;
     }
+  | {
+      type: "thought.delta";
+      sessionId: string;
+      turnId: string;
+      utteranceId: string;
+      deltaText: string;
+      chunkIndex: number;
+    }
+  | {
+      type: "interaction.requested";
+      sessionId: string;
+      turnId: string;
+      interaction: PendingInteractionRecord;
+    }
+  | {
+      type: "interaction.resolved";
+      sessionId: string;
+      turnId: string;
+      interactionId: string;
+      status: "resolved" | "expired" | "cancelled";
+      response?: unknown;
+    }
+  | {
+      type: "failure.notice";
+      sessionId: string;
+      failure: FailureNotice;
+    }
   | { type: "utterance.begin"; sessionId: string; turnId: string; utteranceId: string }
   | {
       type: "utterance.finish" | "utterance.abort";
@@ -283,11 +412,13 @@ export type ServerEvent =
       stateVersion: number;
       mindState: MindState;
       workers: readonly ActiveActionRef[];
+      pendingInteractions?: readonly PendingInteractionRecord[];
       at: string;
     };
 
 export interface ChatMessage {
   id: string;
+  eventId?: string;
   role: "user" | "bot";
   text: string;
   streaming: boolean;
@@ -296,6 +427,8 @@ export interface ChatMessage {
   turnId?: string;
   utteranceId?: string;
   wasInterrupted?: boolean;
+  visibility?: MessageVisibility;
+  quarantineReason?: string;
   /** 本条回复消费的 Spark 产物地址（来自 BOT_SPOKE.artifactUrls）；图片直出，其余退化为链接。 */
   artifactUrl?: string;
   /** 本条回复的全部产物地址；artifactUrl 始终是其中第一个，兼容只读单值的旧渲染路径。 */

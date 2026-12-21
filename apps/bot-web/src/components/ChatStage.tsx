@@ -1,6 +1,7 @@
 import { PanelRight } from "lucide-react";
 import { useStore } from "../store";
 import { Composer } from "./Composer";
+import { InteractionCard } from "./InteractionCard";
 import { MessageList } from "./MessageList";
 
 interface ChatStageProps {
@@ -68,6 +69,7 @@ export function ChatStage({ inspectorOpen, onOpenInspector }: ChatStageProps) {
         )}
       </header>
       <MessageList />
+      <InteractionCard />
       <Composer />
     </main>
   );

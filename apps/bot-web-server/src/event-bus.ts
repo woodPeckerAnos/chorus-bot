@@ -1,6 +1,8 @@
 import type {
   DomainEvent,
+  FailureNotice,
   MindState,
+  PendingInteractionRecord,
   SpeechDeliveryResult,
   StanceFrame,
 } from "@chorus-bot/contracts";
@@ -16,6 +18,33 @@ export type ServerEvent =
       readonly utteranceId: string;
       readonly deltaText: string;
       readonly isFinal: boolean;
+    }
+  | {
+      readonly type: "thought.delta";
+      readonly sessionId: string;
+      readonly turnId: string;
+      readonly utteranceId: string;
+      readonly deltaText: string;
+      readonly chunkIndex: number;
+    }
+  | {
+      readonly type: "interaction.requested";
+      readonly sessionId: string;
+      readonly turnId: string;
+      readonly interaction: PendingInteractionRecord;
+    }
+  | {
+      readonly type: "interaction.resolved";
+      readonly sessionId: string;
+      readonly turnId: string;
+      readonly interactionId: string;
+      readonly status: "resolved" | "expired" | "cancelled";
+      readonly response?: unknown;
+    }
+  | {
+      readonly type: "failure.notice";
+      readonly sessionId: string;
+      readonly failure: FailureNotice;
     }
   | {
       readonly type: "utterance.begin";

@@ -171,6 +171,7 @@ describe("WebBot 作用域树", () => {
       "plugins",
       "speech",
       "sessions",
+      "extensions",
     ]);
     const sessions = tree.children.find((child) => child.name === "sessions");
     expect(sessions?.children.map((child) => child.name)).toEqual(["kernel", "ingress"]);

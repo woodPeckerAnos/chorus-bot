@@ -2,16 +2,18 @@ import { ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useStore } from "../store";
 import { EventLogPanel } from "./EventLogPanel";
+import { ExtensionsPanel } from "./ExtensionsPanel";
 import { MindStatePanel } from "./MindStatePanel";
 import { StanceLatencyBar } from "./StanceLatencyBar";
 import { WorkerList } from "./WorkerList";
 
-type Tab = "mindstate" | "workers" | "eventlog";
+type Tab = "mindstate" | "workers" | "eventlog" | "extensions";
 
 const TABS: readonly { id: Tab; label: string }[] = [
   { id: "mindstate", label: "MindState" },
   { id: "workers", label: "Workers" },
   { id: "eventlog", label: "EventLog" },
+  { id: "extensions", label: "Extensions" },
 ];
 
 interface InspectorProps {
@@ -93,7 +95,7 @@ export function Inspector({ standalone, expanded, onToggleExpand, onClose }: Ins
         </div>
       </header>
 
-      <nav className="grid h-[44px] shrink-0 grid-cols-3 border-b border-line">
+      <nav className="grid h-[44px] shrink-0 grid-cols-4 border-b border-line">
         {TABS.map((item) => {
           const active = tab === item.id;
           return (
@@ -101,7 +103,7 @@ export function Inspector({ standalone, expanded, onToggleExpand, onClose }: Ins
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`relative text-[13px] transition-colors ${
+              className={`relative text-[12px] transition-colors ${
                 active ? "font-semibold text-ink" : "font-medium text-tab-inactive hover:text-soft"
               }`}
             >
@@ -123,6 +125,7 @@ export function Inspector({ standalone, expanded, onToggleExpand, onClose }: Ins
         )}
         {tab === "workers" && <WorkerList />}
         {tab === "eventlog" && <EventLogPanel />}
+        {tab === "extensions" && <ExtensionsPanel />}
       </div>
     </aside>
   );

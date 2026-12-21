@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
+import type { ExtensionProcessSpec } from "@chorus-bot/kernel";
 import { Hono } from "hono";
 import { createWebBot } from "./app.js";
 import { formatErrorForConsole } from "./errors.js";
@@ -40,9 +41,45 @@ const reportError = (error: unknown): void => {
   console.error(`[后台错误] ${formatErrorForConsole(error)}`);
 };
 
+/** 发现已编译的 Ring 2/3 参考外层子进程入口（未编译时平滑跳过，不阻断核心启动）。 */
+function discoverBuiltExtensionSpecs(root: string): ExtensionProcessSpec[] {
+  const candidates = [
+    {
+      extensionId: "ingress-ux",
+      buildRef: "ingress-ux@1.0.0",
+      entry: "extensions/ingress-ux/dist/cli.js",
+    },
+    {
+      extensionId: "style-pipeline",
+      buildRef: "style-pipeline@1.0.0",
+      entry: "extensions/style-pipeline/dist/cli.js",
+    },
+    {
+      extensionId: "platform-render",
+      buildRef: "platform-render@1.0.0",
+      entry: "extensions/platform-render/dist/cli.js",
+    },
+  ];
+  return candidates
+    .map((item) => ({ ...item, absPath: resolve(root, item.entry) }))
+    .filter((item) => existsSync(item.absPath))
+    .map((item) => ({
+      extensionId: item.extensionId,
+      buildRef: item.buildRef,
+      command: process.execPath,
+      args: [item.absPath],
+      cwd: root,
+    }));
+}
+
 let bot: Awaited<ReturnType<typeof createWebBot>>;
 try {
-  bot = await createWebBot({ configDirectory, dataDirectory, onError: reportError });
+  bot = await createWebBot({
+    configDirectory,
+    dataDirectory,
+    extensionSpecs: discoverBuiltExtensionSpecs(repoRoot),
+    onError: reportError,
+  });
 } catch (error) {
   if (error instanceof LlmConfigError) {
     // 配置错误必须停在启动阶段：带着残缺路由继续跑只会把“配错了”伪装成“模型挂了”。

@@ -1,10 +1,13 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { StoreContext, type State, type Store } from "./store";
 import type {
   CapabilityInfo,
   ChatMessage,
   DomainEvent,
+  ExtensionsDebugSnapshot,
+  FailureNotice,
   MindState,
+  PendingInteractionRecord,
   SessionInfo,
   StanceFrame,
   TurnTelemetry,
@@ -141,6 +144,17 @@ const events: DomainEvent[] = [
 
 const messages: ChatMessage[] = [
   {
+    id: "u0-quarantined",
+    eventId: "evt_200",
+    role: "user",
+    text: "[Audit specimen] Earlier message blocked by upstream safety policy",
+    streaming: false,
+    at: Date.parse(at(10, 22, 10)),
+    turnId: "turn_203",
+    visibility: "quarantined",
+    quarantineReason: "INPUT_BLOCKED",
+  },
+  {
     id: "u1",
     role: "user",
     text: userText,
@@ -216,12 +230,129 @@ const capabilities: CapabilityInfo[] = [
   },
 ];
 
+const fixturePendingInteractions: PendingInteractionRecord[] = [
+  {
+    interactionId: "ix_publish_gold_brief",
+    sessionId: SESSION_ID,
+    turnId: TURN_ID,
+    status: "pending",
+    payload: {
+      interactionId: "ix_publish_gold_brief",
+      kind: "confirm",
+      title: "Publish Market Brief",
+      prompt:
+        "Send the synthesized gold market summary and golden rocket sketch to the digest feed?",
+      expiresAt: Date.now() + 180_000,
+    },
+    expiresAt: Date.now() + 180_000,
+    createdAt: Date.now() - 5_000,
+    updatedAt: Date.now() - 5_000,
+  },
+];
+
+const fixtureFailureNotice: FailureNotice = {
+  code: "INPUT_BLOCKED",
+  turnId: "turn_203",
+  retryable: false,
+  userHint: "上一条输入触发了上游安全策略，已自动隔离不再进入模型上下文。你可以换个说法重试。",
+  quarantinedNodeIds: ["evt_200"],
+};
+
+const fixtureExtensionsDebug: ExtensionsDebugSnapshot = {
+  extensions: [
+    {
+      extensionId: "ingress-ux",
+      buildRef: "ingress-ux@1.0.0",
+      lastKnownGoodRef: "ingress-ux@1.0.0",
+      bannedBuildRefs: [],
+      state: "CLOSED",
+      pid: 41021,
+      rssBytes: 42 * 1024 * 1024,
+      pendingCount: 0,
+      failureCount: 0,
+      totalCalls: 18,
+      failureRate: 0,
+      consecutiveFailures: 0,
+      consecutiveTimeouts: 0,
+      inCanary: false,
+      hooks: ["hook.preprocess_input"],
+    },
+    {
+      extensionId: "style-pipeline",
+      buildRef: "style-pipeline@1.0.0",
+      lastKnownGoodRef: "style-pipeline@1.0.0",
+      bannedBuildRefs: [],
+      state: "CLOSED",
+      pid: 41022,
+      rssBytes: 38 * 1024 * 1024,
+      pendingCount: 0,
+      failureCount: 1,
+      totalCalls: 18,
+      failureRate: 0.055,
+      consecutiveFailures: 0,
+      consecutiveTimeouts: 0,
+      inCanary: true,
+      canaryStartedAt: Date.now() - 45_000,
+      hooks: ["hook.decorate_prompt"],
+    },
+    {
+      extensionId: "platform-render",
+      buildRef: "platform-render@1.0.0",
+      lastKnownGoodRef: "platform-render@1.0.0",
+      bannedBuildRefs: ["platform-render@1.1.0-bad"],
+      state: "OPEN",
+      pid: 41023,
+      rssBytes: 46 * 1024 * 1024,
+      pendingCount: 0,
+      failureCount: 3,
+      totalCalls: 5,
+      failureRate: 0.6,
+      consecutiveFailures: 3,
+      consecutiveTimeouts: 0,
+      inCanary: false,
+      openUntil: Date.now() + 12_000,
+      lastError: "hook.render_egress washed non-empty input into empty output",
+      hooks: ["hook.render_egress"],
+    },
+  ],
+  cursors: [
+    {
+      consumerId: "web-ui",
+      lastAckedSeq: 204,
+      latestSeq: 204,
+      unackedCount: 0,
+      lagging: false,
+      updatedAt: Date.now() - 1_200,
+    },
+    {
+      consumerId: "im-bridge-plain",
+      lastAckedSeq: 148,
+      latestSeq: 204,
+      unackedCount: 56,
+      lagging: true,
+      updatedAt: Date.now() - 32_000,
+    },
+  ],
+  faultSnapshots: [],
+};
+
 const state: State = {
   sessions,
   activeSessionId: SESSION_ID,
   sseConnected: true,
   llmConfigured: true,
   messages,
+  thoughtsByTurn: {
+    [TURN_ID]: {
+      text: "1. Gold rally drivers need live verification via realtime_search.\n2. Dispatch creative_image_gen concurrently for the golden rocket sketch while bridging concisely.",
+      streaming: false,
+    },
+  },
+  pendingInteractions: fixturePendingInteractions,
+  failureNotices: [fixtureFailureNotice],
+  latestFailure: null,
+  extensionsDebug: fixtureExtensionsDebug,
+  draftPrefill: null,
   stanceByTurn: { [TURN_ID]: stance },
   latestStance: stance,
   telemetryByTurn: { [TURN_ID]: telemetry },
@@ -243,20 +374,38 @@ const state: State = {
 const noop = (): void => undefined;
 const noopAsync = async (): Promise<void> => undefined;
 
-const store: Store = {
-  state,
-  activate: noop,
-  createAndActivate: noopAsync,
-  send: noopAsync,
-  setCoalesceMs: noop,
-  bargeIn: noopAsync,
-  abortWorker: noopAsync,
-  reloadCapabilities: noopAsync,
-};
-
 export default function FixtureStoreProvider({ children }: { children: ReactNode }) {
+  const [fixtureState, setFixtureState] = useState<State>(state);
   useEffect(() => {
     document.title = "chorus-bot · Fixture preview (design reference state)";
   }, []);
+  const store: Store = {
+    state: fixtureState,
+    activate: noop,
+    createAndActivate: noopAsync,
+    send: noopAsync,
+    setCoalesceMs: noop,
+    bargeIn: noopAsync,
+    abortWorker: noopAsync,
+    reloadCapabilities: noopAsync,
+    resolveInteraction: async (interactionId) => {
+      setFixtureState((prev) => ({
+        ...prev,
+        pendingInteractions: prev.pendingInteractions.filter(
+          (item) => item.interactionId !== interactionId,
+        ),
+      }));
+    },
+    refreshExtensionsDebug: noopAsync,
+    dismissFailure: () => setFixtureState((prev) => ({ ...prev, latestFailure: null })),
+    clearDraftPrefill: () => setFixtureState((prev) => ({ ...prev, draftPrefill: null })),
+    rephraseLastMessage: () =>
+      setFixtureState((prev) => ({
+        ...prev,
+        latestFailure: null,
+        draftPrefill: userText,
+      })),
+    retryLastMessage: noopAsync,
+  };
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
 }

@@ -30,6 +30,12 @@ export interface Store {
   readonly bargeIn: () => Promise<void>;
   readonly abortWorker: (actionId: string) => Promise<void>;
   readonly reloadCapabilities: () => Promise<void>;
+  readonly resolveInteraction: (interactionId: string, response: unknown) => Promise<void>;
+  readonly refreshExtensionsDebug: () => Promise<void>;
+  readonly dismissFailure: () => void;
+  readonly clearDraftPrefill: () => void;
+  readonly rephraseLastMessage: () => void;
+  readonly retryLastMessage: () => Promise<void>;
 }
 
 export const StoreContext = createContext<Store | null>(null);
@@ -53,12 +59,18 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
 
   const fetchSnapshot = useCallback(async (sessionId: string) => {
-    const [mindState, eventsResult, workersResult] = await Promise.all([
+    const [mindState, eventsResult, workersResult, interactionsResult] = await Promise.all([
       api.fetchState(sessionId),
       api.fetchEvents(sessionId),
       api.fetchWorkers(sessionId),
+      api.fetchPendingInteractions(sessionId).catch(() => ({ interactions: [] })),
     ]);
-    return { mindState, events: eventsResult.events, workers: workersResult.workers };
+    return {
+      mindState,
+      events: eventsResult.events,
+      workers: workersResult.workers,
+      pendingInteractions: interactionsResult.interactions,
+    };
   }, []);
 
   const reportError = useCallback((error: unknown) => {
@@ -178,6 +190,41 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
     await api.abortWorker(actionId);
   }, []);
 
+  const resolveInteraction = useCallback(
+    async (interactionId: string, response: unknown) => {
+      const sessionId = state.activeSessionId;
+      if (sessionId === null) return;
+      await api.resolveInteraction(sessionId, interactionId, response);
+      dispatch({ type: "interaction.dismissed", interactionId });
+    },
+    [state.activeSessionId],
+  );
+
+  const refreshExtensionsDebug = useCallback(async () => {
+    const snapshot = await api.fetchExtensionsDebug();
+    dispatch({ type: "extensions.debug", snapshot });
+  }, []);
+
+  const dismissFailure = useCallback(() => {
+    dispatch({ type: "failure.dismiss" });
+  }, []);
+
+  const clearDraftPrefill = useCallback(() => {
+    dispatch({ type: "draft.prefill", text: null });
+  }, []);
+
+  const rephraseLastMessage = useCallback(() => {
+    const lastUser = state.messages.findLast((m) => m.role === "user");
+    dispatch({ type: "failure.dismiss" });
+    dispatch({ type: "draft.prefill", text: lastUser?.text ?? "" });
+  }, [state.messages]);
+
+  const retryLastMessage = useCallback(async () => {
+    const lastUser = state.messages.findLast((m) => m.role === "user");
+    if (lastUser === undefined) return;
+    await send(lastUser.text);
+  }, [send, state.messages]);
+
   const reloadCapabilities = useCallback(async () => {
     dispatch({ type: "capabilities.reload.start" });
     try {
@@ -225,6 +272,12 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
       bargeIn,
       abortWorker,
       reloadCapabilities,
+      resolveInteraction,
+      refreshExtensionsDebug,
+      dismissFailure,
+      clearDraftPrefill,
+      rephraseLastMessage,
+      retryLastMessage,
     }),
     [
       state,
@@ -235,6 +288,12 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
       bargeIn,
       abortWorker,
       reloadCapabilities,
+      resolveInteraction,
+      refreshExtensionsDebug,
+      dismissFailure,
+      clearDraftPrefill,
+      rephraseLastMessage,
+      retryLastMessage,
     ],
   );
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;

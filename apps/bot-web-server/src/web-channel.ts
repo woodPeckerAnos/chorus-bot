@@ -3,6 +3,7 @@ import {
   getCurrentTurnTrace,
   type ChannelGateway,
   type OutboundSpeechChunk,
+  type OutboundThoughtChunk,
   type SpeechDeliveryResult,
   type TurnLatencyTrace,
 } from "@chorus-bot/contracts";
@@ -88,6 +89,20 @@ export class WebChannelGateway implements ChannelGateway {
       utteranceId: chunk.utteranceId,
       deltaText: chunk.deltaText,
       isFinal: chunk.isFinal,
+    });
+  }
+
+  /** 热态思维链分轨推送：不落盘、不进入 OutputGuard，仅用于前端独立折叠思考流展示。 */
+  public async pushThoughtChunk(chunk: OutboundThoughtChunk): Promise<void> {
+    const utterance = this.#utterances.get(chunk.utteranceId);
+    if (utterance === undefined || utterance.interrupted || utterance.finished) return;
+    this.#bus.publish(utterance.sessionId, {
+      type: "thought.delta",
+      sessionId: utterance.sessionId,
+      turnId: chunk.turnId,
+      utteranceId: chunk.utteranceId,
+      deltaText: chunk.deltaText,
+      chunkIndex: chunk.chunkIndex,
     });
   }
 

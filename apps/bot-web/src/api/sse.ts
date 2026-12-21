@@ -7,6 +7,10 @@ export interface StreamHandlers {
 
 const EVENT_TYPES = [
   "speech.chunk",
+  "thought.delta",
+  "interaction.requested",
+  "interaction.resolved",
+  "failure.notice",
   "utterance.begin",
   "utterance.finish",
   "utterance.abort",

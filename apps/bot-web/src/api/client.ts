@@ -4,8 +4,10 @@ import type {
   CapabilityHealthState,
   CapabilityInfo,
   DomainEvent,
+  ExtensionsDebugSnapshot,
   LlmProfileInfo,
   MindState,
+  PendingInteractionRecord,
   SessionInfo,
   StanceFrame,
 } from "../types";
@@ -71,6 +73,30 @@ export function fetchEvents(sessionId: string): Promise<{ events: DomainEvent[] 
 
 export function fetchWorkers(sessionId: string): Promise<{ workers: ActiveActionRef[] }> {
   return request(`/api/sessions/${encodeURIComponent(sessionId)}/workers`);
+}
+
+export function fetchPendingInteractions(
+  sessionId: string,
+): Promise<{ interactions: PendingInteractionRecord[] }> {
+  return request(`/api/sessions/${encodeURIComponent(sessionId)}/interactions`);
+}
+
+export function resolveInteraction(
+  sessionId: string,
+  interactionId: string,
+  response: unknown,
+): Promise<{ ok: boolean; idempotent: boolean; status: string }> {
+  return request(
+    `/api/sessions/${encodeURIComponent(sessionId)}/interactions/${encodeURIComponent(interactionId)}/resolve`,
+    {
+      method: "POST",
+      body: JSON.stringify({ response }),
+    },
+  );
+}
+
+export function fetchExtensionsDebug(): Promise<ExtensionsDebugSnapshot> {
+  return request("/api/debug/extensions");
 }
 
 const HEALTH_STATES: readonly CapabilityHealthState[] = ["HEALTHY", "DEGRADED", "DISABLED"];

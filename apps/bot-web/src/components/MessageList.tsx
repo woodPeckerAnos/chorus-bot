@@ -1,7 +1,9 @@
+import { ShieldAlert } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useStore } from "../store";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { MicroLabels } from "./MicroLabels";
+import { ThoughtDisclosure } from "./ThoughtDisclosure";
 
 /** 气泡时间戳：10:24:15 AM */
 function formatClock(at: number | undefined): string | null {
@@ -47,9 +49,25 @@ export function MessageList() {
         {state.messages.map((message) => {
           if (message.role === "user") {
             const clock = formatClock(message.at);
+            const quarantined = message.visibility === "quarantined";
             return (
               <div key={message.id} className="flex justify-end">
-                <div className="max-w-[66%] rounded-bubble border border-line bg-user-bubble px-5 pb-3 pt-4">
+                <div
+                  className={`max-w-[66%] rounded-bubble border px-5 pb-3 pt-4 ${
+                    quarantined
+                      ? "border-gold-border bg-gold-bg/50 opacity-85"
+                      : "border-line bg-user-bubble"
+                  }`}
+                >
+                  {quarantined && (
+                    <div
+                      className="mb-1.5 inline-flex items-center gap-1 rounded-chip border border-gold-border bg-gold-bg px-2 py-0.5 text-[11px] font-medium text-gold-text"
+                      title={`隔离原因：${message.quarantineReason ?? "SAFETY_POLICY"}`}
+                    >
+                      <ShieldAlert size={12} strokeWidth={2} />
+                      已隔离（不再进入模型上下文）
+                    </div>
+                  )}
                   <p className="whitespace-pre-wrap text-[14px] leading-[1.6] text-ink">
                     {message.text}
                   </p>
@@ -62,6 +80,9 @@ export function MessageList() {
           }
           const paragraphs = message.text.split(/\n{2,}/);
           const empty = message.text.length === 0 && !message.streaming;
+          const quarantined = message.visibility === "quarantined";
+          const thought =
+            message.turnId === undefined ? undefined : state.thoughtsByTurn[message.turnId];
           // 空气泡的成因优先显示后端推来的真实失败原因，而不是误导性的 truncated。
           const failure =
             message.turnId === undefined
@@ -69,6 +90,10 @@ export function MessageList() {
               : state.turnErrors.find(
                   (error) => error.turnId === message.turnId && error.stage === "speech",
                 );
+          const taxonomyNotice =
+            message.turnId === undefined
+              ? undefined
+              : state.failureNotices.find((notice) => notice.turnId === message.turnId);
           return (
             <div key={message.id} className="flex items-start gap-3">
               <img
@@ -77,9 +102,27 @@ export function MessageList() {
                 className="mt-1 h-8 w-8 shrink-0 object-contain"
               />
               <div className="flex min-w-0 max-w-[74%] flex-col items-start">
-                <div className="rounded-bubble border border-line-card bg-surface px-[22px] py-[18px] text-[14px] leading-[1.6] text-ink shadow-bubble">
+                {thought !== undefined && (
+                  <ThoughtDisclosure text={thought.text} streaming={thought.streaming} />
+                )}
+                <div
+                  className={`rounded-bubble border px-[22px] py-[18px] text-[14px] leading-[1.6] text-ink shadow-bubble ${
+                    quarantined ? "border-gold-border bg-gold-bg/40" : "border-line-card bg-surface"
+                  }`}
+                >
+                  {quarantined && (
+                    <div
+                      className="mb-2 inline-flex items-center gap-1 rounded-chip border border-gold-border bg-gold-bg px-2 py-0.5 text-[11px] font-medium text-gold-text"
+                      title={`隔离原因：${message.quarantineReason ?? "OUTPUT_BLOCKED"}`}
+                    >
+                      <ShieldAlert size={12} strokeWidth={2} />
+                      已触发安全策略隔离（半截内容未写入对话上下文）
+                    </div>
+                  )}
                   {empty ? (
-                    failure !== undefined ? (
+                    taxonomyNotice !== undefined ? (
+                      <p className="text-[13px] text-soft">{taxonomyNotice.userHint}</p>
+                    ) : failure !== undefined ? (
                       <div className="text-terra-text">
                         <p className="font-medium">Reply failed: {failure.message}</p>
                         {failure.detail !== undefined && (

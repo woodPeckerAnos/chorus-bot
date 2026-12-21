@@ -211,6 +211,101 @@ export function createHttpApp(bot: WebBot): Hono {
   // 只读诊断：作用域树的元信息（存活子域、清理项与定时器标签），绝不含密钥。
   app.get("/api/debug/scopes", (c) => c.json(bot.rootScope.snapshot()));
 
+  // 外层扩展进程熔断状态、RSS、失败率与 consumer_cursors 实时进度诊断。
+  app.get("/api/debug/extensions", (c) =>
+    c.json(
+      bot.extensionsDebugSnapshot?.() ?? {
+        extensions: [],
+        cursors: [],
+        faultSnapshots: [],
+      },
+    ),
+  );
+
+  app.get("/api/sessions/:id/interactions", (c) =>
+    c.json({
+      interactions: bot.interactions?.listPending(c.req.param("id")) ?? [],
+    }),
+  );
+
+  app.post("/api/sessions/:id/interactions", async (c) => {
+    if (bot.interactions === undefined) {
+      return c.json({ error: "interactions manager unavailable" }, 503);
+    }
+    const sessionId = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      turnId?: unknown;
+      kind?: unknown;
+      title?: unknown;
+      prompt?: unknown;
+      options?: unknown;
+      schema?: unknown;
+      ttlMs?: unknown;
+    };
+    const kind =
+      body.kind === "confirm" || body.kind === "select" || body.kind === "form"
+        ? body.kind
+        : "confirm";
+    const title =
+      typeof body.title === "string" && body.title.trim().length > 0 ? body.title : "确认操作";
+    const prompt =
+      typeof body.prompt === "string" && body.prompt.trim().length > 0
+        ? body.prompt
+        : "请确认是否继续";
+    const turnId =
+      typeof body.turnId === "string" && body.turnId.length > 0 ? body.turnId : randomUUID();
+    const ttlMs =
+      typeof body.ttlMs === "number" && Number.isFinite(body.ttlMs) && body.ttlMs > 0
+        ? body.ttlMs
+        : 120_000;
+    const { record } = bot.interactions.requestInteraction({
+      sessionId,
+      turnId,
+      kind,
+      title,
+      prompt,
+      ...(Array.isArray(body.options) ? { options: body.options } : {}),
+      ...(typeof body.schema === "object" && body.schema !== null && !Array.isArray(body.schema)
+        ? { schema: body.schema as Record<string, unknown> }
+        : {}),
+      expiresAt: Date.now() + ttlMs,
+    });
+    bot.bus.publish(sessionId, {
+      type: "interaction.requested",
+      sessionId,
+      turnId,
+      interaction: record,
+    });
+    return c.json({ interaction: record }, 201);
+  });
+
+  app.post("/api/sessions/:id/interactions/:interactionId/resolve", async (c) => {
+    if (bot.interactions === undefined) {
+      return c.json({ error: "interactions manager unavailable" }, 503);
+    }
+    const sessionId = c.req.param("id");
+    const interactionId = c.req.param("interactionId");
+    const body = (await c.req.json().catch(() => ({}))) as { response?: unknown };
+    const outcome = await bot.interactions.resolveInteraction({
+      sessionId,
+      interactionId,
+      response: body.response ?? null,
+    });
+    if (outcome.status === "not_found") {
+      return c.json({ error: "强交互不存在", status: outcome.status }, 404);
+    }
+    if (outcome.record !== undefined && !outcome.idempotent) {
+      bot.bus.publish(sessionId, {
+        type: "interaction.resolved",
+        sessionId,
+        turnId: outcome.record.turnId,
+        interactionId,
+        status: outcome.status,
+        ...(outcome.status === "resolved" ? { response: body.response ?? null } : {}),
+      });
+    }
+    return c.json(outcome, outcome.ok ? 200 : 409);
+  });
   app.get("/api/stream", (c) => {
     const sessionId = c.req.query("sessionId") ?? "web-dev";
     bot.sessions.ensure(sessionId);
@@ -256,6 +351,7 @@ export function createHttpApp(bot: WebBot): Hono {
             stateVersion: mindState.stateVersion,
             mindState,
             workers: bot.workers.listActiveActions(sessionId),
+            pendingInteractions: bot.interactions?.listPending(sessionId) ?? [],
             at: new Date().toISOString(),
           }),
         });

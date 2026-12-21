@@ -6,9 +6,13 @@ import type { DomainEvent } from "../types";
 function eventDot(event: DomainEvent): string {
   switch (event.type) {
     case "USER_SPOKE":
-      return "bg-sage";
+      return event.visibility === "quarantined" ? "bg-gold" : "bg-sage";
     case "BOT_SPOKE":
-      return event.wasInterrupted ? "bg-terra" : "bg-sage";
+      return event.visibility === "quarantined"
+        ? "bg-gold"
+        : event.wasInterrupted
+          ? "bg-terra"
+          : "bg-sage";
     case "STANCE_ISSUED":
       return "bg-aegean";
     case "WORKER_UPDATE":
@@ -20,6 +24,10 @@ function eventDot(event: DomainEvent): string {
       return event.state === "idle" ? "bg-track-muted" : "bg-gold";
     case "TURN_SETTLED":
       return event.reason === "COMPLETED" ? "bg-sage" : "bg-terra";
+    case "FAILURE_NOTICE":
+      return event.code === "INPUT_BLOCKED" || event.code === "OUTPUT_BLOCKED"
+        ? "bg-gold"
+        : "bg-terra";
   }
 }
 
@@ -58,6 +66,11 @@ function eventDetail(event: DomainEvent): { detail: string; full: string } {
       return {
         detail: `${shortId(event.turnId)} · ${event.reason}`,
         full: `reentries=${event.reentryCount}; recallHops=${event.recallHopCount}; utterances=${event.utterCount}; mind=${event.mindVersion}/${event.lastSpokenMindVersion}`,
+      };
+    case "FAILURE_NOTICE":
+      return {
+        detail: `${shortId(event.turnId)} · ${event.code}`,
+        full: event.userHint,
       };
   }
 }

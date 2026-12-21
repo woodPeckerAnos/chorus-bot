@@ -5,7 +5,10 @@ import type {
   CapabilityInfo,
   ChatMessage,
   DomainEvent,
+  ExtensionsDebugSnapshot,
+  FailureNotice,
   MindState,
+  PendingInteractionRecord,
   ServerEvent,
   SessionInfo,
   StanceFrame,
@@ -22,6 +25,19 @@ export interface State {
   readonly sseConnected: boolean;
   readonly llmConfigured: boolean | null;
   readonly messages: readonly ChatMessage[];
+  /** 热态思维链分轨缓冲（turnId -> 文本与流式态）；不落盘、默认折叠。 */
+  readonly thoughtsByTurn: Readonly<
+    Record<string, { readonly text: string; readonly streaming: boolean }>
+  >;
+  /** 挂起中的强交互队列（confirm / select / form），供主舞台顶层/吸顶卡片渲染。 */
+  readonly pendingInteractions: readonly PendingInteractionRecord[];
+  /** 结构化失败通知（FailureTaxonomy）记录与最近一条待展示提示。 */
+  readonly failureNotices: readonly FailureNotice[];
+  readonly latestFailure: FailureNotice | null;
+  /** /api/debug/extensions 快照（外层子进程熔断态、RSS、失败率与 consumer_cursors）。 */
+  readonly extensionsDebug: ExtensionsDebugSnapshot | null;
+  /** “换个说法重试”回填草稿提示；Composer 消费后清除。 */
+  readonly draftPrefill: string | null;
   readonly stanceByTurn: Readonly<Record<string, StanceFrame>>;
   readonly latestStance: StanceFrame | null;
   readonly telemetryByTurn: Readonly<Record<string, TurnTelemetry>>;
@@ -51,6 +67,12 @@ export const initialState: State = {
   sseConnected: false,
   llmConfigured: null,
   messages: [],
+  thoughtsByTurn: {},
+  pendingInteractions: [],
+  failureNotices: [],
+  latestFailure: null,
+  extensionsDebug: null,
+  draftPrefill: null,
   stanceByTurn: {},
   latestStance: null,
   telemetryByTurn: {},
@@ -82,6 +104,7 @@ export type Action =
       mindState: MindState;
       events: readonly DomainEvent[];
       workers: readonly ActiveActionRef[];
+      pendingInteractions?: readonly PendingInteractionRecord[];
     }
   | { type: "sse"; connected: boolean }
   | {
@@ -90,8 +113,13 @@ export type Action =
       mindState: MindState;
       events: readonly DomainEvent[];
       workers: readonly ActiveActionRef[];
+      pendingInteractions?: readonly PendingInteractionRecord[];
     }
   | { type: "server-event"; event: ServerEvent }
+  | { type: "interaction.dismissed"; interactionId: string }
+  | { type: "extensions.debug"; snapshot: ExtensionsDebugSnapshot }
+  | { type: "failure.dismiss" }
+  | { type: "draft.prefill"; text: string | null }
   | { type: "send.start"; text: string }
   | { type: "send.settled" }
   | { type: "send.error"; message: string }
@@ -150,23 +178,33 @@ function messagesFromEvents(
     if (event.type === "USER_SPOKE") {
       messages.push({
         id: `u:${event.turnId}:${event.seqId ?? messages.length}`,
+        eventId: event.eventId,
         role: "user",
         text: event.text,
         streaming: false,
         at: Date.parse(event.timestamp),
         turnId: event.turnId,
+        ...(event.visibility === undefined ? {} : { visibility: event.visibility }),
+        ...(event.quarantineReason === undefined
+          ? {}
+          : { quarantineReason: event.quarantineReason }),
       });
     } else if (event.type === "BOT_SPOKE") {
       // 事件自带的 artifactUrls 优先；旧历史事件才回退到 consumedSparkIds 推导。
       const artifactUrls = artifactUrlsForEvent(event, sparkArtifactUrls);
       messages.push({
         id: `b:${event.turnId}:${event.seqId ?? messages.length}`,
+        eventId: event.eventId,
         role: "bot",
         text: event.actualSpokenText,
         streaming: false,
         at: Date.parse(event.timestamp),
         turnId: event.turnId,
         wasInterrupted: event.wasInterrupted,
+        ...(event.visibility === undefined ? {} : { visibility: event.visibility }),
+        ...(event.quarantineReason === undefined
+          ? {}
+          : { quarantineReason: event.quarantineReason }),
         ...(artifactUrls.length === 0
           ? {}
           : {
@@ -177,6 +215,26 @@ function messagesFromEvents(
     }
   }
   return messages;
+}
+
+/** 按 FailureNotice 的 quarantinedNodeIds / turnId 实时标记气泡隔离状态。 */
+function applyQuarantineToMessages(
+  messages: readonly ChatMessage[],
+  failure: FailureNotice,
+): readonly ChatMessage[] {
+  const nodeIds = new Set(failure.quarantinedNodeIds ?? []);
+  if (nodeIds.size === 0 && failure.code !== "INPUT_BLOCKED" && failure.code !== "OUTPUT_BLOCKED") {
+    return messages;
+  }
+  return messages.map((msg) => {
+    const matchedById = msg.eventId !== undefined && nodeIds.has(msg.eventId);
+    const matchedByTurn =
+      msg.turnId === failure.turnId &&
+      ((failure.code === "INPUT_BLOCKED" && msg.role === "user") ||
+        (failure.code === "OUTPUT_BLOCKED" && msg.role === "bot"));
+    if (!matchedById && !matchedByTurn) return msg;
+    return { ...msg, visibility: "quarantined", quarantineReason: failure.code };
+  });
 }
 
 /** 重连对齐：EventLog 重建的消息为准，尚未落库的乐观用户消息保留。 */
@@ -265,8 +323,47 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
           event.deltaText,
         ),
       };
+    case "thought.delta": {
+      const prev = state.thoughtsByTurn[event.turnId];
+      return {
+        ...state,
+        thoughtsByTurn: {
+          ...state.thoughtsByTurn,
+          [event.turnId]: {
+            text: (prev?.text ?? "") + event.deltaText,
+            streaming: true,
+          },
+        },
+      };
+    }
+    case "interaction.requested": {
+      const exists = state.pendingInteractions.some(
+        (item) => item.interactionId === event.interaction.interactionId,
+      );
+      return {
+        ...state,
+        pendingInteractions: exists
+          ? state.pendingInteractions
+          : [...state.pendingInteractions, event.interaction],
+      };
+    }
+    case "interaction.resolved":
+      return {
+        ...state,
+        pendingInteractions: state.pendingInteractions.filter(
+          (item) => item.interactionId !== event.interactionId,
+        ),
+      };
+    case "failure.notice":
+      return {
+        ...state,
+        messages: applyQuarantineToMessages(state.messages, event.failure),
+        failureNotices: [...state.failureNotices, event.failure].slice(-MAX_TURN_ERRORS),
+        latestFailure: event.failure,
+      };
     case "utterance.finish":
-    case "utterance.abort":
+    case "utterance.abort": {
+      const existingThought = state.thoughtsByTurn[event.result.turnId];
       return {
         ...state,
         messages: settleBot(
@@ -276,7 +373,16 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
           event.result.actualSpokenText,
           event.result.wasInterrupted,
         ),
+        ...(existingThought === undefined
+          ? {}
+          : {
+              thoughtsByTurn: {
+                ...state.thoughtsByTurn,
+                [event.result.turnId]: { ...existingThought, streaming: false },
+              },
+            }),
       };
+    }
     case "turn.telemetry":
       return {
         ...state,
@@ -307,14 +413,35 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
       return { ...state, workers: event.workers };
     case "event.appended": {
       let messages = state.messages;
+      let failureNotices = state.failureNotices;
+      let latestFailure = state.latestFailure;
       const appended = event.event;
       if (appended.type === "BOT_SPOKE") {
         const artifactUrls = artifactUrlsForEvent(appended, state.sparkArtifactUrls);
         if (artifactUrls.length > 0) {
           messages = attachArtifacts(messages, appended.turnId, artifactUrls);
         }
+      } else if (appended.type === "FAILURE_NOTICE") {
+        const notice: FailureNotice = {
+          code: appended.code,
+          turnId: appended.turnId,
+          retryable: appended.retryable,
+          userHint: appended.userHint,
+          ...(appended.quarantinedNodeIds === undefined
+            ? {}
+            : { quarantinedNodeIds: appended.quarantinedNodeIds }),
+        };
+        messages = applyQuarantineToMessages(messages, notice);
+        failureNotices = [...failureNotices, notice].slice(-MAX_TURN_ERRORS);
+        latestFailure = notice;
       }
-      return { ...state, messages, events: [...state.events, appended].slice(-MAX_EVENTS) };
+      return {
+        ...state,
+        messages,
+        failureNotices,
+        latestFailure,
+        events: [...state.events, appended].slice(-MAX_EVENTS),
+      };
     }
     case "snapshot": {
       if (event.sessionId !== state.activeSessionId) return state;
@@ -325,6 +452,9 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
         ...state,
         mindState: event.mindState,
         workers: event.workers,
+        ...(event.pendingInteractions === undefined
+          ? {}
+          : { pendingInteractions: event.pendingInteractions }),
         sparkArtifactUrls: collectSparkArtifacts(event.mindState, state.sparkArtifactUrls),
       };
     }
@@ -353,10 +483,27 @@ export function reducer(state: State, action: Action): State {
     case "activated": {
       // 切换会话：Spark 登记表随之清空，只保留新会话 MindState 里可见的产物。
       const sparkArtifactUrls = collectSparkArtifacts(action.mindState, {});
+      const notices: FailureNotice[] = action.events
+        .filter(
+          (e): e is Extract<DomainEvent, { type: "FAILURE_NOTICE" }> => e.type === "FAILURE_NOTICE",
+        )
+        .map((e) => ({
+          code: e.code,
+          turnId: e.turnId,
+          retryable: e.retryable,
+          userHint: e.userHint,
+          ...(e.quarantinedNodeIds === undefined
+            ? {}
+            : { quarantinedNodeIds: e.quarantinedNodeIds }),
+        }));
       return {
         ...state,
         activeSessionId: action.sessionId,
         messages: messagesFromEvents(action.events, sparkArtifactUrls),
+        thoughtsByTurn: {},
+        pendingInteractions: action.pendingInteractions ?? [],
+        failureNotices: notices.slice(-MAX_TURN_ERRORS),
+        latestFailure: null,
         mindState: action.mindState,
         events: action.events.slice(-MAX_EVENTS),
         workers: action.workers,
@@ -378,6 +525,9 @@ export function reducer(state: State, action: Action): State {
           messagesFromEvents(action.events, sparkArtifactUrls),
           state.messages,
         ),
+        ...(action.pendingInteractions === undefined
+          ? {}
+          : { pendingInteractions: action.pendingInteractions }),
         mindState: action.mindState,
         events: action.events.slice(-MAX_EVENTS),
         workers: action.workers,
@@ -386,12 +536,27 @@ export function reducer(state: State, action: Action): State {
     }
     case "server-event":
       return reduceServerEvent(state, action.event);
+    case "interaction.dismissed":
+      return {
+        ...state,
+        pendingInteractions: state.pendingInteractions.filter(
+          (item) => item.interactionId !== action.interactionId,
+        ),
+      };
+    case "extensions.debug":
+      return { ...state, extensionsDebug: action.snapshot };
+    case "failure.dismiss":
+      return { ...state, latestFailure: null, turnError: null };
+    case "draft.prefill":
+      return { ...state, draftPrefill: action.text };
     case "send.start":
       return {
         ...state,
         sending: true,
         sendError: null,
         turnError: null,
+        latestFailure: null,
+        draftPrefill: null,
         messages: [
           ...state.messages,
           {

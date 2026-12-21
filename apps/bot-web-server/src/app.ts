@@ -6,7 +6,6 @@ import {
   DefaultWorkerPool,
   LocalTsExecutor,
   McpClientPool,
-  type CapabilityRegistry,
   type CapabilityRegistryOptions,
   type DefaultWorkerPoolOptions,
   type McpClientPoolOptions,
@@ -16,7 +15,6 @@ import {
 import {
   EffectScope,
   getCurrentTurnTrace,
-  type CapabilitiesStatusSummary,
   type CognitiveSidecar,
   type DomainEvent,
   type MindState,
@@ -26,9 +24,7 @@ import {
   DefaultSlowOrchestrator,
   DefaultTurnDecisionGate,
   type KernelEventSink,
-  type SilentKernel,
 } from "@chorus-bot/kernel";
-import type { LlmClient } from "@chorus-bot/llm";
 import { EmotionSidecar } from "@chorus-bot/plugin-emotion";
 import {
   MEMORY_RECALL_CAP_ID,
@@ -38,36 +34,26 @@ import {
   MemoryRecallProjector,
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
-import {
-  DefaultSpeechRunner,
-  LlmTalker,
-  type DefaultSpeechGateOptions,
-  type SpeechGate,
-} from "@chorus-bot/speech";
+import { DefaultSpeechRunner, LlmTalker, type DefaultSpeechGateOptions } from "@chorus-bot/speech";
 import {
   LocalArtifactStore,
   openChorusDatabase,
   SqliteEventLog,
   SqliteMindStateStore,
   SqliteSessionRegistry,
-  type ArtifactStore,
   type EventLogStore,
   type MindStateStore,
-  type SessionRegistry,
 } from "@chorus-bot/store";
+import { logCapabilityHealth, type WebBot, type WebBotOptions, type WebLlm } from "./app-types.js";
 import { EventBus } from "./event-bus.js";
 import { describeError, formatErrorForConsole } from "./errors.js";
+import { createWebGatewayRuntime } from "./gateway-runtime.js";
 import { WebIngress } from "./ingress.js";
-import { ReloadableModelRouter, type LlmStatus, type ReloadOutcome } from "./reloadable-router.js";
+import { ReloadableModelRouter } from "./reloadable-router.js";
 import { TelemetryRecorder } from "./telemetry.js";
 import { WebChannelGateway } from "./web-channel.js";
 
-/** 组合根对外暴露的 LLM：可观测状态、可热重载、可释放。 */
-export interface WebLlm extends LlmClient {
-  status(): LlmStatus;
-  reload(): Promise<ReloadOutcome>;
-  dispose(): void;
-}
+export type { WebBot, WebBotOptions, WebLlm } from "./app-types.js";
 
 /**
  * 协作者的可选 parentScope 契约（capabilities / speech 包）。
@@ -77,93 +63,11 @@ export interface WebLlm extends LlmClient {
  */
 type WithParentScope<T> = T & { readonly parentScope?: EffectScope };
 
-export interface WebBotOptions {
-  readonly configDirectory: string;
-  readonly dataDirectory: string;
-  readonly onError?: (error: unknown) => void;
-  /** 是否监听 config/models.yaml 并热重载路由；默认 true。 */
-  readonly watchModels?: boolean;
-  /** 覆盖能力清单路径；默认 `${configDirectory}/capabilities.yaml`。 */
-  readonly capabilitiesPath?: string;
-  /** 启动时并发探活外部 MCP；默认 true。 */
-  readonly probeCapabilities?: boolean;
-  /** idleTick 周期；默认 1000ms，传 0 表示不启动定时器（测试手动驱动 runIdleTick）。 */
-  readonly idleTickIntervalMs?: number;
-  /** 输入聚合窗默认值；默认 900ms。 */
-  readonly defaultCoalesceMs?: number;
-  /** 渠道冷场阈值；默认 15000ms。 */
-  readonly idlePushThresholdMs?: number;
-  /** `${ENV_VAR}` 解析用的环境；默认 process.env。 */
-  readonly env?: NodeJS.ProcessEnv;
-  /** 注入 LLM（测试用）；未注入时从 config/models.yaml fail-fast 加载。 */
-  readonly llm?: WebLlm;
-}
-
-export interface WebBot {
-  readonly llm: WebLlm;
-  readonly sessions: SessionRegistry;
-  readonly mindStates: MindStateStore;
-  readonly eventLog: EventLogStore;
-  readonly workers: WorkerPool;
-  readonly kernel: SilentKernel;
-  readonly gate: SpeechGate;
-  readonly registry: CapabilityRegistry;
-  readonly bus: EventBus;
-  /** 进程根作用域；停机与诊断（/api/debug/scopes）的唯一入口。 */
-  readonly rootScope: EffectScope;
-  /** 会话域：输入聚合窗定时器与每条 SSE 长连接都挂在这里。 */
-  readonly sessionsScope: EffectScope;
-
-  readonly artifacts: ArtifactStore & {
-    read(artifactId: string): Promise<{
-      readonly bytes: Uint8Array;
-      readonly mimeType: string;
-    } | null>;
-  };
-  readonly ingress: {
-    readonly defaultCoalesceMs: number;
-    enqueue(params: {
-      readonly sessionId: string;
-      readonly text: string;
-      readonly modality: "text";
-      readonly coalesceMs: number;
-    }): { readonly messageId: string };
-  };
-  capabilitiesStatus(): CapabilitiesStatusSummary;
-  reloadCapabilities(): Promise<{
-    readonly ok: boolean;
-    readonly changed?: boolean;
-    readonly error?: string;
-  }>;
-  /** 立即驱动一次冷场心跳（定时器之外的手动入口，测试与运维用）。 */
-  runIdleTick(): Promise<void>;
-  /** 幂等停机：销毁根作用域，由 LIFO 决定停定时器、取消 Worker、关 MCP、关 SQLite 的顺序。 */
-  close(): Promise<void>;
-}
-
 const DEFAULT_SESSION_ID = "web-dev";
 const PREFETCH_BUDGET_MS = 80;
 const DEFAULT_IDLE_TICK_MS = 1_000;
 /** 无 SSE 订阅且超过该窗口没有活动的会话不再参与冷场心跳。 */
 const ACTIVE_SESSION_WINDOW_MS = 10 * 60 * 1_000;
-
-function logCapabilityHealth(summary: CapabilitiesStatusSummary): void {
-  console.log(
-    `[mcp] 能力探活：HEALTHY ${summary.healthy} / DEGRADED ${summary.degraded}` +
-      ` / DISABLED ${summary.disabled}（共 ${summary.total}）`,
-  );
-  for (const item of summary.items) {
-    const mark = item.state === "HEALTHY" ? "✓" : item.state === "DEGRADED" ? "✗" : "–";
-    const tools = item.state === "HEALTHY" ? ` tools: ${item.exposedTools.join(", ")}` : "";
-    const missing =
-      item.missingEnvVars.length > 0 ? ` 缺少环境变量: ${item.missingEnvVars.join(", ")}` : "";
-    const reason = item.error === undefined ? "" : ` 原因: ${item.error}`;
-    // 只打印变量名与脱敏后的原因摘要；密钥值永远不会出现在这里。
-    console.log(
-      `  ${mark} ${item.capId} (${item.transportType}) ${item.state}${tools}${missing}${reason}`,
-    );
-  }
-}
 
 /**
  * Web 调试台的组合根。
@@ -388,7 +292,17 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       },
       listRecentTurns: (sessionId, limit) => innerEventLog.listRecentTurns(sessionId, limit),
       replay: (sessionId, fromSeqId) => innerEventLog.replay(sessionId, fromSeqId),
+      quarantineTurn: (params) => innerEventLog.quarantineTurn(params),
     };
+
+    const gatewayRuntime = await createWebGatewayRuntime({
+      database,
+      eventLog,
+      rootScope,
+      dataDirectory: options.dataDirectory,
+      ...(options.extensionSpecs === undefined ? {} : { extensionSpecs: options.extensionSpecs }),
+      onError: reportError,
+    });
 
     // MindState 包装：任何权威更新（含侧车补丁、Spark 消费）都实时投影到前端。
     const innerMindStates = new SqliteMindStateStore(database);
@@ -449,6 +363,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       mindStates,
       registry,
       orchestrator,
+      egressStream: gatewayRuntime.egressStream,
       decisionGate: new DefaultTurnDecisionGate(llm, {
         onFallback: (error) => {
           const trace = getCurrentTurnTrace();
@@ -476,6 +391,29 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       onBotSpoke: (delivery) => {
         sessions.touch(delivery.sessionId);
         return kernel.handleBotSpoke(delivery);
+      },
+      onTurnFailure: async (failure) => {
+        const quarantinedNodeIds =
+          (await kernel.handleTurnFailure?.({
+            sessionId: failure.sessionId,
+            turnId: failure.turnId,
+            code: failure.code,
+            retryable: failure.retryable,
+            userHint: failure.userHint,
+          })) ?? [];
+        bus.publish(failure.sessionId, {
+          type: "failure.notice",
+          sessionId: failure.sessionId,
+          failure: {
+            code: failure.code,
+            turnId: failure.turnId,
+            retryable: failure.retryable,
+            userHint: failure.userHint,
+            ...(quarantinedNodeIds.length === 0
+              ? {}
+              : { quarantinedNodeIds: [...quarantinedNodeIds] }),
+          },
+        });
       },
       onError: (error, context) => {
         if (context?.turnId === undefined) {
@@ -571,6 +509,10 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       ingress,
       rootScope,
       sessionsScope,
+      egressStream: gatewayRuntime.egressStream,
+      interactions: gatewayRuntime.interactions,
+      extensions: gatewayRuntime.extensions,
+      extensionsDebugSnapshot: gatewayRuntime.debugSnapshot,
       capabilitiesStatus: () => registry.status(),
       reloadCapabilities: async () => {
         const outcome = await registry.reloadFromYaml(capabilitiesPath);

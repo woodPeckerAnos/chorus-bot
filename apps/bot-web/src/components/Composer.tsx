@@ -1,6 +1,7 @@
-import { Mic, Paperclip, Send, Square, Timer } from "lucide-react";
-import { useState } from "react";
+import { Mic, Paperclip, RotateCcw, Send, ShieldAlert, Square, Timer, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
+import type { FailureTaxonomy } from "../types";
 
 /** 聚合窗快捷档位：0ms = 每条消息独立成 Turn；900ms = 相邻消息合并（服务端默认）。 */
 const COALESCE_OPTIONS = [
@@ -14,15 +15,40 @@ const TURN_ERROR_TITLE = {
   ingress: "Turn dispatch failed",
 } as const;
 
+const FAILURE_TAXONOMY_LABEL: Record<FailureTaxonomy, string> = {
+  INPUT_BLOCKED: "输入触发内容安全策略",
+  OUTPUT_BLOCKED: "回复触发内容安全策略",
+  UPSTREAM_TRANSIENT: "上游服务暂不可用",
+  TOOL_OR_SCHEMA_FAIL: "工具或数据格式校验失败",
+};
+
 /** 底部悬浮胶囊输入区：Mic / 聚合窗开关 / 附件 / 发送（圆角方块），流式期间可一键打断。 */
 export function Composer() {
-  const { state, send, setCoalesceMs, bargeIn } = useStore();
+  const {
+    state,
+    send,
+    setCoalesceMs,
+    bargeIn,
+    dismissFailure,
+    clearDraftPrefill,
+    rephraseLastMessage,
+    retryLastMessage,
+  } = useStore();
   const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
   const anyStreaming = state.messages.some((m) => m.streaming);
   const disabled = state.activeSessionId === null || state.sending;
   const turnError = state.turnError;
+  const failureNotice = state.latestFailure;
   // step0 只是降级、本轮仍会回复（暖金提示）；speech / ingress 都是本轮没有真实回复（陶土红）。
   const turnFailed = turnError !== null && turnError.stage !== "step0";
+
+  useEffect(() => {
+    if (state.draftPrefill === null) return;
+    setDraft(state.draftPrefill);
+    clearDraftPrefill();
+    inputRef.current?.focus();
+  }, [state.draftPrefill, clearDraftPrefill]);
 
   const submit = () => {
     const text = draft.trim();
@@ -38,7 +64,52 @@ export function Composer() {
           {state.sendError}
         </div>
       )}
-      {turnError !== null && (
+      {failureNotice !== null && (
+        <div
+          className={`mx-auto mb-2 flex max-w-[660px] items-start gap-2.5 rounded-card border px-3.5 py-2.5 text-[12px] ${
+            failureNotice.code === "INPUT_BLOCKED" || failureNotice.code === "OUTPUT_BLOCKED"
+              ? "border-gold-border bg-gold-bg text-gold-text"
+              : "border-terra-border bg-terra-bg text-terra-text"
+          }`}
+        >
+          <ShieldAlert size={15} strokeWidth={2} className="mt-0.5 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold">
+              {FAILURE_TAXONOMY_LABEL[failureNotice.code]}（{failureNotice.code}）
+            </p>
+            <p className="mt-0.5 leading-[1.45] opacity-90">{failureNotice.userHint}</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {failureNotice.retryable ? (
+              <button
+                type="button"
+                onClick={() => void retryLastMessage()}
+                className="inline-flex items-center gap-1 rounded-chip border border-current/25 bg-surface/80 px-2.5 py-1 text-[11px] font-medium transition-colors hover:bg-surface"
+              >
+                <RotateCcw size={11} strokeWidth={2} />
+                一键重试
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={rephraseLastMessage}
+                className="rounded-chip border border-current/25 bg-surface/80 px-2.5 py-1 text-[11px] font-medium transition-colors hover:bg-surface"
+              >
+                换个说法重试
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={dismissFailure}
+              aria-label="关闭失败提示"
+              className="rounded p-1 opacity-70 transition-opacity hover:opacity-100"
+            >
+              <X size={13} strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+      )}
+      {failureNotice === null && turnError !== null && (
         <div
           className={`mx-auto mb-2 max-w-[660px] rounded-card border px-3 py-2 text-[12px] ${
             turnFailed
@@ -59,6 +130,7 @@ export function Composer() {
       <div className="mx-auto flex h-[52px] max-w-[660px] items-center gap-2.5 rounded-full border border-line-input bg-surface py-[6px] pl-4 pr-[10px] shadow-composer">
         <Mic size={18} strokeWidth={1.8} className="shrink-0 text-metric-text" />
         <input
+          ref={inputRef}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
