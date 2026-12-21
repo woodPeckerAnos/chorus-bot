@@ -1,6 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 
+export interface ExtensionCallLatency {
+  readonly extensionId: string;
+  readonly method: string;
+  readonly durationMs: number;
+  readonly ok: boolean;
+  readonly fallbackUsed: boolean;
+  readonly buildRef?: string;
+  readonly error?: string;
+}
+
 export interface TurnReentryLatency {
   readonly index: number;
   readonly eventType: string;
@@ -28,6 +38,8 @@ export interface RecallHopLatency {
 export interface TurnLatencyTrace {
   sessionId: string;
   turnId: string;
+  /** 跨进程 IPC 链路追踪标识；缺省回退至 turnId。 */
+  traceId?: string;
   tIngress: number;
   step0Attempts: number;
   step0FallbackUsed: boolean;
@@ -36,6 +48,7 @@ export interface TurnLatencyTrace {
   decisionFallbackCount: number;
   reentries: TurnReentryLatency[];
   recallHops: RecallHopLatency[];
+  extensionCalls?: ExtensionCallLatency[];
   tSettled?: number;
   settledReason?: string;
   holdWaitMs: number;
@@ -55,6 +68,7 @@ export function createTurnLatencyTrace(sessionId: string, turnId: string): TurnL
   return {
     sessionId,
     turnId,
+    traceId: turnId,
     tIngress: performance.now(),
     step0Attempts: 0,
     step0FallbackUsed: false,
@@ -63,6 +77,7 @@ export function createTurnLatencyTrace(sessionId: string, turnId: string): TurnL
     decisionFallbackCount: 0,
     reentries: [],
     recallHops: [],
+    extensionCalls: [],
     holdWaitMs: 0,
     droppedReasoningChars: 0,
     outputGuardBufferedChars: 0,

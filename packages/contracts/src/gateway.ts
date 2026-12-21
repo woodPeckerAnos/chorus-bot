@@ -6,6 +6,14 @@ export interface OutboundSpeechChunk {
   isFinal: boolean;
 }
 
+/** 热态思维链增量（不落盘、不经过 OutputGuard）。 */
+export interface OutboundThoughtChunk {
+  utteranceId: string;
+  turnId: string;
+  deltaText: string;
+  chunkIndex: number;
+}
+
 /** 以渠道实际交付为准的结果，而非模型原本打算说的完整文本。 */
 export interface SpeechDeliveryResult {
   utteranceId: string;
@@ -26,6 +34,8 @@ export interface ChannelGateway {
   idlePushThresholdMs: number;
   beginUtterance(utteranceId: string, turnId: string): Promise<void>;
   pushChunk(chunk: OutboundSpeechChunk): Promise<void>;
+  /** 可选热态思维链分轨通道；未实现时静默丢弃。 */
+  pushThoughtChunk?(chunk: OutboundThoughtChunk): Promise<void>;
   abortUtterance(utteranceId: string, reason: string): Promise<SpeechDeliveryResult>;
   finishUtterance(utteranceId: string): Promise<SpeechDeliveryResult>;
 }

@@ -1,3 +1,4 @@
+import type { FailureTaxonomy, InputEnvelope, MessageVisibility } from "./io-protocol.js";
 import type { Posture } from "./mind-state.js";
 import type { PresenceState, TurnSettledReason } from "./turn-protocol.js";
 
@@ -17,6 +18,12 @@ export interface UserSpokeEvent extends BaseDomainEvent {
   turnId: string;
   text: string;
   modality: "text" | "voice";
+  /** 审计视图与模型输入视图隔离标记；缺省等价于 "normal"。 */
+  readonly visibility?: MessageVisibility;
+  /** 被隔离（quarantined）时的原因码或说明。 */
+  readonly quarantineReason?: string;
+  /** 可选标准化输入信封（含多模态、thread_log、ambient 等）。 */
+  readonly inputEnvelope?: InputEnvelope;
 }
 
 export interface BotSpokeEvent extends BaseDomainEvent {
@@ -37,6 +44,10 @@ export interface BotSpokeEvent extends BaseDomainEvent {
   readonly speechKind?: "ack" | "utter";
   /** 单次发言对应的逻辑回合事实版本，供在途重入对账。 */
   readonly mindVersion?: number;
+  /** 审计视图与模型输入视图隔离标记；缺省等价于 "normal"。 */
+  readonly visibility?: MessageVisibility;
+  /** 被隔离（quarantined）时的原因码或说明。 */
+  readonly quarantineReason?: string;
 }
 
 /** 等待期的零模型成本协议态；不参与 recentTurns 或长期记忆。 */
@@ -83,7 +94,17 @@ export interface ProactiveTriggerEvent extends BaseDomainEvent {
   payload: Readonly<Record<string, unknown>>;
 }
 
-/** 可进入领域事件日志的五类事实记录。 */
+/** 统一失败通知事件（风控拦截、上游瞬态失败或工具/契约失败）。 */
+export interface FailureNoticeEvent extends BaseDomainEvent {
+  type: "FAILURE_NOTICE";
+  turnId: string;
+  code: FailureTaxonomy;
+  retryable: boolean;
+  userHint: string;
+  readonly quarantinedNodeIds?: readonly string[];
+}
+
+/** 可进入领域事件日志的事实记录。 */
 export type DomainEvent =
   | UserSpokeEvent
   | BotSpokeEvent
@@ -91,4 +112,5 @@ export type DomainEvent =
   | WorkerUpdateEvent
   | ProactiveTriggerEvent
   | PresenceUpdatedEvent
-  | TurnSettledEvent;
+  | TurnSettledEvent
+  | FailureNoticeEvent;
