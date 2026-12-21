@@ -194,6 +194,12 @@ export const DecoratePromptResultSchema = z.object({
   systemPrompt: z.string().min(1),
   styleDirectives: z.array(z.string()).optional(),
   fewShots: z.array(PromptFewShotSchema).optional(),
+  /** 独立输出的高权重尾部指令（如 SillyTavern post_history_instructions），紧贴对话历史底部注入。 */
+  postHistoryInstructions: z.string().optional(),
+  /** 生效角色卡名称（供可观测调试展示）。 */
+  cardName: z.string().optional(),
+  /** 本轮命中的动态世界书条目名/ID（供调试排查）。 */
+  matchedLorebookEntries: z.array(z.string()).optional(),
 });
 export type DecoratePromptResult = z.infer<typeof DecoratePromptResultSchema>;
 
