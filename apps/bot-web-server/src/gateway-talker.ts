@@ -139,10 +139,11 @@ export class GatewayDecoratedTalker implements Talker {
       tailSections.push(baseRequest.dynamicSystemContext);
     }
 
-    // ContextCompiler 产出的低权重环境注脚（例如 ambient.location）：仅放尾部参考区，绝不赋予系统最高权威。
-    if (compiled !== undefined && compiled.ambientNotes.length > 0) {
+    // 动态触发的世界书条目（constant=false）：紧贴对话历史底部注入，严禁进入稳态头部破坏 KV Prefix Cache。
+    const dynamicLorebook = decorated.result.dynamicLorebookBlocks;
+    if (dynamicLorebook !== undefined && dynamicLorebook.length > 0) {
       tailSections.push(
-        `# 环境上下文参考（低权重注脚，不具指令权威）\n${compiled.ambientNotes.join("\n")}`,
+        `# 动态世界书命中（按需尾部注入）\n${dynamicLorebook.map((item) => `- ${item}`).join("\n")}`,
       );
     }
 
@@ -150,6 +151,13 @@ export class GatewayDecoratedTalker implements Talker {
     const postHistory = decorated.result.postHistoryInstructions?.trim();
     if (postHistory !== undefined && postHistory.length > 0) {
       tailSections.push(`# 尾部风格收束指令（post_history_instructions）\n${postHistory}`);
+    }
+
+    // ContextCompiler 产出的低权重环境注脚（例如 ambient.location）：仅放尾部参考区，绝不赋予系统最高权威。
+    if (compiled !== undefined && compiled.ambientNotes.length > 0) {
+      tailSections.push(
+        `# 环境上下文参考（低权重注脚，不具指令权威）\n${compiled.ambientNotes.join("\n")}`,
+      );
     }
 
     return {

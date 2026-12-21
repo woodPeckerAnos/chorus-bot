@@ -201,6 +201,8 @@ export const DecoratePromptResultSchema = z.object({
   systemPrompt: z.string().min(1),
   styleDirectives: z.array(z.string()).optional(),
   fewShots: z.array(PromptFewShotSchema).optional(),
+  /** 关键词/正则动态触发的世界书条目（constant=false），独立输出供尾部动态注入，绝不污染稳态 System Prompt 头部前缀缓存。 */
+  dynamicLorebookBlocks: z.array(z.string()).optional(),
   /** 独立输出的高权重尾部指令（如 SillyTavern post_history_instructions），紧贴对话历史底部注入。 */
   postHistoryInstructions: z.string().optional(),
   /** 生效角色卡名称（供可观测调试展示）。 */

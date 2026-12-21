@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SAFETY_QUARANTINE_TOMBSTONE } from "@chorus-bot/contracts";
 import type { ExtensionProcessSpec } from "@chorus-bot/kernel";
-import { FakeLlmClient, type StreamChatRequest } from "@chorus-bot/llm";
+import { FakeLlmClient, toOpenAIWireMessages, type StreamChatRequest } from "@chorus-bot/llm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWebBot, type WebBot, type WebLlm } from "../app.js";
 import type { CharacterCardListResponse } from "../card-manager.js";
@@ -252,10 +252,12 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
     expect(req1UserPayload).not.toContain("Tokyo Shinjuku");
     expect(req1.dynamicSystemContext).toContain("location=Tokyo Shinjuku (precision=poi)");
     // style-pipeline 默认 V2 卡片 + 动态世界书（东京 + 拉面）+ 独立 post_history_instructions 均生效。
+    // 稳态头部只含常驻世界书（constant=true），动态世界书（constant=false）与 post_history_instructions 走尾部注入。
     expect(req1.cacheableSystemPrefix).toContain("核心基础 Persona 提示词。");
     expect(req1.cacheableSystemPrefix).toContain("[世界书·常驻]");
-    expect(req1.cacheableSystemPrefix).toContain("[世界书·东京拉面]");
+    expect(req1.cacheableSystemPrefix).not.toContain("[世界书·东京拉面]");
     expect(req1.cacheableSystemPrefix).toContain("禁止总-分-总八股结构");
+    expect(req1.dynamicSystemContext).toContain("[世界书·东京拉面]");
     expect(req1.dynamicSystemContext).toContain("post_history_instructions");
 
     // 4. 核验 /api/debug/extensions 实时显示三套外层扩展真实调用次数、RSS 与 web-ui 游标进度。
@@ -411,6 +413,130 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
     reading = false;
     await reader.cancel();
     await drainSse;
+    expect(errors).toEqual([]);
+  });
+
+  it("前缀缓存字节级不变性：Turn 2 命中 constant=false（含 position=before_char）动态世界书时，messages[0] 稳态头部字节级完全相等且动态块准确落入尾部", async () => {
+    const capturedRequests: StreamChatRequest[] = [];
+    bot = await createWebBot({
+      configDirectory: directory,
+      dataDirectory,
+      llm: createCapturingLlm(capturedRequests),
+      probeCapabilities: false,
+      watchModels: false,
+      idleTickIntervalMs: 0,
+      defaultCoalesceMs: 0,
+      extensionSpecs: buildRealExtensionSpecs(),
+      onError: (err) => errors.push(err),
+    });
+
+    const app = createHttpApp(bot);
+    const sessionId = "s-prefix-cache-lorebook";
+
+    // 上传一张包含 constant=true 与 constant=false (position="before_char") 的 SillyTavern V2 卡片并激活。
+    const prefixCard = {
+      spec: "chara_card_v2",
+      spec_version: "2.0",
+      data: {
+        name: "CacheGuard",
+        description: "{{char}} 负责守护 KV Prefix Cache 不被动态世界书击穿。",
+        personality: "精确、稳定",
+        scenario: "缓存验证台",
+        first_mes: "就绪。",
+        mes_example: "<START>\n{{user}}: 检查前缀\n{{char}}: 头部稳态前缀逐字节锁定。",
+        system_prompt: "保持前缀稳定输出。",
+        post_history_instructions: "CacheGuard 尾部指令：回复直给结论。",
+        character_book: {
+          scan_depth: 2,
+          entries: [
+            {
+              id: "const-1",
+              name: "static-anchor",
+              keys: [],
+              content: "[静态常驻世界书] 本条 constant=true 安全位于 System Prompt 头部。",
+              enabled: true,
+              constant: true,
+              insertion_order: 10,
+              position: "before_char",
+            },
+            {
+              id: "dyn-before",
+              name: "dynamic-before-char-entry",
+              keys: ["量子密钥"],
+              content:
+                "[动态世界书·before_char] 命中量子密钥后严禁插入头部，必须走尾部动态注入区。",
+              enabled: true,
+              constant: false,
+              insertion_order: 5,
+              position: "before_char",
+            },
+          ],
+        },
+      },
+    };
+
+    const activateRes = await app.request("/api/extensions/cards/active", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        filename: "cache-guard.v2.json",
+        cardJson: prefixCard,
+      }),
+    });
+    expect(activateRes.status).toBe(200);
+
+    // Turn 1：不命中任何动态世界书。
+    const r1 = await app.request(`/api/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        text: "普通问候，不触发关键词",
+        coalesceMs: 0,
+      }),
+    });
+    expect(r1.status).toBe(200);
+    await waitUntil(() => capturedRequests.length >= 1);
+
+    // Turn 2：触发 constant=false 且 position="before_char" 的动态世界书，并携带位置注脚。
+    const r2 = await app.request(`/api/sessions/${sessionId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        coalesceMs: 0,
+        parts: [{ type: "text", content: "请说明量子密钥的分发机制" }],
+        ambient: {
+          clientSurface: "bot-web",
+          location: { label: "杭州", precision: "city" as const },
+        },
+      }),
+    });
+    expect(r2.status).toBe(200);
+    await waitUntil(() => capturedRequests.length >= 2);
+
+    const turn1Wire = toOpenAIWireMessages(capturedRequests[0]!);
+    const turn2Wire = toOpenAIWireMessages(capturedRequests[1]!);
+
+    const turn1System = turn1Wire[0]?.["content"];
+    const turn2System = turn2Wire[0]?.["content"];
+    expect(turn1Wire[0]?.["role"]).toBe("system");
+    expect(turn2Wire[0]?.["role"]).toBe("system");
+    expect(typeof turn1System).toBe("string");
+    // 核心断言：两轮喂给模型的 messages[0] System Prompt 头部必须字节级完全相等！
+    expect(turn2System).toBe(turn1System);
+    expect(String(turn1System)).toContain("[静态常驻世界书]");
+    expect(String(turn2System)).not.toContain("[动态世界书·before_char]");
+
+    // Turn 2 的尾部易变指令块（最后一个 system 消息）准确携带动态世界书、post_history_instructions 与低权重位置注脚。
+    const turn2Tail = turn2Wire.at(-1);
+    expect(turn2Tail?.["role"]).toBe("system");
+    const turn2TailText = String(turn2Tail?.["content"] ?? "");
+    expect(turn2TailText).toContain("[动态世界书·before_char]");
+    expect(turn2TailText).toContain("CacheGuard 尾部指令：回复直给结论。");
+    expect(turn2TailText).toContain("location=杭州 (precision=city)");
+
+    // Turn 1 尾部不包含未命中的动态世界书。
+    const turn1TailText = String(turn1Wire.at(-1)?.["content"] ?? "");
+    expect(turn1TailText).not.toContain("[动态世界书·before_char]");
     expect(errors).toEqual([]);
   });
 });

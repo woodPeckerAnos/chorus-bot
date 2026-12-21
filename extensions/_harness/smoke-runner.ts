@@ -53,6 +53,8 @@ interface SmokeFixtureAssertions {
   readonly requirePostHistoryInstructions?: boolean;
   readonly contains?: readonly string[];
   readonly notContains?: readonly string[];
+  readonly dynamicContains?: readonly string[];
+  readonly dynamicNotContains?: readonly string[];
   readonly intactTokens?: readonly string[];
 }
 
@@ -301,6 +303,17 @@ function assertCaseOutput(smokeCase: SmokeFixtureCase, rawResult: unknown): void
     for (const forbidden of assertions.notContains ?? []) {
       if (parsed.systemPrompt.includes(forbidden)) {
         throw new Error(`decorate_prompt 输出包含禁止片段：${forbidden}`);
+      }
+    }
+    const joinedDynamic = (parsed.dynamicLorebookBlocks ?? []).join("\n");
+    for (const needle of assertions.dynamicContains ?? []) {
+      if (!joinedDynamic.includes(needle)) {
+        throw new Error(`decorate_prompt dynamicLorebookBlocks 缺少预期片段：${needle}`);
+      }
+    }
+    for (const forbidden of assertions.dynamicNotContains ?? []) {
+      if (joinedDynamic.includes(forbidden)) {
+        throw new Error(`decorate_prompt dynamicLorebookBlocks 包含禁止片段：${forbidden}`);
       }
     }
     return;

@@ -139,9 +139,15 @@ describe("extensions/style-pipeline", () => {
     expect(decorated.postHistoryInstructions).toBeDefined();
     expect(decorated.postHistoryInstructions).toContain("保持 Chorus 一贯的直白");
     expect(decorated.systemPrompt).toContain("Ring 0 核心基线。");
+    // 常驻世界书（constant=true）安全位于稳态 System Prompt 头部；
+    // 动态关键词世界书（constant=false）独立输出至 dynamicLorebookBlocks，严禁污染头部前缀缓存。
     expect(decorated.systemPrompt).toContain("[世界书·常驻]");
-    expect(decorated.systemPrompt).toContain("[世界书·架构]");
+    expect(decorated.systemPrompt).not.toContain("[世界书·架构]");
     expect(decorated.systemPrompt).not.toContain("FORBIDDEN_DISABLED_LOREBOOK_SENTINEL");
+    expect(decorated.dynamicLorebookBlocks?.join("\n")).toContain("[世界书·架构]");
+    expect(decorated.dynamicLorebookBlocks?.join("\n")).not.toContain(
+      "FORBIDDEN_DISABLED_LOREBOOK_SENTINEL",
+    );
     expect(decorated.systemPrompt).toContain("禁止总-分-总八股结构");
     expect(decorated.fewShots?.length).toBeGreaterThanOrEqual(6);
   });
@@ -386,11 +392,28 @@ describe("extensions/style-pipeline", () => {
     expect(caseB.lorebook.beforeChar.map((e) => e.id)).toEqual(["s1", "c1"]);
     expect(caseB.lorebook.afterChar.map((e) => e.id)).toEqual(["sel1", "rx1"]);
 
-    // 验证 before_char 位于角色本体前、after_char 位于角色本体后
-    const decorated = decoratePrompt(
+    // 前缀缓存友好注入：
+    // - Turn 1 不命中任何动态条目；
+    // - Turn 2 命中声明了 position="before_char" 的单键动态条目（s1）、双键条目（sel1）与正则条目（rx1）；
+    // - 两轮稳态 System Prompt 头部必须字节级完全相等，仅 constant=true 的 c1 位于角色本体前；
+    // - 所有 constant=false 动态命中条目（含 before_char）必须落入 dynamicLorebookBlocks。
+    const turn1 = decoratePrompt(
       {
         sessionId: "s-lore",
-        turnId: "t-lore",
+        turnId: "t-lore-1",
+        baseSystemPrompt: "BASE",
+        capabilities: WEB_FULL_CAPABILITIES,
+        metadata: {
+          userName: "Alice",
+          recentMessages: ["普通闲聊，不命中任何动态关键词"],
+        },
+      },
+      { card },
+    );
+    const turn2 = decoratePrompt(
+      {
+        sessionId: "s-lore",
+        turnId: "t-lore-2",
         baseSystemPrompt: "BASE",
         capabilities: WEB_FULL_CAPABILITIES,
         metadata: {
@@ -400,14 +423,23 @@ describe("extensions/style-pipeline", () => {
       },
       { card },
     );
-    const idxBefore = decorated.systemPrompt.indexOf("【单键】");
-    const idxChar = decorated.systemPrompt.indexOf("角色本体描述");
-    const idxAfter = decorated.systemPrompt.indexOf("【双键】");
-    expect(idxBefore).toBeGreaterThan(-1);
-    expect(idxChar).toBeGreaterThan(idxBefore);
-    expect(idxAfter).toBeGreaterThan(idxChar);
-    expect(decorated.systemPrompt).not.toContain("【禁用哨兵】");
-    expect(decorated.postHistoryInstructions).toBe("尾部收束规则");
+    expect(turn2.systemPrompt).toBe(turn1.systemPrompt);
+    const idxStaticBefore = turn2.systemPrompt.indexOf("【常驻】");
+    const idxChar = turn2.systemPrompt.indexOf("角色本体描述");
+    expect(idxStaticBefore).toBeGreaterThan(-1);
+    expect(idxChar).toBeGreaterThan(idxStaticBefore);
+    // 即便 s1 声明了 position: "before_char"，因 constant=false 绝不得进入头部 systemPrompt。
+    expect(turn2.systemPrompt).not.toContain("【单键】");
+    expect(turn2.systemPrompt).not.toContain("【双键】");
+    expect(turn2.systemPrompt).not.toContain("【正则】");
+    expect(turn2.systemPrompt).not.toContain("【禁用哨兵】");
+    expect(turn1.dynamicLorebookBlocks).toBeUndefined();
+    expect(turn2.dynamicLorebookBlocks).toEqual([
+      "【单键】提及量子计算时激活。",
+      "【双键】同时提到东京与拉面/居酒屋时激活。",
+      "【正则】精准命中大写 ERR_xxxx 错误码。",
+    ]);
+    expect(turn2.postHistoryInstructions).toBe("尾部收束规则");
 
     // 场景 C：极紧 token_budget 下只保留高优先级常驻条目，不超预算。
     const baseBook = card.data.character_book;

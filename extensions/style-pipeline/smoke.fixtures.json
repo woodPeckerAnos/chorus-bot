@@ -31,10 +31,11 @@
           "Ring 0 核心对话基线。",
           "禁止总-分-总八股结构",
           "目标端仅支持纯文本",
-          "[世界书·常驻]",
-          "[世界书·架构]"
+          "[世界书·常驻]"
         ],
-        "notContains": ["FORBIDDEN_DISABLED_LOREBOOK_SENTINEL"]
+        "notContains": ["FORBIDDEN_DISABLED_LOREBOOK_SENTINEL", "[世界书·架构]"],
+        "dynamicContains": ["[世界书·架构]"],
+        "dynamicNotContains": ["FORBIDDEN_DISABLED_LOREBOOK_SENTINEL"]
       }
     },
     {
@@ -60,8 +61,10 @@
       },
       "assertions": {
         "nonEmpty": true,
-        "contains": ["[世界书·常驻]", "[世界书·东京拉面]"],
-        "notContains": ["FORBIDDEN_DISABLED_LOREBOOK_SENTINEL"]
+        "contains": ["[世界书·常驻]"],
+        "notContains": ["FORBIDDEN_DISABLED_LOREBOOK_SENTINEL", "[世界书·东京拉面]"],
+        "dynamicContains": ["[世界书·东京拉面]"],
+        "dynamicNotContains": ["FORBIDDEN_DISABLED_LOREBOOK_SENTINEL"]
       }
     }
   ]

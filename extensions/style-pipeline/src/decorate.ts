@@ -131,15 +131,21 @@ function mergeFewShots(
 }
 
 /**
- * `hook.decorate_prompt` 核心实现（分层正交叠层）：
+ * `hook.decorate_prompt` 核心实现（前缀缓存友好分层正交叠层）：
+ *
+ * 稳态 System Prompt 头部（`systemPrompt`，角色卡与能力不变时多轮间严格字节级不变）：
  * 1. Ring 0 基础提示词（`baseSystemPrompt`）；
- * 2. 世界书 `before_char` 命中条目（按 `insertion_order` 升序）；
+ * 2. 仅静态常驻世界书 `constant: true`（`before_char`）；
  * 3. SillyTavern V2/V3 角色卡本体（`system_prompt` / `description` / `personality` / `scenario`）；
- * 4. 世界书 `after_char` 命中条目（按 `insertion_order` 升序）；
+ * 4. 仅静态常驻世界书 `constant: true`（`after_char`）；
  * 5. 正交叠层一：`anti-ai-style.ts` 结构禁令与反套话规范（任意社区卡片自动获得去 AI 味）；
  * 6. 正交叠层二：`ChannelCapabilities` 声明式平台格式约束；
- * 7. 正交叠层三：`<START>` 角色卡对话锚点 + 反套话 Few-Shot 样本；
- * 8. 独立高权重尾部指令：`postHistoryInstructions` 单独字段返回，供下游紧贴对话历史底部注入。
+ * 7. 正交叠层三：`<START>` 角色卡对话锚点 + 反套话 Few-Shot 样本。
+ *
+ * 易变尾部独立输出（绝不进入 System Prompt 头部，保护上游 KV Prefix Cache 命中率）：
+ * 8. `dynamicLorebookBlocks`：所有关键词/双键/正则动态命中的世界书条目（`constant: false`，
+ *    即便卡片原声明了 `position: "before_char"` 也严格走尾部动态注入）；
+ * 9. `postHistoryInstructions`：高权重尾部风格收束指令，紧贴对话历史底部注入。
  */
 export function decoratePrompt(
   rawParams: DecoratePromptParams,
@@ -169,10 +175,10 @@ export function decoratePrompt(
     sections.push(base);
   }
 
-  // Layer 2: Lorebook before_char
-  if (compiled.lorebook.beforeChar.length > 0) {
+  // Layer 2: 仅静态常驻世界书（before_char, constant=true），保护 KV Prefix Cache
+  if (compiled.lorebook.staticBeforeChar.length > 0) {
     sections.push(
-      `# 背景设定（世界书 · 前置）\n${compiled.lorebook.beforeChar
+      `# 背景设定（世界书 · 常驻前置）\n${compiled.lorebook.staticBeforeChar
         .map((entry) => `- ${entry.content}`)
         .join("\n")}`,
     );
@@ -196,10 +202,10 @@ export function decoratePrompt(
     sections.push(`# 角色设定（${compiled.displayName}）\n${personaLines.join("\n")}`);
   }
 
-  // Layer 4: Lorebook after_char
-  if (compiled.lorebook.afterChar.length > 0) {
+  // Layer 4: 仅静态常驻世界书（after_char, constant=true），动态命中条目严格不进头部
+  if (compiled.lorebook.staticAfterChar.length > 0) {
     sections.push(
-      `# 情景补充（世界书 · 后置）\n${compiled.lorebook.afterChar
+      `# 背景设定（世界书 · 常驻后置）\n${compiled.lorebook.staticAfterChar
         .map((entry) => `- ${entry.content}`)
         .join("\n")}`,
     );
@@ -228,11 +234,13 @@ export function decoratePrompt(
   sections.push(`# 风格对照示例\n${exampleSections.join("\n\n")}`);
 
   const matchedLorebookEntries = compiled.lorebook.matchedEntries.map((entry) => entry.name);
+  const dynamicLorebookBlocks = compiled.lorebook.dynamicEntries.map((entry) => entry.content);
 
   return {
     systemPrompt: sections.join("\n\n"),
     styleDirectives,
     fewShots: [...combinedFewShots],
+    ...(dynamicLorebookBlocks.length > 0 ? { dynamicLorebookBlocks } : {}),
     ...(compiled.postHistoryInstructions.length > 0
       ? { postHistoryInstructions: compiled.postHistoryInstructions }
       : {}),
