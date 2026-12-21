@@ -1,5 +1,6 @@
-import { ShieldAlert } from "lucide-react";
+import { FileText, Image as ImageIcon, MapPin, ShieldAlert } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { extractEnvelopeBadges } from "../lib/context-feed";
 import { useStore } from "../store";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { MicroLabels } from "./MicroLabels";
@@ -50,30 +51,62 @@ export function MessageList() {
           if (message.role === "user") {
             const clock = formatClock(message.at);
             const quarantined = message.visibility === "quarantined";
+            const contextBadges = extractEnvelopeBadges(message.inputEnvelope);
             return (
               <div key={message.id} className="flex justify-end">
-                <div
-                  className={`max-w-[66%] rounded-bubble border px-5 pb-3 pt-4 ${
-                    quarantined
-                      ? "border-gold-border bg-gold-bg/50 opacity-85"
-                      : "border-line bg-user-bubble"
-                  }`}
-                >
-                  {quarantined && (
-                    <div
-                      className="mb-1.5 inline-flex items-center gap-1 rounded-chip border border-gold-border bg-gold-bg px-2 py-0.5 text-[11px] font-medium text-gold-text"
-                      title={`隔离原因：${message.quarantineReason ?? "SAFETY_POLICY"}`}
-                    >
-                      <ShieldAlert size={12} strokeWidth={2} />
-                      已隔离（不再进入模型上下文）
+                <div className="flex max-w-[66%] flex-col items-end gap-1.5">
+                  {contextBadges.length > 0 && (
+                    <div className="flex flex-wrap justify-end gap-1">
+                      {contextBadges.map((badge, idx) => (
+                        <span
+                          // biome-ignore lint/suspicious/noArrayIndexKey: 徽章由只读 InputEnvelope 派生。
+                          key={`${message.id}:ctx:${idx}`}
+                          title={badge.detail}
+                          className={`inline-flex items-center gap-1 rounded-chip border px-2 py-0.5 text-[11px] font-medium ${
+                            badge.kind === "thread_log"
+                              ? "border-gold-border bg-gold-bg text-gold-text"
+                              : badge.kind === "media"
+                                ? "border-aegean-border bg-aegean-bg text-aegean"
+                                : "border-sage-border bg-sage-bg text-sage-text"
+                          }`}
+                        >
+                          {badge.kind === "thread_log" ? (
+                            <FileText size={11} strokeWidth={2} />
+                          ) : badge.kind === "media" ? (
+                            <ImageIcon size={11} strokeWidth={2} />
+                          ) : (
+                            <MapPin size={11} strokeWidth={2} />
+                          )}
+                          <span className="max-w-[180px] truncate">{badge.label}</span>
+                        </span>
+                      ))}
                     </div>
                   )}
-                  <p className="whitespace-pre-wrap text-[14px] leading-[1.6] text-ink">
-                    {message.text}
-                  </p>
-                  {clock !== null && (
-                    <p className="mt-2 text-right text-[11px] leading-[1.2] text-muted">{clock}</p>
-                  )}
+                  <div
+                    className={`w-full rounded-bubble border px-5 pb-3 pt-4 ${
+                      quarantined
+                        ? "border-gold-border bg-gold-bg/50 opacity-85"
+                        : "border-line bg-user-bubble"
+                    }`}
+                  >
+                    {quarantined && (
+                      <div
+                        className="mb-1.5 inline-flex items-center gap-1 rounded-chip border border-gold-border bg-gold-bg px-2 py-0.5 text-[11px] font-medium text-gold-text"
+                        title={`隔离原因：${message.quarantineReason ?? "SAFETY_POLICY"}`}
+                      >
+                        <ShieldAlert size={12} strokeWidth={2} />
+                        已隔离（不再进入模型上下文）
+                      </div>
+                    )}
+                    <p className="whitespace-pre-wrap text-[14px] leading-[1.6] text-ink">
+                      {message.text}
+                    </p>
+                    {clock !== null && (
+                      <p className="mt-2 text-right text-[11px] leading-[1.2] text-muted">
+                        {clock}
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
             );

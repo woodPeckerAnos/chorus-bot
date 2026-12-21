@@ -10,6 +10,93 @@ export type MessageVisibility = "normal" | "quarantined";
 export type FailureTaxonomy =
   "INPUT_BLOCKED" | "OUTPUT_BLOCKED" | "UPSTREAM_TRANSIENT" | "TOOL_OR_SCHEMA_FAIL";
 export type CircuitBreakerState = "CLOSED" | "OPEN" | "HALF_OPEN" | "ROLLBACK";
+export type MediaKind = "image" | "video" | "audio";
+export type LocationPrecision = "city" | "poi";
+
+export interface TextInputPart {
+  type: "text";
+  content: string;
+}
+
+export interface MediaInputPart {
+  type: "media";
+  kind: MediaKind;
+  assetId: string;
+  mimeType?: string;
+  durationMs?: number;
+  fastSummary?: string;
+}
+
+export interface ThreadLogMessage {
+  sender: string;
+  ts: string | number;
+  text: string;
+}
+
+export interface ThreadLogInputPart {
+  type: "thread_log";
+  title?: string;
+  messages: readonly ThreadLogMessage[];
+}
+
+export type InputPart = TextInputPart | MediaInputPart | ThreadLogInputPart;
+
+export interface AmbientLocation {
+  label: string;
+  coords?: readonly [number, number];
+  precision: LocationPrecision;
+}
+
+export interface InputAmbient {
+  location?: AmbientLocation;
+  clientSurface: string;
+  quotedTurnId?: string;
+}
+
+export interface InputEnvelope {
+  turnId: string;
+  sessionId: string;
+  idempotencyKey: string;
+  parts: readonly InputPart[];
+  ambient?: InputAmbient;
+}
+
+export interface CharacterCardMetadata {
+  name: string;
+  spec: "chara_card_v2" | "chara_card_v3" | "legacy_yaml";
+  specVersion: string;
+  sourceFormat: "json" | "png" | "yaml";
+  description: string;
+  tags: readonly string[];
+  creator: string;
+  hasLorebook: boolean;
+  lorebookEntryCount: number;
+  hasPostHistoryInstructions: boolean;
+}
+
+export interface ManagedCharacterCardItem {
+  id: string;
+  filename: string;
+  source: "builtin" | "uploaded";
+  active: boolean;
+  metadata: CharacterCardMetadata;
+}
+
+export interface CharacterCardListResponse {
+  activeCardId: string | null;
+  activeCard: ManagedCharacterCardItem | null;
+  cards: readonly ManagedCharacterCardItem[];
+}
+
+export interface SendMessageOptions {
+  readonly parts?: readonly InputPart[];
+  readonly ambient?: InputAmbient;
+  readonly idempotencyKey?: string;
+  readonly turnId?: string;
+  readonly coalesceMsOverride?: number;
+  /** 供前端乐观渲染消息情景徽章的完整信封快照。 */
+  readonly envelopePreview?: InputEnvelope;
+}
 
 export interface FailureNotice {
   code: FailureTaxonomy;
@@ -189,6 +276,7 @@ export type DomainEvent =
       modality: "text" | "voice";
       visibility?: MessageVisibility;
       quarantineReason?: string;
+      inputEnvelope?: InputEnvelope;
     })
   | (BaseDomainEvent & {
       type: "BOT_SPOKE";
@@ -429,6 +517,8 @@ export interface ChatMessage {
   wasInterrupted?: boolean;
   visibility?: MessageVisibility;
   quarantineReason?: string;
+  /** 附带的标准化多模态/情景输入信封（用于气泡上方紧凑情景徽章展示）。 */
+  inputEnvelope?: InputEnvelope;
   /** 本条回复消费的 Spark 产物地址（来自 BOT_SPOKE.artifactUrls）；图片直出，其余退化为链接。 */
   artifactUrl?: string;
   /** 本条回复的全部产物地址；artifactUrl 始终是其中第一个，兼容只读单值的旧渲染路径。 */

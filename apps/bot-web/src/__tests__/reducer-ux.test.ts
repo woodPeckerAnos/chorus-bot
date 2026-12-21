@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import {
+  buildOutboundMessageFromDraft,
+  EMPTY_CONTEXT_FEED_DRAFT,
+  extractEnvelopeBadges,
+  parseRawThreadLogLines,
+} from "../lib/context-feed";
 import { initialState, reducer } from "../store/reducer";
 
 describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离与外挂观测）", () => {
@@ -130,5 +136,77 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
       },
     });
     expect(state.pendingInteractions).toHaveLength(0);
+  });
+
+  it("解析多行转发聊天记录、组装纯媒体与多模态情景信封，并在消息气泡上正确提取情景徽章", () => {
+    const parsed = parseRawThreadLogLines(
+      "[10:01] Alice: 先发个截图\n补充第二行\nBob：收到，晚上新宿吃拉面",
+    );
+    expect(parsed).toEqual([
+      { sender: "Alice", ts: "10:01", text: "先发个截图\n补充第二行" },
+      { sender: "Bob", ts: expect.any(String), text: "收到，晚上新宿吃拉面" },
+    ]);
+
+    // 纯媒体（无正文）允许组装发送，满足纯媒体防抖测试。
+    const pureMedia = buildOutboundMessageFromDraft({
+      sessionId: "s-web",
+      text: "",
+      draft: {
+        ...EMPTY_CONTEXT_FEED_DRAFT,
+        mediaItems: [{ type: "media", kind: "image", assetId: "img-99" }],
+      },
+    });
+    expect(pureMedia.hasPayload).toBe(true);
+    expect(pureMedia.parts).toEqual([{ type: "media", kind: "image", assetId: "img-99" }]);
+
+    // 完整多模态 + thread_log + ambient.location 组装并提取气泡徽章。
+    const rich = buildOutboundMessageFromDraft({
+      sessionId: "s-web",
+      text: "帮我总结",
+      draft: {
+        threadTitle: "约饭群",
+        threadMessages: parsed,
+        mediaItems: [{ type: "media", kind: "audio", assetId: "aud-1", fastSummary: "30秒语音" }],
+        locationEnabled: true,
+        locationLabel: "Tokyo Shinjuku",
+        locationPrecision: "poi",
+      },
+    });
+    expect(rich.hasPayload).toBe(true);
+    expect(rich.envelopePreview).toBeDefined();
+    const badges = extractEnvelopeBadges(rich.envelopePreview);
+    expect(badges.map((b) => b.kind)).toEqual(["media", "thread_log", "location"]);
+    expect(badges[0]?.label).toContain("aud-1");
+    expect(badges[1]?.label).toContain("约饭群");
+    expect(badges[2]?.label).toContain("Tokyo Shinjuku (poi)");
+
+    // reducer 乐观写入与 SSE USER_SPOKE 落盘均保留 inputEnvelope。
+    let state = reducer(initialState, {
+      type: "send.start",
+      text: rich.displayText,
+      ...(rich.envelopePreview === undefined ? {} : { inputEnvelope: rich.envelopePreview }),
+    });
+    expect(state.messages[0]?.inputEnvelope?.ambient?.location?.label).toBe("Tokyo Shinjuku");
+
+    state = reducer(state, {
+      type: "server-event",
+      event: {
+        type: "event.appended",
+        sessionId: "s-web",
+        event: {
+          type: "USER_SPOKE",
+          eventId: "evt-u99",
+          sessionId: "s-web",
+          timestamp: "2026-12-22T00:00:00.000Z",
+          turnId: "turn-99",
+          text: rich.displayText,
+          modality: "text",
+          ...(rich.envelopePreview === undefined ? {} : { inputEnvelope: rich.envelopePreview }),
+        },
+      },
+    });
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0]?.eventId).toBe("evt-u99");
+    expect(state.messages[0]?.inputEnvelope?.parts).toHaveLength(3);
   });
 });

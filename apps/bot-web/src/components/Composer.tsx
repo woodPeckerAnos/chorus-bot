@@ -1,7 +1,14 @@
 import { Mic, Paperclip, RotateCcw, Send, ShieldAlert, Square, Timer, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import {
+  buildOutboundMessageFromDraft,
+  countFeedAttachments,
+  EMPTY_CONTEXT_FEED_DRAFT,
+  type ContextFeedDraft,
+} from "../lib/context-feed";
 import { useStore } from "../store";
 import type { FailureTaxonomy } from "../types";
+import { ContextFeedTray } from "./ContextFeedTray";
 
 /** 聚合窗快捷档位：0ms = 每条消息独立成 Turn；900ms = 相邻消息合并（服务端默认）。 */
 const COALESCE_OPTIONS = [
@@ -35,9 +42,12 @@ export function Composer() {
     retryLastMessage,
   } = useStore();
   const [draft, setDraft] = useState("");
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [feedDraft, setFeedDraft] = useState<ContextFeedDraft>(EMPTY_CONTEXT_FEED_DRAFT);
   const inputRef = useRef<HTMLInputElement>(null);
   const anyStreaming = state.messages.some((m) => m.streaming);
   const disabled = state.activeSessionId === null || state.sending;
+  const stagedCount = countFeedAttachments(feedDraft);
   const turnError = state.turnError;
   const failureNotice = state.latestFailure;
   // step0 只是降级、本轮仍会回复（暖金提示）；speech / ingress 都是本轮没有真实回复（陶土红）。
@@ -51,10 +61,25 @@ export function Composer() {
   }, [state.draftPrefill, clearDraftPrefill]);
 
   const submit = () => {
-    const text = draft.trim();
-    if (text.length === 0 || disabled) return;
+    if (disabled || state.activeSessionId === null) return;
+    const built = buildOutboundMessageFromDraft({
+      sessionId: state.activeSessionId,
+      text: draft,
+      draft: feedDraft,
+    });
+    if (!built.hasPayload) return;
+    const textToSend = draft.trim();
     setDraft("");
-    void send(text);
+    setFeedDraft(EMPTY_CONTEXT_FEED_DRAFT);
+    if (built.parts !== undefined || built.ambient !== undefined) {
+      void send(textToSend, {
+        ...(built.parts === undefined ? {} : { parts: built.parts }),
+        ...(built.ambient === undefined ? {} : { ambient: built.ambient }),
+        ...(built.envelopePreview === undefined ? {} : { envelopePreview: built.envelopePreview }),
+      });
+    } else {
+      void send(textToSend);
+    }
   };
 
   return (
@@ -127,6 +152,17 @@ export function Composer() {
           )}
         </div>
       )}
+      {trayOpen && (
+        <ContextFeedTray
+          draft={feedDraft}
+          onChange={setFeedDraft}
+          onFillPrompt={(text) => {
+            setDraft(text);
+            inputRef.current?.focus();
+          }}
+          onClose={() => setTrayOpen(false)}
+        />
+      )}
       <div className="mx-auto flex h-[52px] max-w-[660px] items-center gap-2.5 rounded-full border border-line-input bg-surface py-[6px] pl-4 pr-[10px] shadow-composer">
         <Mic size={18} strokeWidth={1.8} className="shrink-0 text-metric-text" />
         <input
@@ -167,10 +203,21 @@ export function Composer() {
         </fieldset>
         <button
           type="button"
-          className="shrink-0 rounded p-1 text-metric-text transition-colors hover:text-soft"
-          title="Attach (reserved)"
+          aria-expanded={trayOpen}
+          onClick={() => setTrayOpen((prev) => !prev)}
+          className={`relative shrink-0 rounded-full p-1.5 transition-colors ${
+            trayOpen || stagedCount > 0
+              ? "bg-aegean-bg text-aegean"
+              : "text-metric-text hover:text-soft"
+          }`}
+          title="展开/收起情景与多模态投喂栏（thread_log / media / location / 角色卡）"
         >
           <Paperclip size={18} strokeWidth={1.8} />
+          {stagedCount > 0 && (
+            <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-aegean px-1 text-[10px] font-semibold leading-none text-white">
+              {stagedCount}
+            </span>
+          )}
         </button>
         {anyStreaming && (
           <button

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { StoreContext, type State, type Store } from "./store";
 import type {
   CapabilityInfo,
+  CharacterCardListResponse,
   ChatMessage,
   DomainEvent,
   ExtensionsDebugSnapshot,
@@ -161,6 +162,32 @@ const messages: ChatMessage[] = [
     streaming: false,
     at: Date.parse(at(10, 24, 15)),
     turnId: TURN_ID,
+    inputEnvelope: {
+      turnId: TURN_ID,
+      sessionId: SESSION_ID,
+      idempotencyKey: "fixture-idem-204",
+      parts: [
+        { type: "text", content: userText },
+        {
+          type: "media",
+          kind: "image",
+          assetId: "chart-gold-1d",
+          fastSummary: "Spot gold 1D breakout chart",
+        },
+        {
+          type: "thread_log",
+          title: "Trading Desk",
+          messages: [
+            { sender: "Alex", ts: "10:20", text: "Gold just broke resistance on soft CPI." },
+            { sender: "Mina", ts: "10:21", text: "Need a quick summary + rocket meme." },
+          ],
+        },
+      ],
+      ambient: {
+        clientSurface: "bot-web",
+        location: { label: "Tokyo Shinjuku", precision: "poi" },
+      },
+    },
   },
   {
     id: "b1",
@@ -336,6 +363,66 @@ const fixtureExtensionsDebug: ExtensionsDebugSnapshot = {
   faultSnapshots: [],
 };
 
+const fixtureCharacterCards: CharacterCardListResponse = {
+  activeCardId: "builtin:default.v2.json",
+  activeCard: {
+    id: "builtin:default.v2.json",
+    filename: "default.v2.json",
+    source: "builtin",
+    active: true,
+    metadata: {
+      name: "Chorus",
+      spec: "chara_card_v2",
+      specVersion: "2.0",
+      sourceFormat: "json",
+      description: "Chorus 内置 SillyTavern V2 标准样本卡",
+      tags: ["chorus", "default"],
+      creator: "chorus-bot",
+      hasLorebook: true,
+      lorebookEntryCount: 5,
+      hasPostHistoryInstructions: true,
+    },
+  },
+  cards: [
+    {
+      id: "builtin:default.v2.json",
+      filename: "default.v2.json",
+      source: "builtin",
+      active: true,
+      metadata: {
+        name: "Chorus",
+        spec: "chara_card_v2",
+        specVersion: "2.0",
+        sourceFormat: "json",
+        description: "Chorus 内置 SillyTavern V2 标准样本卡",
+        tags: ["chorus", "default"],
+        creator: "chorus-bot",
+        hasLorebook: true,
+        lorebookEntryCount: 5,
+        hasPostHistoryInstructions: true,
+      },
+    },
+    {
+      id: "builtin:default.yaml",
+      filename: "default.yaml",
+      source: "builtin",
+      active: false,
+      metadata: {
+        name: "Chorus",
+        spec: "legacy_yaml",
+        specVersion: "1.0",
+        sourceFormat: "yaml",
+        description: "旧版 YAML 兼容角色卡",
+        tags: ["legacy-yaml"],
+        creator: "chorus-bot",
+        hasLorebook: false,
+        lorebookEntryCount: 0,
+        hasPostHistoryInstructions: false,
+      },
+    },
+  ],
+};
+
 const state: State = {
   sessions,
   activeSessionId: SESSION_ID,
@@ -352,6 +439,7 @@ const state: State = {
   failureNotices: [fixtureFailureNotice],
   latestFailure: null,
   extensionsDebug: fixtureExtensionsDebug,
+  characterCards: fixtureCharacterCards,
   draftPrefill: null,
   stanceByTurn: { [TURN_ID]: stance },
   latestStance: stance,
@@ -397,6 +485,25 @@ export default function FixtureStoreProvider({ children }: { children: ReactNode
       }));
     },
     refreshExtensionsDebug: noopAsync,
+    refreshCharacterCards: noopAsync,
+    activateCharacterCard: async (cardId) => {
+      setFixtureState((prev) => {
+        const existing = prev.characterCards;
+        if (existing === null) return prev;
+        const nextCards = existing.cards.map((c) => ({ ...c, active: c.id === cardId }));
+        const nextActive = nextCards.find((c) => c.active) ?? null;
+        return {
+          ...prev,
+          characterCards: {
+            activeCardId: nextActive?.id ?? cardId,
+            activeCard: nextActive,
+            cards: nextCards,
+          },
+        };
+      });
+      return `Mock 模式已切换至 ${cardId}`;
+    },
+    uploadCharacterCard: async (file) => `Mock 模式已预览上传：${file.name}`,
     dismissFailure: () => setFixtureState((prev) => ({ ...prev, latestFailure: null })),
     clearDraftPrefill: () => setFixtureState((prev) => ({ ...prev, draftPrefill: null })),
     rephraseLastMessage: () =>

@@ -18,6 +18,7 @@ import {
 import * as api from "./api/client";
 import { connectSessionStream } from "./api/sse";
 import { initialState, reducer, type State } from "./store/reducer";
+import type { SendMessageOptions } from "./types";
 
 export type { State } from "./store/reducer";
 
@@ -25,13 +26,16 @@ export interface Store {
   readonly state: State;
   readonly activate: (sessionId: string) => void;
   readonly createAndActivate: (sessionId?: string) => Promise<void>;
-  readonly send: (text: string) => Promise<void>;
+  readonly send: (text: string, options?: SendMessageOptions) => Promise<void>;
   readonly setCoalesceMs: (coalesceMs: number) => void;
   readonly bargeIn: () => Promise<void>;
   readonly abortWorker: (actionId: string) => Promise<void>;
   readonly reloadCapabilities: () => Promise<void>;
   readonly resolveInteraction: (interactionId: string, response: unknown) => Promise<void>;
   readonly refreshExtensionsDebug: () => Promise<void>;
+  readonly refreshCharacterCards: () => Promise<void>;
+  readonly activateCharacterCard: (cardId: string) => Promise<string>;
+  readonly uploadCharacterCard: (file: File) => Promise<string>;
   readonly dismissFailure: () => void;
   readonly clearDraftPrefill: () => void;
   readonly rephraseLastMessage: () => void;
@@ -152,15 +156,33 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, options?: SendMessageOptions) => {
       const sessionId = state.activeSessionId;
       const trimmed = text.trim();
-      if (sessionId === null || trimmed.length === 0) return;
-      dispatch({ type: "send.start", text: trimmed });
+      const hasParts = options?.parts !== undefined && options.parts.length > 0;
+      if (sessionId === null || (trimmed.length === 0 && !hasParts)) return;
+      const displayText =
+        trimmed.length > 0
+          ? trimmed
+          : (options?.parts
+              ?.map((part) =>
+                part.type === "text"
+                  ? part.content
+                  : part.type === "media"
+                    ? (part.fastSummary ?? `[media:${part.kind} assetId=${part.assetId}]`)
+                    : (part.title ?? `[thread_log · ${part.messages.length}条]`),
+              )
+              .join("\n") ?? "");
+      dispatch({
+        type: "send.start",
+        text: displayText,
+        ...(options?.envelopePreview === undefined
+          ? {}
+          : { inputEnvelope: options.envelopePreview }),
+      });
       try {
-        // 渲染一律由 SSE 驱动：202（已进入聚合窗）与 200（同步返回）都只用来结束发送态，
-        // POST 响应里的 stance 不再参与渲染（stance 仍会经 SSE event: stance 到达）。
-        await api.sendMessage(sessionId, trimmed, state.coalesceMs);
+        const effectiveCoalesce = options?.coalesceMsOverride ?? state.coalesceMs;
+        await api.sendMessage(sessionId, trimmed, effectiveCoalesce, options);
         dispatch({ type: "send.settled" });
       } catch (error: unknown) {
         dispatch({
@@ -203,6 +225,39 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
   const refreshExtensionsDebug = useCallback(async () => {
     const snapshot = await api.fetchExtensionsDebug();
     dispatch({ type: "extensions.debug", snapshot });
+  }, []);
+
+  const refreshCharacterCards = useCallback(async () => {
+    const payload = await api.fetchCharacterCards();
+    dispatch({ type: "cards.loaded", payload });
+  }, []);
+
+  const activateCharacterCard = useCallback(async (cardId: string): Promise<string> => {
+    const result = await api.activateCharacterCard(cardId);
+    dispatch({
+      type: "cards.loaded",
+      payload: {
+        activeCardId: result.activeCardId,
+        activeCard: result.activeCard ?? null,
+        cards: result.cards,
+      },
+    });
+    const name = result.activeCard?.metadata.name ?? result.activeCardId;
+    return result.hotSwapped ? `已热切换至角色卡：${name}` : `已切换角色卡：${name}`;
+  }, []);
+
+  const uploadCharacterCard = useCallback(async (file: File): Promise<string> => {
+    const result = await api.uploadCharacterCardFile(file);
+    dispatch({
+      type: "cards.loaded",
+      payload: {
+        activeCardId: result.activeCardId,
+        activeCard: result.activeCard ?? null,
+        cards: result.cards,
+      },
+    });
+    const name = result.activeCard?.metadata.name ?? file.name;
+    return result.hotSwapped ? `已导入并热生效角色卡：${name}` : `已导入角色卡：${name}`;
   }, []);
 
   const dismissFailure = useCallback(() => {
@@ -274,6 +329,9 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
       reloadCapabilities,
       resolveInteraction,
       refreshExtensionsDebug,
+      refreshCharacterCards,
+      activateCharacterCard,
+      uploadCharacterCard,
       dismissFailure,
       clearDraftPrefill,
       rephraseLastMessage,
@@ -290,6 +348,9 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
       reloadCapabilities,
       resolveInteraction,
       refreshExtensionsDebug,
+      refreshCharacterCards,
+      activateCharacterCard,
+      uploadCharacterCard,
       dismissFailure,
       clearDraftPrefill,
       rephraseLastMessage,

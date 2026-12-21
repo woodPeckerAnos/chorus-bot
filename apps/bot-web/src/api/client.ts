@@ -3,9 +3,13 @@ import type {
   CapabilitiesStatusSummary,
   CapabilityHealthState,
   CapabilityInfo,
+  CharacterCardListResponse,
   DomainEvent,
   ExtensionsDebugSnapshot,
+  InputAmbient,
+  InputPart,
   LlmProfileInfo,
+  ManagedCharacterCardItem,
   MindState,
   PendingInteractionRecord,
   SessionInfo,
@@ -99,6 +103,40 @@ export function fetchExtensionsDebug(): Promise<ExtensionsDebugSnapshot> {
   return request("/api/debug/extensions");
 }
 
+export function fetchCharacterCards(): Promise<CharacterCardListResponse> {
+  return request("/api/extensions/cards");
+}
+
+export interface ActivateCardResponse {
+  ok: boolean;
+  activeCardId: string;
+  activeCard?: ManagedCharacterCardItem;
+  hotSwapped?: boolean;
+  buildRef?: string;
+  cards: readonly ManagedCharacterCardItem[];
+}
+
+export function activateCharacterCard(cardId: string): Promise<ActivateCardResponse> {
+  return request("/api/extensions/cards/active", {
+    method: "POST",
+    body: JSON.stringify({ cardId }),
+  });
+}
+
+export async function uploadCharacterCardFile(file: File): Promise<ActivateCardResponse> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const response = await fetch("/api/extensions/cards/active", {
+    method: "POST",
+    body: form,
+  });
+  const body = await readJson<ActivateCardResponse & ErrorBody>(response);
+  if (!response.ok) {
+    throw new Error(describeFailure(response.status, body));
+  }
+  return body;
+}
+
 const HEALTH_STATES: readonly CapabilityHealthState[] = ["HEALTHY", "DEGRADED", "DISABLED"];
 
 /**
@@ -133,33 +171,62 @@ function normalizeCapabilities(value: unknown): CapabilityInfo[] {
  * 渲染一律由 SSE 驱动，这里返回的 stance 不参与界面更新。
  */
 export type SendMessageResult =
-  { status: 202; messageId: string } | { status: 200; turnId: string; stance: StanceFrame };
+  | { status: 202; messageId: string }
+  | {
+      status: 200;
+      turnId: string;
+      stance?: StanceFrame;
+      state?: string;
+      duplicated?: boolean;
+    };
 
 interface SendMessageBody extends ErrorBody {
   messageId?: string;
   turnId?: string;
   stance?: StanceFrame;
+  state?: string;
+  duplicated?: boolean;
 }
 
 export async function sendMessage(
   sessionId: string,
   text: string,
   coalesceMs: number,
+  options?: {
+    readonly parts?: readonly InputPart[];
+    readonly ambient?: InputAmbient;
+    readonly idempotencyKey?: string;
+    readonly turnId?: string;
+  },
 ): Promise<SendMessageResult> {
+  const payload: Record<string, unknown> = {
+    coalesceMs,
+    ...(text.trim().length > 0 ? { text } : {}),
+    ...(options?.parts !== undefined && options.parts.length > 0 ? { parts: options.parts } : {}),
+    ...(options?.ambient !== undefined ? { ambient: options.ambient } : {}),
+    ...(options?.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    ...(options?.turnId !== undefined ? { turnId: options.turnId } : {}),
+  };
   const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, coalesceMs }),
+    body: JSON.stringify(payload),
   });
   const body = await readJson<SendMessageBody>(response);
   if (response.status === 202) {
     return { status: 202, messageId: body.messageId ?? "" };
   }
   if (response.status === 200) {
-    if (body.turnId !== undefined && body.stance !== undefined) {
-      return { status: 200, turnId: body.turnId, stance: body.stance };
+    if (body.turnId !== undefined) {
+      return {
+        status: 200,
+        turnId: body.turnId,
+        ...(body.stance === undefined ? {} : { stance: body.stance }),
+        ...(body.state === undefined ? {} : { state: body.state }),
+        ...(body.duplicated === undefined ? {} : { duplicated: body.duplicated }),
+      };
     }
-    throw new Error("发送失败：服务端未返回 turnId / stance（HTTP 200）");
+    throw new Error("发送失败：服务端未返回 turnId（HTTP 200）");
   }
   // 400（空文本）/ 502（同步路径失败）。
   throw new Error(describeFailure(response.status, body));

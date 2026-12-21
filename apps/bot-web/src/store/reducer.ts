@@ -1,12 +1,24 @@
 import { artifactUrlsForEvent } from "../lib/artifacts";
+import {
+  applyQuarantineToMessages,
+  attachArtifacts,
+  collectSparkArtifacts,
+  mergeMessages,
+  messagesFromEvents,
+  reconcileAppendedUserSpoke,
+  settleBot,
+  upsertStreamingBot,
+} from "./messages";
 import type {
   ActiveActionRef,
   CapabilitiesStatusSummary,
   CapabilityInfo,
+  CharacterCardListResponse,
   ChatMessage,
   DomainEvent,
   ExtensionsDebugSnapshot,
   FailureNotice,
+  InputEnvelope,
   MindState,
   PendingInteractionRecord,
   ServerEvent,
@@ -36,6 +48,8 @@ export interface State {
   readonly latestFailure: FailureNotice | null;
   /** /api/debug/extensions 快照（外层子进程熔断态、RSS、失败率与 consumer_cursors）。 */
   readonly extensionsDebug: ExtensionsDebugSnapshot | null;
+  /** 可用 SillyTavern / YAML 角色卡清单与当前激活卡（/api/extensions/cards）。 */
+  readonly characterCards: CharacterCardListResponse | null;
   /** “换个说法重试”回填草稿提示；Composer 消费后清除。 */
   readonly draftPrefill: string | null;
   readonly stanceByTurn: Readonly<Record<string, StanceFrame>>;
@@ -72,6 +86,7 @@ export const initialState: State = {
   failureNotices: [],
   latestFailure: null,
   extensionsDebug: null,
+  characterCards: null,
   draftPrefill: null,
   stanceByTurn: {},
   latestStance: null,
@@ -118,198 +133,16 @@ export type Action =
   | { type: "server-event"; event: ServerEvent }
   | { type: "interaction.dismissed"; interactionId: string }
   | { type: "extensions.debug"; snapshot: ExtensionsDebugSnapshot }
+  | { type: "cards.loaded"; payload: CharacterCardListResponse }
   | { type: "failure.dismiss" }
   | { type: "draft.prefill"; text: string | null }
-  | { type: "send.start"; text: string }
+  | { type: "send.start"; text: string; inputEnvelope?: InputEnvelope }
   | { type: "send.settled" }
   | { type: "send.error"; message: string }
   | { type: "coalesce"; coalesceMs: number }
   | { type: "capabilities"; capabilities: readonly CapabilityInfo[] }
   | { type: "capabilities.reload.start" }
   | { type: "capabilities.reload.settled"; error: string | null };
-
-/**
- * 累积观察到的 Spark 产物地址：Spark 被消费后会从 pendingSparks 消失，这里留底，
- * 让消息气泡仍能按 consumedSparkIds 回查到产物。
- */
-function collectSparkArtifacts(
-  mindState: MindState,
-  into: Readonly<Record<string, string>>,
-): Readonly<Record<string, string>> {
-  let next: Record<string, string> | null = null;
-  for (const spark of mindState.pendingSparks) {
-    if (spark.artifactUrl === undefined) continue;
-    if ((next ?? into)[spark.sparkId] === spark.artifactUrl) continue;
-    next ??= { ...into };
-    next[spark.sparkId] = spark.artifactUrl;
-  }
-  return next ?? into;
-}
-
-/** 把 BOT_SPOKE 消费掉的 Spark 产物挂到该 Turn 最后一条 Bot 气泡上。 */
-function attachArtifacts(
-  messages: readonly ChatMessage[],
-  turnId: string,
-  artifactUrls: readonly string[],
-): readonly ChatMessage[] {
-  const index = messages.findLastIndex(
-    (message) => message.role === "bot" && message.turnId === turnId,
-  );
-  const current = index === -1 ? undefined : messages[index];
-  if (current === undefined || current.artifactUrls?.join("\n") === artifactUrls.join("\n")) {
-    return messages;
-  }
-  const next = [...messages];
-  next[index] = {
-    ...current,
-    artifactUrls,
-    ...(artifactUrls[0] === undefined ? {} : { artifactUrl: artifactUrls[0] }),
-  };
-  return next;
-}
-
-/** 从 EventLog 历史重建已完成的消息列表（切换会话 / 刷新页面时用）。 */
-function messagesFromEvents(
-  events: readonly DomainEvent[],
-  sparkArtifactUrls: Readonly<Record<string, string>>,
-): ChatMessage[] {
-  const messages: ChatMessage[] = [];
-  for (const event of events) {
-    if (event.type === "USER_SPOKE") {
-      messages.push({
-        id: `u:${event.turnId}:${event.seqId ?? messages.length}`,
-        eventId: event.eventId,
-        role: "user",
-        text: event.text,
-        streaming: false,
-        at: Date.parse(event.timestamp),
-        turnId: event.turnId,
-        ...(event.visibility === undefined ? {} : { visibility: event.visibility }),
-        ...(event.quarantineReason === undefined
-          ? {}
-          : { quarantineReason: event.quarantineReason }),
-      });
-    } else if (event.type === "BOT_SPOKE") {
-      // 事件自带的 artifactUrls 优先；旧历史事件才回退到 consumedSparkIds 推导。
-      const artifactUrls = artifactUrlsForEvent(event, sparkArtifactUrls);
-      messages.push({
-        id: `b:${event.turnId}:${event.seqId ?? messages.length}`,
-        eventId: event.eventId,
-        role: "bot",
-        text: event.actualSpokenText,
-        streaming: false,
-        at: Date.parse(event.timestamp),
-        turnId: event.turnId,
-        wasInterrupted: event.wasInterrupted,
-        ...(event.visibility === undefined ? {} : { visibility: event.visibility }),
-        ...(event.quarantineReason === undefined
-          ? {}
-          : { quarantineReason: event.quarantineReason }),
-        ...(artifactUrls.length === 0
-          ? {}
-          : {
-              artifactUrls,
-              ...(artifactUrls[0] === undefined ? {} : { artifactUrl: artifactUrls[0] }),
-            }),
-      });
-    }
-  }
-  return messages;
-}
-
-/** 按 FailureNotice 的 quarantinedNodeIds / turnId 实时标记气泡隔离状态。 */
-function applyQuarantineToMessages(
-  messages: readonly ChatMessage[],
-  failure: FailureNotice,
-): readonly ChatMessage[] {
-  const nodeIds = new Set(failure.quarantinedNodeIds ?? []);
-  if (nodeIds.size === 0 && failure.code !== "INPUT_BLOCKED" && failure.code !== "OUTPUT_BLOCKED") {
-    return messages;
-  }
-  return messages.map((msg) => {
-    const matchedById = msg.eventId !== undefined && nodeIds.has(msg.eventId);
-    const matchedByTurn =
-      msg.turnId === failure.turnId &&
-      ((failure.code === "INPUT_BLOCKED" && msg.role === "user") ||
-        (failure.code === "OUTPUT_BLOCKED" && msg.role === "bot"));
-    if (!matchedById && !matchedByTurn) return msg;
-    return { ...msg, visibility: "quarantined", quarantineReason: failure.code };
-  });
-}
-
-/** 重连对齐：EventLog 重建的消息为准，尚未落库的乐观用户消息保留。 */
-function mergeMessages(
-  fromEvents: readonly ChatMessage[],
-  current: readonly ChatMessage[],
-): ChatMessage[] {
-  const optimistic = current.filter(
-    (message) =>
-      message.id.startsWith("pending:") &&
-      !fromEvents.some((event) => event.role === "user" && event.text === message.text),
-  );
-  return [...fromEvents, ...optimistic];
-}
-
-function upsertStreamingBot(
-  messages: readonly ChatMessage[],
-  utteranceId: string,
-  turnId: string,
-  deltaText: string,
-): ChatMessage[] {
-  const index = messages.findIndex((m) => m.utteranceId === utteranceId);
-  if (index === -1) {
-    return [
-      ...messages,
-      {
-        id: `live:${utteranceId}`,
-        role: "bot",
-        text: deltaText,
-        streaming: true,
-        at: Date.now(),
-        turnId,
-        utteranceId,
-      },
-    ];
-  }
-  const next = [...messages];
-  const current = next[index]!;
-  next[index] = { ...current, text: current.text + deltaText };
-  return next;
-}
-
-function settleBot(
-  messages: readonly ChatMessage[],
-  utteranceId: string,
-  turnId: string,
-  actualSpokenText: string,
-  wasInterrupted: boolean,
-): ChatMessage[] {
-  const index = messages.findIndex((m) => m.utteranceId === utteranceId);
-  if (index === -1) {
-    return [
-      ...messages,
-      {
-        id: `live:${utteranceId}`,
-        role: "bot",
-        text: actualSpokenText,
-        streaming: false,
-        at: Date.now(),
-        turnId,
-        utteranceId,
-        wasInterrupted,
-      },
-    ];
-  }
-  const next = [...messages];
-  const existing = next[index]!;
-  next[index] = {
-    ...existing,
-    text: actualSpokenText,
-    streaming: false,
-    wasInterrupted,
-  };
-  return next;
-}
 
 function reduceServerEvent(state: State, event: ServerEvent): State {
   switch (event.type) {
@@ -416,7 +249,9 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
       let failureNotices = state.failureNotices;
       let latestFailure = state.latestFailure;
       const appended = event.event;
-      if (appended.type === "BOT_SPOKE") {
+      if (appended.type === "USER_SPOKE") {
+        messages = reconcileAppendedUserSpoke(messages, appended);
+      } else if (appended.type === "BOT_SPOKE") {
         const artifactUrls = artifactUrlsForEvent(appended, state.sparkArtifactUrls);
         if (artifactUrls.length > 0) {
           messages = attachArtifacts(messages, appended.turnId, artifactUrls);
@@ -545,6 +380,8 @@ export function reducer(state: State, action: Action): State {
       };
     case "extensions.debug":
       return { ...state, extensionsDebug: action.snapshot };
+    case "cards.loaded":
+      return { ...state, characterCards: action.payload };
     case "failure.dismiss":
       return { ...state, latestFailure: null, turnError: null };
     case "draft.prefill":
@@ -565,6 +402,7 @@ export function reducer(state: State, action: Action): State {
             text: action.text,
             streaming: false,
             at: Date.now(),
+            ...(action.inputEnvelope === undefined ? {} : { inputEnvelope: action.inputEnvelope }),
           },
         ],
       };
