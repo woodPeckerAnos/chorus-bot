@@ -299,6 +299,24 @@ importers:
         specifier: ^4.20.6
         version: 4.23.15
 
+  extensions/ingress-ux:
+    dependencies:
+      '@chorus-bot/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+
+  extensions/platform-render:
+    dependencies:
+      '@chorus-bot/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+
+  extensions/style-pipeline:
+    dependencies:
+      '@chorus-bot/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+
   packages/capabilities:
     dependencies:
       '@chorus-bot/contracts':

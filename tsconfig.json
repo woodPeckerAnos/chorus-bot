@@ -15,7 +15,10 @@
       "@chorus-bot/speech/testing": ["packages/speech/src/testing.ts"],
       "@chorus-bot/plugin-memory": ["plugins/sidecar-memory/src/index.ts"],
       "@chorus-bot/plugin-emotion": ["plugins/sidecar-emotion/src/index.ts"],
-      "@chorus-bot/plugin-trigger": ["plugins/trigger-scheduler/src/index.ts"]
+      "@chorus-bot/plugin-trigger": ["plugins/trigger-scheduler/src/index.ts"],
+      "@chorus-bot/ext-ingress-ux": ["extensions/ingress-ux/src/index.ts"],
+      "@chorus-bot/ext-style-pipeline": ["extensions/style-pipeline/src/index.ts"],
+      "@chorus-bot/ext-platform-render": ["extensions/platform-render/src/index.ts"]
     }
   },
   "include": ["vitest.shared.ts", "vitest.workspace.ts", "scripts/**/*.ts", "tests/**/*.ts"]

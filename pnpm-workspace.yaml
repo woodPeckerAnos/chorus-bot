@@ -2,6 +2,7 @@ packages:
   - "apps/*"
   - "packages/*"
   - "plugins/*"
+  - "extensions/*"
 
 # 安装依赖是显式操作；执行 build/test 时不得悄悄改写 node_modules。
 verifyDepsBeforeRun: false

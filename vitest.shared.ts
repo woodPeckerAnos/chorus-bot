@@ -35,6 +35,18 @@ export default defineConfig({
         find: /^@chorus-bot\/plugin-trigger$/,
         replacement: `${root}plugins/trigger-scheduler/src/index.ts`,
       },
+      {
+        find: /^@chorus-bot\/ext-ingress-ux$/,
+        replacement: `${root}extensions/ingress-ux/src/index.ts`,
+      },
+      {
+        find: /^@chorus-bot\/ext-style-pipeline$/,
+        replacement: `${root}extensions/style-pipeline/src/index.ts`,
+      },
+      {
+        find: /^@chorus-bot\/ext-platform-render$/,
+        replacement: `${root}extensions/platform-render/src/index.ts`,
+      },
     ],
   },
   test: {
