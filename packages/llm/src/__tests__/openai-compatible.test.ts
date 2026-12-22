@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { createTurnLatencyTrace, runWithTurnTrace } from "@chorus-bot/contracts";
 import { StructuredOutputError } from "../errors.js";
 import { OpenAICompatibleClient } from "../providers/openai-compatible.js";
-import type { LlmCompletionStreamEvent, StreamChatRequest } from "../types.js";
+import type { LlmCompletionStreamEvent, LlmStreamDelta, StreamChatRequest } from "../types.js";
 
 function jsonResponse(payload: unknown): Response {
   return new Response(JSON.stringify(payload), {
@@ -382,5 +383,105 @@ describe("OpenAICompatibleClient", () => {
       { inputTokens: 1000, outputTokens: 10, totalTokens: 1010, cachedPromptTokens: 750 },
     ]);
     expect(observed).toHaveLength(1);
+  });
+
+  it("supports delta.reasoning_content, delta.reasoning and cross-chunk inline <think>...</think> tags", async () => {
+    const encoder = new TextEncoder();
+    // 覆盖三类常见推理流协议：
+    // 1. DeepSeek/Volcengine 的 delta.reasoning_content（含双字段镜像去重）
+    // 2. OpenRouter/vLLM/Ollama 的 delta.reasoning
+    // 3. 正文内嵌 <think>...</think> 且标签被任意切在 chunk 边界，以及普通 '<' 误触保护与多段思考块
+    const chunks = [
+      'data: {"choices":[{"delta":{"reasoning_content":"step-a","reasoning":"step-a"}}]}\n\n',
+      'data: {"choices":[{"delta":{"reasoning":" step-b"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"<thi"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"nk>inline-1</th"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"ink>答案: a <"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":" b <THINK>inline-2</THINK> 结束<"}}]}\n\n',
+      "data: [DONE]\n\n",
+    ].map((line) => encoder.encode(line));
+
+    const client = new OpenAICompatibleClient({
+      model: "reasoning-model",
+      fetch: (async () => streamResponse(chunks)) as typeof fetch,
+    });
+
+    const deltas: LlmStreamDelta[] = [];
+    for await (const delta of client.streamChatEvents({
+      ...streamRequest,
+      disableReasoning: false,
+    })) {
+      deltas.push(delta);
+    }
+
+    const thought = deltas
+      .filter((item) => item.type === "thought")
+      .map((item) => item.text)
+      .join("");
+    const speech = deltas
+      .filter((item) => item.type === "speech")
+      .map((item) => item.text)
+      .join("");
+
+    expect(thought).toBe("step-a step-binline-1inline-2");
+    expect(speech).toBe("答案: a < b  结束<");
+  });
+
+  it("keeps unclosed <think> content on the thought track and drops all reasoning when disableReasoning=true", async () => {
+    const encoder = new TextEncoder();
+    const makeBody = () =>
+      streamResponse(
+        [
+          'data: {"choices":[{"delta":{"reasoning":"r1"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"正文前<think>未闭合思考"}}]}\n\n',
+          "data: [DONE]\n\n",
+        ].map((line) => encoder.encode(line)),
+      );
+
+    const client = new OpenAICompatibleClient({
+      model: "reasoning-model",
+      fetch: (async () => makeBody()) as typeof fetch,
+    });
+
+    // 启用推理流时：未闭合 <think> 尾部仍停留在 thought 轨，绝不泄露进正文 speech。
+    const enabled: LlmStreamDelta[] = [];
+    for await (const delta of client.streamChatEvents({
+      ...streamRequest,
+      disableReasoning: false,
+    })) {
+      enabled.push(delta);
+    }
+    expect(
+      enabled
+        .filter((d) => d.type === "thought")
+        .map((d) => d.text)
+        .join(""),
+    ).toBe("r1未闭合思考");
+    expect(
+      enabled
+        .filter((d) => d.type === "speech")
+        .map((d) => d.text)
+        .join(""),
+    ).toBe("正文前");
+
+    // 禁用推理流时：全部三类思考格式均被剥离并计入 droppedReasoningChars，正文保持纯净。
+    const trace = createTurnLatencyTrace("s-reason", "t-reason");
+    const suppressed: LlmStreamDelta[] = [];
+    await runWithTurnTrace(trace, async () => {
+      for await (const delta of client.streamChatEvents({
+        ...streamRequest,
+        disableReasoning: true,
+      })) {
+        suppressed.push(delta);
+      }
+    });
+    expect(suppressed.filter((d) => d.type === "thought")).toEqual([]);
+    expect(
+      suppressed
+        .filter((d) => d.type === "speech")
+        .map((d) => d.text)
+        .join(""),
+    ).toBe("正文前");
+    expect(trace.droppedReasoningChars).toBe("r1未闭合思考".length);
   });
 });

@@ -15,6 +15,7 @@ import {
 import {
   EffectScope,
   getCurrentTurnTrace,
+  type ChannelCapabilities,
   type CognitiveSidecar,
   type DomainEvent,
   type MindState,
@@ -69,6 +70,27 @@ const PREFETCH_BUDGET_MS = 80;
 const DEFAULT_IDLE_TICK_MS = 1_000;
 /** 无 SSE 订阅且超过该窗口没有活动的会话不再参与冷场心跳。 */
 const ACTIVE_SESSION_WINDOW_MS = 10 * 60 * 1_000;
+
+/**
+ * 解析 Talker 是否禁用上游推理流（思维链）：
+ * 优先级：显式构造选项 > 环境变量 `CHORUS_DISABLE_REASONING` > 通道能力矩阵 `thinkingChannel`。
+ * Web 端声明 `thinkingChannel: "collapsible"` 时默认返回 `false` 以打通实时思维链。
+ */
+function resolveTalkerDisableReasoning(
+  thinkingChannel: ChannelCapabilities["thinkingChannel"],
+  explicit: boolean | undefined,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  if (explicit !== undefined) return explicit;
+  const raw = env["CHORUS_DISABLE_REASONING"]?.trim().toLowerCase();
+  if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") {
+    return true;
+  }
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") {
+    return false;
+  }
+  return thinkingChannel !== "collapsible";
+}
 
 /**
  * Web 调试台的组合根。
@@ -353,6 +375,11 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
         ? {}
         : { idlePushThresholdMs: options.idlePushThresholdMs }),
     });
+    const disableReasoning = resolveTalkerDisableReasoning(
+      gatewayRuntime.capabilities.thinkingChannel,
+      options.disableReasoning,
+      options.env ?? process.env,
+    );
     const talker = new GatewayDecoratedTalker({
       client: llm,
       basePersona: persona,
@@ -360,6 +387,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       capabilities: gatewayRuntime.capabilities,
       getCompiledContext: gatewayRuntime.getCompiledContext,
       getActiveCardId: () => gatewayRuntime.cardManager.activeCardId,
+      disableReasoning,
     });
 
     let gate: DefaultSpeechRunner;

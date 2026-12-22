@@ -168,6 +168,32 @@ export function mergeMessages(
   return [...fromEvents, ...optimistic];
 }
 
+/**
+ * 收到 `utterance.begin` 或首帧 `thought.delta` 时立即挂载进行中的 Bot 占位气泡，
+ * 消除推理阶段聊天区长时间空白；后续 `speech.chunk` 按相同 `utteranceId` 平滑复用该气泡。
+ */
+export function ensureStreamingBot(
+  messages: readonly ChatMessage[],
+  utteranceId: string,
+  turnId: string,
+): ChatMessage[] {
+  if (messages.some((m) => m.utteranceId === utteranceId)) {
+    return [...messages];
+  }
+  return [
+    ...messages,
+    {
+      id: `live:${utteranceId}`,
+      role: "bot",
+      text: "",
+      streaming: true,
+      at: Date.now(),
+      turnId,
+      utteranceId,
+    },
+  ];
+}
+
 export function upsertStreamingBot(
   messages: readonly ChatMessage[],
   utteranceId: string,

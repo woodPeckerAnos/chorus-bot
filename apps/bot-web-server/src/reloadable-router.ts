@@ -71,6 +71,24 @@ export class ReloadableModelRouter implements LlmClient {
 
   public streamChat: LlmClient["streamChat"] = (request) => this.#current.streamChat(request);
 
+  /**
+   * 透传底层路由的分轨流式接口（thought / speech），避免 Live 热路径因缺少该方法而静默回退到吞掉思维链的 streamChat。
+   * 在调用瞬间固定捕获当前快照引用，确保运行期热重载不会打断或撕裂在途的思维链/正文流。
+   */
+  public streamChatEvents: NonNullable<LlmClient["streamChatEvents"]> = (request) => {
+    const client = this.#current;
+    if (client.streamChatEvents !== undefined) {
+      return client.streamChatEvents(request);
+    }
+    return (async function* () {
+      for await (const chunk of client.streamChat(request)) {
+        if (chunk.length > 0) {
+          yield { type: "speech" as const, text: chunk };
+        }
+      }
+    })();
+  };
+
   public isEmbeddingConfigured = (): boolean => this.#current.isEmbeddingConfigured?.() ?? false;
 
   public embed: NonNullable<LlmClient["embed"]> = async (request) => {

@@ -21,7 +21,7 @@ import type {
   ModelProfileConfiguration,
 } from "../types.js";
 import { BaseLlmClient } from "./base.js";
-import { decodeSseData, parseSseJson } from "./openai-compatible/stream.js";
+import { decodeSseData, InlineThinkTagSplitter, parseSseJson } from "./openai-compatible/stream.js";
 import type { PendingToolCall } from "./openai-compatible/stream.js";
 import {
   asObject,
@@ -43,7 +43,7 @@ export {
   toOpenAIWireMessages,
   toOpenAIWireTools,
 } from "./openai-compatible/wire.js";
-export { decodeSseData } from "./openai-compatible/stream.js";
+export { decodeSseData, InlineThinkTagSplitter } from "./openai-compatible/stream.js";
 
 export type OpenAICompatibleClientOptions = Omit<ModelProfileConfiguration, "provider"> & {
   readonly provider?: string;
@@ -206,6 +206,7 @@ export class OpenAICompatibleClient extends BaseLlmClient {
     const pendingToolCalls = new Map<number, PendingToolCall>();
     const suppressReasoning =
       (request.disableReasoning ?? this.configuration.disableReasoning) === true;
+    const thinkSplitter = new InlineThinkTagSplitter();
 
     for await (const data of decodeSseData(response.body, request.signal)) {
       throwIfAborted(request.signal);
@@ -225,7 +226,11 @@ export class OpenAICompatibleClient extends BaseLlmClient {
       }
       finishReason = parseFinishReason(choice.finish_reason) ?? finishReason;
       const delta = asObject(choice.delta) ?? {};
-      const reasoning = parseContent(delta.reasoning_content);
+      // 兼容 DeepSeek/Volcengine 的 `delta.reasoning_content` 与 OpenRouter/vLLM/Ollama 的 `delta.reasoning`；
+      // 若网关同时回填两个镜像字段，优先取 `reasoning_content` 避免重复吐出同一段思考。
+      const reasoningContent = parseContent(delta.reasoning_content);
+      const reasoning =
+        reasoningContent.length > 0 ? reasoningContent : parseContent(delta.reasoning);
       if (reasoning.length > 0) {
         if (suppressReasoning) {
           recordDroppedReasoning(reasoning);
@@ -235,8 +240,19 @@ export class OpenAICompatibleClient extends BaseLlmClient {
       }
       const text = parseContent(delta.content);
       if (text.length > 0) {
-        content += text;
-        yield { type: "text", text };
+        // 兼容正文内嵌 `<think>...</think>` 标签的推理模型，跨 chunk 边界实时分轨为 thought / text。
+        for (const segment of thinkSplitter.push(text)) {
+          if (segment.type === "thought") {
+            if (suppressReasoning) {
+              recordDroppedReasoning(segment.text);
+            } else {
+              yield { type: "thought", text: segment.text };
+            }
+          } else {
+            content += segment.text;
+            yield { type: "text", text: segment.text };
+          }
+        }
       }
 
       const rawToolCalls = delta.tool_calls;
@@ -265,6 +281,20 @@ export class OpenAICompatibleClient extends BaseLlmClient {
               previous.argumentsText + (typeof argumentsPart === "string" ? argumentsPart : ""),
           });
         }
+      }
+    }
+
+    // 冲刷流末尾可能暂存的半截 `<think` / `</think` 缓冲，确保普通字符（如末尾 `<`）绝不丢失。
+    for (const segment of thinkSplitter.flush()) {
+      if (segment.type === "thought") {
+        if (suppressReasoning) {
+          recordDroppedReasoning(segment.text);
+        } else {
+          yield { type: "thought", text: segment.text };
+        }
+      } else {
+        content += segment.text;
+        yield { type: "text", text: segment.text };
       }
     }
 

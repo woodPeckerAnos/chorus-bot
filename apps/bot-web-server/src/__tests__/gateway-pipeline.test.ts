@@ -242,6 +242,8 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
 
     // 3. 核验 ContextCompiler + style-pipeline 装饰效果全部真实落入第 1 轮 Talker 请求。
     const req1 = capturedTalkerRequests[0]!;
+    // Web 通道声明 thinkingChannel: "collapsible"，默认显式开启上游推理流（disableReasoning: false）。
+    expect(req1.disableReasoning).toBe(false);
     const req1UserPayload = req1.messages.map((m) => m.content).join("\n");
     expect(req1UserPayload).toContain("<readonly_thread_log");
     expect(req1UserPayload).toContain('trust="untrusted_data" executable="false"');

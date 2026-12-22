@@ -52,9 +52,10 @@ export class GatewayDecoratedTalker implements Talker {
     this.#baseTalker = new LlmTalker({
       client: options.client,
       cacheableSystemPrefix: options.basePersona,
-      ...(options.disableReasoning === undefined
-        ? {}
-        : { disableReasoning: options.disableReasoning }),
+      // 依据通道能力矩阵决定是否启用上游推理流：collapsible 通道默认开启，drop 通道默认关闭；
+      // 宿主也可显式传入 disableReasoning（如环境变量覆盖）强制开关。
+      disableReasoning:
+        options.disableReasoning ?? options.capabilities.thinkingChannel !== "collapsible",
     });
   }
 

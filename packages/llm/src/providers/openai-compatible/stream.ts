@@ -131,3 +131,100 @@ export function parseSseJson(data: string): JsonObject {
     });
   }
 }
+
+export type ThinkSplitSegment =
+  | { readonly type: "thought"; readonly text: string }
+  | { readonly type: "text"; readonly text: string };
+
+const OPEN_THINK_TAG = "<think>";
+const CLOSE_THINK_TAG = "</think>";
+
+/**
+ * 计算 `buffer` 末尾与目标标签 `tag` 前缀重叠的最大长度（用于跨 chunk 边界安全切分）。
+ * 例如当 `tag` 为 `"<think>"`、`buffer` 为 `"答案 <thi"` 时返回 `4`，
+ * 调用方只保留末尾 4 字符待下一帧拼接，前面安全部分立即可流式下发，零额外延迟。
+ */
+function trailingPartialTagLength(lowerBuffer: string, lowerTag: string): number {
+  const maxCandidate = Math.min(lowerBuffer.length, lowerTag.length - 1);
+  for (let len = maxCandidate; len >= 1; len -= 1) {
+    if (lowerBuffer.endsWith(lowerTag.slice(0, len))) {
+      return len;
+    }
+  }
+  return 0;
+}
+
+/**
+ * 流式内嵌 `<think>...</think>` 标签切分状态机（兼容 OpenRouter / vLLM / Ollama 等推理模型）。
+ *
+ * 关键不变量：
+ * 1. 标签可能被网络分包在任意字节位置切开（如 `"<th"` + `"ink>"`、`"</thi"` + `"nk>"`），
+ *    通过“仅保留末尾最大可能标签前缀”的滑动边界缓冲，既保证零误拆，又保证普通文本即时流出；
+ * 2. 大小写不敏感匹配 `<think>` 与 `</think>`，支持单次回复内出现多段思考块；
+ * 3. 流结束时必须调用 `flush()`：未匹配成完整标签的残余字符（如 `"a <"`）按当前状态安全吐出，
+ *    未闭合的 `<think>` 尾段仍归属 `thought`，严禁泄露进正文 `text`。
+ */
+export class InlineThinkTagSplitter {
+  #buffer = "";
+  #inThink = false;
+
+  public push(chunk: string): ThinkSplitSegment[] {
+    if (chunk.length === 0) {
+      return [];
+    }
+    this.#buffer += chunk;
+    const segments: ThinkSplitSegment[] = [];
+
+    while (this.#buffer.length > 0) {
+      const lower = this.#buffer.toLowerCase();
+      if (!this.#inThink) {
+        const openIdx = lower.indexOf(OPEN_THINK_TAG);
+        if (openIdx >= 0) {
+          if (openIdx > 0) {
+            segments.push({ type: "text", text: this.#buffer.slice(0, openIdx) });
+          }
+          this.#buffer = this.#buffer.slice(openIdx + OPEN_THINK_TAG.length);
+          this.#inThink = true;
+          continue;
+        }
+        // 未发现完整 `<think>`：仅暂存末尾可能构成 `<think>` 前缀的片段，其余正文立刻放出。
+        const holdLen = trailingPartialTagLength(lower, OPEN_THINK_TAG);
+        const safeLen = this.#buffer.length - holdLen;
+        if (safeLen > 0) {
+          segments.push({ type: "text", text: this.#buffer.slice(0, safeLen) });
+          this.#buffer = this.#buffer.slice(safeLen);
+        }
+        break;
+      }
+
+      const closeIdx = lower.indexOf(CLOSE_THINK_TAG);
+      if (closeIdx >= 0) {
+        if (closeIdx > 0) {
+          segments.push({ type: "thought", text: this.#buffer.slice(0, closeIdx) });
+        }
+        this.#buffer = this.#buffer.slice(closeIdx + CLOSE_THINK_TAG.length);
+        this.#inThink = false;
+        continue;
+      }
+      // 仍在思考块内：仅暂存末尾可能构成 `</think>` 前缀的片段，其余思考增量即时流出。
+      const holdLen = trailingPartialTagLength(lower, CLOSE_THINK_TAG);
+      const safeLen = this.#buffer.length - holdLen;
+      if (safeLen > 0) {
+        segments.push({ type: "thought", text: this.#buffer.slice(0, safeLen) });
+        this.#buffer = this.#buffer.slice(safeLen);
+      }
+      break;
+    }
+
+    return segments;
+  }
+
+  public flush(): ThinkSplitSegment[] {
+    if (this.#buffer.length === 0) {
+      return [];
+    }
+    const remainder = this.#buffer;
+    this.#buffer = "";
+    return [{ type: this.#inThink ? "thought" : "text", text: remainder }];
+  }
+}

@@ -52,6 +52,97 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
     expect(state.thoughtsByTurn.t1?.streaming).toBe(false);
   });
 
+  it("收到 utterance.begin 与 thought.delta 时立即挂载 Bot 占位气泡，首帧 speech.chunk 平滑复用不重复", () => {
+    let state = reducer(initialState, {
+      type: "server-event",
+      event: {
+        type: "utterance.begin",
+        sessionId: "s1",
+        turnId: "t-think",
+        utteranceId: "u-think",
+      },
+    });
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0]).toMatchObject({
+      role: "bot",
+      turnId: "t-think",
+      utteranceId: "u-think",
+      text: "",
+      streaming: true,
+    });
+    expect(state.thoughtsByTurn["t-think"]).toEqual({ text: "", streaming: true });
+
+    state = reducer(state, {
+      type: "server-event",
+      event: {
+        type: "thought.delta",
+        sessionId: "s1",
+        turnId: "t-think",
+        utteranceId: "u-think",
+        deltaText: "推理链条",
+        chunkIndex: 0,
+      },
+    });
+    expect(state.messages).toHaveLength(1);
+    expect(state.thoughtsByTurn["t-think"]).toEqual({ text: "推理链条", streaming: true });
+
+    state = reducer(state, {
+      type: "server-event",
+      event: {
+        type: "speech.chunk",
+        sessionId: "s1",
+        turnId: "t-think",
+        utteranceId: "u-think",
+        deltaText: "最终回答",
+        isFinal: false,
+      },
+    });
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0]?.text).toBe("最终回答");
+
+    state = reducer(state, {
+      type: "server-event",
+      event: {
+        type: "utterance.finish",
+        sessionId: "s1",
+        result: {
+          utteranceId: "u-think",
+          turnId: "t-think",
+          actualSpokenText: "最终回答",
+          wasInterrupted: false,
+        },
+      },
+    });
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0]?.streaming).toBe(false);
+    expect(state.thoughtsByTurn["t-think"]).toEqual({ text: "推理链条", streaming: false });
+
+    // 无任何思考输出的普通轮次，在 utterance.finish 后清理空思考占位，不残留空白折叠条。
+    let plain = reducer(initialState, {
+      type: "server-event",
+      event: {
+        type: "utterance.begin",
+        sessionId: "s1",
+        turnId: "t-plain",
+        utteranceId: "u-plain",
+      },
+    });
+    plain = reducer(plain, {
+      type: "server-event",
+      event: {
+        type: "utterance.finish",
+        sessionId: "s1",
+        result: {
+          utteranceId: "u-plain",
+          turnId: "t-plain",
+          actualSpokenText: "直接回复",
+          wasInterrupted: false,
+        },
+      },
+    });
+    expect(plain.thoughtsByTurn["t-plain"]).toBeUndefined();
+  });
+
   it("处理 interaction.requested / resolved 挂起与收起，以及 failure.notice 标记隔离消息", () => {
     let state = reducer(initialState, {
       type: "activated",

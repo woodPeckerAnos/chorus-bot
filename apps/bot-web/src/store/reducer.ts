@@ -3,6 +3,7 @@ import {
   applyQuarantineToMessages,
   attachArtifacts,
   collectSparkArtifacts,
+  ensureStreamingBot,
   mergeMessages,
   messagesFromEvents,
   reconcileAppendedUserSpoke,
@@ -160,6 +161,8 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
       const prev = state.thoughtsByTurn[event.turnId];
       return {
         ...state,
+        // 若 thought.delta 先于 speech.chunk（或无前置 utterance.begin）抵达，立即挂载 Bot 占位气泡以呈现 Thinking… 折叠条。
+        messages: ensureStreamingBot(state.messages, event.utteranceId, event.turnId),
         thoughtsByTurn: {
           ...state.thoughtsByTurn,
           [event.turnId]: {
@@ -197,6 +200,19 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
     case "utterance.finish":
     case "utterance.abort": {
       const existingThought = state.thoughtsByTurn[event.result.turnId];
+      let nextThoughts = state.thoughtsByTurn;
+      if (existingThought !== undefined) {
+        if (existingThought.text.trim().length === 0) {
+          // 无任何思考流输出的普通轮次，结束后移除空占位条目，不保留无意义折叠条。
+          const { [event.result.turnId]: _removed, ...rest } = state.thoughtsByTurn;
+          nextThoughts = rest;
+        } else {
+          nextThoughts = {
+            ...state.thoughtsByTurn,
+            [event.result.turnId]: { ...existingThought, streaming: false },
+          };
+        }
+      }
       return {
         ...state,
         messages: settleBot(
@@ -206,14 +222,7 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
           event.result.actualSpokenText,
           event.result.wasInterrupted,
         ),
-        ...(existingThought === undefined
-          ? {}
-          : {
-              thoughtsByTurn: {
-                ...state.thoughtsByTurn,
-                [event.result.turnId]: { ...existingThought, streaming: false },
-              },
-            }),
+        thoughtsByTurn: nextThoughts,
       };
     }
     case "turn.telemetry":
@@ -293,8 +302,21 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
         sparkArtifactUrls: collectSparkArtifacts(event.mindState, state.sparkArtifactUrls),
       };
     }
-    case "utterance.begin":
-      return state;
+    case "utterance.begin": {
+      const prevThought = state.thoughtsByTurn[event.turnId];
+      return {
+        ...state,
+        // 首帧开始即创建流式占位气泡与呼吸思考条，确保用户立刻得到反馈。
+        messages: ensureStreamingBot(state.messages, event.utteranceId, event.turnId),
+        thoughtsByTurn: {
+          ...state.thoughtsByTurn,
+          [event.turnId]: {
+            text: prevThought?.text ?? "",
+            streaming: true,
+          },
+        },
+      };
+    }
     default:
       // 外部 JSON 事件在运行时可能出现未知或缺失的 type，兜底保留原状态避免 useReducer 置为 undefined。
       return state;

@@ -4,19 +4,30 @@ import { useState } from "react";
 interface ThoughtDisclosureProps {
   readonly text: string;
   readonly streaming: boolean;
+  /** 当前气泡是否已开始收到正文 speech.chunk；用于非推理模型开播正文后隐藏空的 Thinking… 占位。 */
+  readonly hasSpeech?: boolean;
 }
 
 /**
  * 思维链折叠条（thought_delta 专用）：
- * 默认折叠为低密度微状态指示条，与下方正文 speech_delta 气泡严格视觉隔离；
- * 展开后以等宽静音文字只读呈现思考轨迹。
+ * - 思考中（streaming=true）：即使尚未吐出首个正文字符也立即呈现带呼吸动态的 `Thinking…` 条，
+ *   支持随时点击展开实时查看流式推理轨迹；
+ * - 结束后（streaming=false）：静默收敛为 `Thought process · N chars` 折叠摘要；
+ * - 若整轮从未产出思考内容且已进入正文或结束，自动隐藏避免噪音。
  */
-export function ThoughtDisclosure({ text, streaming }: ThoughtDisclosureProps) {
+export function ThoughtDisclosure({ text, streaming, hasSpeech = false }: ThoughtDisclosureProps) {
   const [open, setOpen] = useState(false);
-  if (text.trim().length === 0) return null;
+  const hasThoughtText = text.trim().length > 0;
+  if (!hasThoughtText && (!streaming || hasSpeech)) return null;
 
   return (
-    <div className="mb-2 w-full rounded-chip border border-line bg-chip-soft/90 text-[12px] text-soft">
+    <div
+      data-testid="thought-disclosure"
+      data-streaming={streaming ? "true" : "false"}
+      className={`mb-2 w-full rounded-chip border text-[12px] text-soft transition-colors ${
+        streaming ? "border-aegean-border bg-aegean-bg/45" : "border-line bg-chip-soft/90"
+      }`}
+    >
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
@@ -33,14 +44,25 @@ export function ThoughtDisclosure({ text, streaming }: ThoughtDisclosureProps) {
           strokeWidth={1.8}
           className={`shrink-0 ${streaming ? "animate-pulse text-aegean" : "text-muted"}`}
         />
-        <span className="font-medium">{streaming ? "Thinking…" : "Thought process"}</span>
-        <span className="ml-auto font-mono text-[11px] tabular-nums text-muted">
-          {text.length} chars
-        </span>
+        {streaming ? (
+          <>
+            <span className="animate-pulse font-medium text-aegean">Thinking…</span>
+            <span className="ml-auto font-mono text-[11px] tabular-nums text-muted">
+              {hasThoughtText ? `${text.length} chars` : "streaming"}
+            </span>
+          </>
+        ) : (
+          <span className="font-medium text-soft">
+            Thought process ·{" "}
+            <span className="font-mono text-[11px] tabular-nums text-muted">
+              {text.length} chars
+            </span>
+          </span>
+        )}
       </button>
       {open && (
         <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-words border-t border-line px-3 py-2 font-mono text-[11px] leading-[1.55] text-soft">
-          {text}
+          {hasThoughtText ? text : "正在思考中，等待推理流输出…"}
         </pre>
       )}
     </div>

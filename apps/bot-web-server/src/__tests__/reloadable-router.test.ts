@@ -2,7 +2,13 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FakeLlmClient, type ModelProfile, type StreamChatRequest } from "@chorus-bot/llm";
+import {
+  FakeLlmClient,
+  type LlmClient,
+  type LlmStreamDelta,
+  type ModelProfile,
+  type StreamChatRequest,
+} from "@chorus-bot/llm";
 import { LlmConfigError, type ResolvedProfile } from "../model-router.js";
 import { ReloadableModelRouter, type RouterSnapshot } from "../reloadable-router.js";
 
@@ -49,6 +55,12 @@ async function collect(stream: AsyncIterable<string>): Promise<string[]> {
   const chunks: string[] = [];
   for await (const chunk of stream) chunks.push(chunk);
   return chunks;
+}
+
+async function collectEvents(stream: AsyncIterable<LlmStreamDelta>): Promise<LlmStreamDelta[]> {
+  const events: LlmStreamDelta[] = [];
+  for await (const event of stream) events.push(event);
+  return events;
 }
 
 async function modelsFile(content = "model: a\n"): Promise<string> {
@@ -244,5 +256,53 @@ describe("ReloadableModelRouter", () => {
     expect(failed.ok).toBe(false);
     expect(models()).toEqual(PROFILES.map(() => "model-b"));
     expect(router.status().reloadError).toContain("CHORUS_LLM_BASE_URL_TYPO");
+  });
+
+  it("透传底层 streamChatEvents 分轨思维链，热重载不打断在途流，且无 streamChatEvents 时平滑回退", async () => {
+    const path = await modelsFile("model: a\n");
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const clientA: LlmClient = Object.assign(new FakeLlmClient(), {
+      async *streamChatEvents(): AsyncIterable<LlmStreamDelta> {
+        yield { type: "thought", text: "思考第一步" };
+        await gate;
+        yield { type: "speech", text: "最终答复A" };
+      },
+    });
+    const clientB: LlmClient = {
+      generateStructured: () => {
+        throw new Error("not used");
+      },
+      planToolCalls: () => {
+        throw new Error("not used");
+      },
+      async *streamChat() {
+        yield "纯正文B";
+      },
+    };
+
+    const load = vi.fn(async (file: string) => {
+      const text = await readFile(file, "utf8");
+      return text.includes("model: b")
+        ? { router: clientB, profiles: [profileOf("model-b")] }
+        : { router: clientA, profiles: [profileOf("model-a")] };
+    });
+    const router = await ReloadableModelRouter.load(path, { load, watch: false });
+
+    const inFlight = router.streamChatEvents(REQUEST)[Symbol.asyncIterator]();
+    expect((await inFlight.next()).value).toEqual({ type: "thought", text: "思考第一步" });
+
+    await writeFile(path, "model: b\n", "utf8");
+    expect((await router.reload()).ok).toBe(true);
+
+    // 在途流继续绑定旧快照完成正文输出；后续新流切换至新快照并兼容无 streamChatEvents 的旧 client。
+    release();
+    expect((await inFlight.next()).value).toEqual({ type: "speech", text: "最终答复A" });
+    expect(await collectEvents(router.streamChatEvents(REQUEST))).toEqual([
+      { type: "speech", text: "纯正文B" },
+    ]);
   });
 });

@@ -69,6 +69,8 @@ export interface WebBotOptions {
   readonly extensionSpecs?: readonly ExtensionProcessSpec[];
   /** 可选覆盖内置角色卡目录（默认 `extensions/style-pipeline/cards`）。 */
   readonly builtinCardsDirectory?: string;
+  /** 可选覆盖 Talker 推理流开关；缺省按 ChannelCapabilities.thinkingChannel 与 CHORUS_DISABLE_REASONING 决定。 */
+  readonly disableReasoning?: boolean;
 }
 
 export interface WebBot {

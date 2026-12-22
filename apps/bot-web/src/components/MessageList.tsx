@@ -136,7 +136,11 @@ export function MessageList() {
               />
               <div className="flex min-w-0 max-w-[74%] flex-col items-start">
                 {thought !== undefined && (
-                  <ThoughtDisclosure text={thought.text} streaming={thought.streaming} />
+                  <ThoughtDisclosure
+                    text={thought.text}
+                    streaming={thought.streaming}
+                    hasSpeech={message.text.length > 0}
+                  />
                 )}
                 <div
                   className={`rounded-bubble border px-[22px] py-[18px] text-[14px] leading-[1.6] text-ink shadow-bubble ${
@@ -167,6 +171,12 @@ export function MessageList() {
                     ) : (
                       <p className="italic text-muted">No speech delivered</p>
                     )
+                  ) : message.streaming && message.text.length === 0 ? (
+                    <p className="flex items-center gap-2 text-[13px] text-muted">
+                      <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-aegean" />
+                      <span>正在整理回复…</span>
+                      <span className="inline-block animate-pulse text-aegean">▍</span>
+                    </p>
                   ) : (
                     paragraphs.map((paragraph, index) => (
                       <p
