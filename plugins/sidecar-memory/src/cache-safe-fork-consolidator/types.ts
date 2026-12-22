@@ -1,5 +1,11 @@
 import type { WorkingCanvasProjection } from "@chorus-bot/contracts";
-import type { LlmClient, LlmMessage, LlmToolDefinition, LlmUsage } from "@chorus-bot/llm";
+import type {
+  LlmClient,
+  LlmMessage,
+  LlmToolDefinition,
+  LlmUsage,
+  ModelProfile,
+} from "@chorus-bot/llm";
 import type { MemoryColdStore } from "../memory-cold-store.js";
 import type { MemoryDatabase } from "../memory-db.js";
 import type { CanvasEditOutcome } from "../types.js";
@@ -13,6 +19,17 @@ import type { WorkingCanvasManager } from "../working-canvas-manager.js";
  * `persona → priorityDirectives → committed recentTurns` 与 `tools` 100% 逐字节一致。
  */
 export interface ForkStablePrefix {
+  /** 与主循环一致的模型路由档位（缺省回退 `"talker_chat"` 以兼容既有调用方）。 */
+  readonly profile?: ModelProfile;
+  /**
+   * 变体 A 热缓存铁律：必须与主循环保持 100% 一致的推理开关。
+   * 严禁把开启思考的主循环在 Fork 时切换为 `disableReasoning: true`（实测会令缓存命中率直接归零）。
+   */
+  readonly disableReasoning?: boolean;
+  /** 会话级前缀缓存路由键（与主循环共享 `prompt_cache_key` 头）。 */
+  readonly promptCacheKey?: string;
+  /** 会话级亲和 ID（与主循环共享 `session_id` / `x-session-id` 头）。 */
+  readonly sessionId?: string;
   readonly cacheableSystemPrefix: string;
   readonly prioritySystemContext?: string;
   readonly messages: readonly LlmMessage[];

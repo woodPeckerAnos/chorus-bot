@@ -19,6 +19,17 @@ export interface SpeechConversationTurn {
   readonly text: string;
 }
 
+/**
+ * 由常驻控制面（`FreehandExecutiveLoop`）通过 `chorus speak` 发给独立 Talker 的结构化发言指令。
+ * 与大脑物理分离：Talker 仅消费此发言意图、已核实事实与语气提示，绝不接触主循环内部 bash 日志。
+ */
+export interface ExecutiveTalkerDirective {
+  readonly intent: string;
+  readonly facts: readonly string[];
+  readonly tone?: string;
+  readonly replyTo?: string;
+}
+
 export interface TalkerRequest {
   readonly userText?: string;
   readonly stance: StanceFrame;
@@ -26,6 +37,8 @@ export interface TalkerRequest {
   readonly recentTurns: readonly SpeechConversationTurn[];
   readonly signal: AbortSignal;
   readonly speechDirective?: Extract<SpeechDirective, { kind: "ACK" | "UTTER" }>;
+  /** 来自 Freehand 主循环 `chorus speak` 的解耦发言指令；存在时优先于旧版 StanceFrame/ACK 协议。 */
+  readonly executiveDirective?: ExecutiveTalkerDirective;
   readonly verifiedFacts?: readonly VerifiedFactSnapshot[];
   readonly turnContext?: TurnContextSnapshot;
   readonly mindVersion?: number;

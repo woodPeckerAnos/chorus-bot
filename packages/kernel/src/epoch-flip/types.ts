@@ -2,6 +2,7 @@
  * 前台 `recentTurns` Epoch 翻页的物理参数、配置、决策与快照类型。
  * 由 `epoch-flip-controller.ts` 统一再导出，既有导入路径保持不变。
  */
+import type { LlmMessage } from "@chorus-bot/llm";
 
 /**
  * 前台 `recentTurns` Epoch 整块翻页默认物理参数（纯物理量纲，严格零语义规则）。
@@ -34,6 +35,11 @@ export interface EpochCommittedTurn {
   readonly turnId: string;
   readonly userText?: string;
   readonly assistantText: string;
+  /**
+   * 可选原子工具调用闭环组消息序列（包含 `assistant(reasoning + content + tool_calls)`、
+   * 全部配对的 `role: "tool"` 回执与 Meter 行），确保翻页裁切绝不撕裂工具协议对。
+   */
+  readonly messages?: readonly LlmMessage[];
   /** 复用零依赖 `estimateCanvasTokens` 计算的本轮物理 Token 估算值。 */
   readonly estimatedTokens: number;
   readonly committedSeq?: number;

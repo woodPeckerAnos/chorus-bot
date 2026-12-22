@@ -81,6 +81,8 @@ interface MutableSessionRuntime {
   lastUserText?: string;
   lastAmbientNotes?: readonly string[];
   committedSeqCounter: number;
+  /** 上一次写入 EpochFlipController 时在 `transcript.items` 中的末尾偏移，保证本轮原子切片无缝衔接。 */
+  lastEpochRecordedItemIndex: number;
   updatedAt: string;
 }
 
@@ -308,6 +310,7 @@ export class FreehandExecutiveLoop {
       totalCachedTokens: 0,
       totalOutputTokens: 0,
       committedSeqCounter: 0,
+      lastEpochRecordedItemIndex: 0,
       updatedAt: this.#now().toISOString(),
     };
     this.#sessions.set(sessionId, session);
@@ -777,12 +780,19 @@ export class FreehandExecutiveLoop {
       return;
     }
     const committedSeq = ++session.committedSeqCounter;
+    // 抽取自上次登记以来新追加的完整原子工具调用闭环组消息，使 CostGate 与原子切片精确反映真实 Token 体积。
+    const startIdx = Math.min(session.lastEpochRecordedItemIndex, session.transcript.items.length);
+    const newItems = session.transcript.items
+      .slice(startIdx)
+      .filter((item) => item.kind !== "epoch_header");
+    session.lastEpochRecordedItemIndex = session.transcript.items.length;
     ctrl.recordCommittedTurn({
       sessionId: session.sessionId,
       turnId: spoken.turnId,
       userText: spoken.userText,
       assistantText: spoken.spokenText,
       committedSeq,
+      ...(newItems.length > 0 ? { messages: newItems.map((item) => item.message) } : {}),
     });
 
     const flip: InFlightEpochFlip | undefined = ctrl.beginFlipIfEligible(session.sessionId);
@@ -846,6 +856,7 @@ export class FreehandExecutiveLoop {
       nextHeaderContent: nextHeader,
       retainedItems,
     });
+    session.lastEpochRecordedItemIndex = session.transcript.items.length;
   }
 
   #activeRunningJobCount(sessionId: string): number {

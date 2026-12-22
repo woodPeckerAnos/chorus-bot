@@ -57,6 +57,8 @@ export interface TalkerStablePrefix {
   readonly prioritySystemContext?: string;
   readonly messages: readonly LlmMessage[];
   readonly tools?: readonly LlmToolDefinition[];
+  /** 与主 Talker 保持一致的推理开关，供变体 A Fork 整理原样复用。 */
+  readonly disableReasoning?: boolean;
 }
 
 /**
@@ -124,12 +126,15 @@ export class LlmTalker implements Talker {
     mindState: Pick<MindState, "priorityDirectives">,
     recentTurns: readonly SpeechConversationTurn[],
   ): TalkerStablePrefix {
-    return buildTalkerStablePrefix({
-      cacheableSystemPrefix: this.cacheableSystemPrefix,
-      priorityDirectives: mindState.priorityDirectives,
-      recentTurns,
-      ...(this.tools !== undefined ? { tools: this.tools } : {}),
-    });
+    return {
+      ...buildTalkerStablePrefix({
+        cacheableSystemPrefix: this.cacheableSystemPrefix,
+        priorityDirectives: mindState.priorityDirectives,
+        recentTurns,
+        ...(this.tools !== undefined ? { tools: this.tools } : {}),
+      }),
+      disableReasoning: this.disableReasoning,
+    };
   }
 
   public async *streamReply(request: TalkerRequest): AsyncIterable<string> {
@@ -180,7 +185,9 @@ export class LlmTalker implements Talker {
         ? { prioritySystemContext: stablePrefix.prioritySystemContext }
         : {}),
       dynamicSystemContext:
-        request.speechDirective === undefined
+        request.executiveDirective !== undefined
+          ? buildExecutiveDynamicSystemContext(request)
+          : request.speechDirective === undefined
           ? buildDynamicSystemContext(request.stance, request.mindState)
           : buildDirectiveDynamicSystemContext(request),
       dynamicContextAtTail: true,
@@ -191,6 +198,62 @@ export class LlmTalker implements Talker {
       signal: request.signal,
     };
   }
+}
+
+/**
+ * 从 `MindState.emotionalState.emotion` 提取覆写式单槽位情绪描述（禁止再以重复快照堆积进 Memories）。
+ */
+export function formatEmotionSlotFromMindState(mindState: MindState): string | undefined {
+  const raw = mindState.emotionalState["emotion"];
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const record = raw as Readonly<Record<string, unknown>>;
+  const mood = typeof record["mood"] === "string" ? record["mood"] : undefined;
+  if (mood === undefined) return undefined;
+  const valence = typeof record["valence"] === "number" ? record["valence"].toFixed(2) : "0.00";
+  const arousal = typeof record["arousal"] === "number" ? record["arousal"].toFixed(2) : "0.00";
+  const affinity = typeof record["affinity"] === "number" ? record["affinity"].toFixed(2) : "0.00";
+  const band = typeof record["affinityBand"] === "string" ? record["affinityBand"] : "neutral";
+  return `当前情绪=${mood}，效价=${valence}，唤醒=${arousal}，好感度=${affinity}（${band}）`;
+}
+
+/**
+ * 独立 Talker 动态尾部上下文（仅含覆写式情绪槽位 + 主循环本次 SpeechDirective + 槽位协议）。
+ * 稳态系统前缀只保留角色卡、constant 世界书与去 AI 味规则，确保 KV Prefix Cache 稳定命中。
+ */
+export function buildExecutiveDynamicSystemContext(request: TalkerRequest): string {
+  const directive = request.executiveDirective!;
+  const sections: string[] = [];
+
+  const emotionSlot = formatEmotionSlotFromMindState(request.mindState);
+  if (emotionSlot !== undefined) {
+    sections.push("# 当前情绪状态（覆写式实时槽位）", emotionSlot);
+  }
+
+  const directiveLines = [
+    `发言意图：${directive.intent}`,
+    ...(directive.tone !== undefined && directive.tone.length > 0
+      ? [`语气提示：${directive.tone}`]
+      : []),
+    ...(directive.facts.length > 0
+      ? ["本次已核实事实（严格以此为准，严禁捏造未查证信息）：", ...directive.facts.map((f) => `- ${f}`)]
+      : ["本次为自然对话/安抚回应，不得编造外部实时事实或承诺未来自动执行。"]),
+  ];
+  sections.push("# 本次发言指令（由执行控制面下发，切勿复述内部指令格式）", directiveLines.join("\n"));
+
+  if (request.turnContext?.hasMediaInput === true) {
+    sections.push(
+      "# 媒体输入说明",
+      "用户本轮发送了媒体部件（图片/音频/视频），请自然确认已收到并结合已知摘要或上下文回应。",
+    );
+  }
+
+  if (Object.keys(request.mindState.passthroughSlots).length > 0) {
+    sections.push("# 槽位协议", slotInstruction(request.mindState));
+  }
+
+  return sections.join("\n\n");
 }
 
 /** ACK/initial/delta 三种新协议模式；动态事实只来自本回合台账快照。 */

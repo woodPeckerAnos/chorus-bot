@@ -6,6 +6,13 @@
  * `./epoch-flip/cost-gate.ts`，配置和结果类型位于 `./epoch-flip/types.ts`。
  */
 import type { ConversationMessage } from "@chorus-bot/store";
+import type { LlmMessage } from "@chorus-bot/llm";
+import { estimateMessagesTokens } from "./executive/output-spill.js";
+import {
+  groupAtomicLlmMessages,
+  sliceAtomicLlmMessageGroups,
+  validateAtomicToolGroupIntegrity,
+} from "./epoch-flip/atomic-groups.js";
 import {
   evaluateEpochCostGate,
   estimateTurnTokens,
@@ -35,6 +42,12 @@ export {
   estimateTurnTokens,
   resolveEpochFlipConfig,
 } from "./epoch-flip/cost-gate.js";
+export {
+  groupAtomicLlmMessages,
+  sliceAtomicLlmMessageGroups,
+  validateAtomicToolGroupIntegrity,
+  type AtomicLlmMessageGroup,
+} from "./epoch-flip/atomic-groups.js";
 export type {
   CommitEpochFlipResult,
   EpochCommittedTurn,
@@ -107,6 +120,8 @@ export class EpochFlipController {
     readonly turnId: string;
     readonly userText?: string;
     readonly assistantText: string;
+    /** 可选原子工具调用闭环组消息列表（用于主循环 transcript 精确原子切片）。 */
+    readonly messages?: readonly LlmMessage[];
     readonly committedSeq?: number;
   }): EpochCommittedTurn {
     const session = this.#getOrCreateSession(input.sessionId);
@@ -118,11 +133,20 @@ export class EpochFlipController {
 
     const userText =
       input.userText !== undefined && input.userText.length > 0 ? input.userText : undefined;
+    const atomicMessages =
+      input.messages !== undefined && input.messages.length > 0
+        ? Object.freeze([...input.messages])
+        : undefined;
+    const estimatedTokens =
+      atomicMessages !== undefined
+        ? estimateMessagesTokens(atomicMessages)
+        : estimateTurnTokens(userText, input.assistantText);
     const entry: EpochCommittedTurn = Object.freeze({
       turnId: input.turnId,
       ...(userText !== undefined ? { userText } : {}),
       assistantText: input.assistantText,
-      estimatedTokens: estimateTurnTokens(userText, input.assistantText),
+      ...(atomicMessages !== undefined ? { messages: atomicMessages } : {}),
+      estimatedTokens,
       ...(input.committedSeq !== undefined ? { committedSeq: input.committedSeq } : {}),
     });
 
@@ -195,6 +219,53 @@ export class EpochFlipController {
       }
     }
     return messages;
+  }
+
+  /**
+   * 投影当前活跃 Epoch 的原子消息序列（保留完整的 `assistant(reasoning + tool_calls)` + `tool` 闭环组）。
+   * 若轮次仅记录纯文本 `userText`/`assistantText`，平滑投影为常规 user/assistant 消息。
+   */
+  public getActiveAtomicMessages(sessionId: string): readonly LlmMessage[] {
+    const session = this.#sessions.get(sessionId);
+    if (session === undefined) return [];
+    return this.#projectAtomicMessages(session.turns);
+  }
+
+  /**
+   * 仅投影截至指定 `flipWatermarkTurnId`（含）的原子消息序列，供变体 A `CacheSafeForkConsolidator`
+   * 精确复现发起翻页瞬间的完整热缓存前缀（绝不拆散任何 tool_call / tool_result 对）。
+   */
+  public getCommittedAtomicMessagesUpTo(
+    sessionId: string,
+    watermarkTurnId?: string,
+  ): readonly LlmMessage[] {
+    const session = this.#sessions.get(sessionId);
+    if (session === undefined) return [];
+    let slice: readonly EpochCommittedTurn[] = session.turns;
+    if (watermarkTurnId !== undefined) {
+      const idx = session.turns.findIndex((t) => t.turnId === watermarkTurnId);
+      if (idx >= 0) {
+        slice = session.turns.slice(0, idx + 1);
+      }
+    }
+    return this.#projectAtomicMessages(slice);
+  }
+
+  #projectAtomicMessages(turns: readonly EpochCommittedTurn[]): readonly LlmMessage[] {
+    const out: LlmMessage[] = [];
+    for (const turn of turns) {
+      if (turn.messages !== undefined && turn.messages.length > 0) {
+        out.push(...turn.messages);
+      } else {
+        if (turn.userText !== undefined && turn.userText.length > 0) {
+          out.push({ role: "user", content: turn.userText });
+        }
+        if (turn.assistantText.trim().length > 0) {
+          out.push({ role: "assistant", content: turn.assistantText });
+        }
+      }
+    }
+    return Object.freeze(out);
   }
 
   /** 只读评估当前会话是否满足 Epoch 翻页门控（不改变任何内部状态）。 */

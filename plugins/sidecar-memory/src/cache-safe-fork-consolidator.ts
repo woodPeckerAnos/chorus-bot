@@ -53,9 +53,11 @@ export {
  * 同模型 Cache-Safe Fork 全局记忆整理器（V2.2）。
  *
  * 核心不变量：
- * 1. **Wire 层缓存 100% 对齐：** 使用与主 Talker 完全相同的 `talker_chat` 档位、`disableReasoning: true`、
- *    字节一致的 `cacheableSystemPrefix`、`prioritySystemContext`、已提交 `recentTurns` 与 `tools`；
- *    绝不使用会隐式改写系统提示的 `response_format` / `json_schema`；
+ * 1. **变体 A Wire 层热缓存 100% 对齐：** 原样沿用主循环/主 Talker 的 `profile`、`disableReasoning`
+ *    （严禁擅自切为 `reasoning_effort: "none"`）、`promptCacheKey`/`sessionId` 缓存亲和头、
+ *    字节一致的 `cacheableSystemPrefix`、`prioritySystemContext`、原子消息前缀与 `tools`（如 `[BASH_TOOL]`）；
+ *    绝不传 `tool_choice: "none"`，绝不使用会隐式改写系统提示的 `response_format` / `json_schema`，
+ *    仅靠末尾 `forkUserMessage` 指令禁调工具并输出 JSON；
  * 2. **完整复用 V2.1.3a 画布底座：** 复用 `WorkingCanvasManager`（`seal_and_fork`、`forkCarryOverMaxTokens`、
  *    同源防重守卫、三口径 `[meter]`、最多 1 次轻装重试、双组安全阀遥测与 `working_canvas_chapters` 隔离）与 `MemoryColdStore`；
  * 3. **零污染与 Fail-Closed：** 仅操作画布与冷库，永不写 `BOT_SPOKE`、永不进入 `recentTurns`；
@@ -207,8 +209,17 @@ export class CacheSafeForkConsolidator {
       }
       let collected = "";
       const stream = this.#llmClient.streamChat({
-        profile: "talker_chat",
-        disableReasoning: true,
+        // 变体 A 热缓存铁律：原样复用主循环 profile、推理开关、缓存路由头与 tools，严禁传 tool_choice: "none"。
+        profile: input.stablePrefix.profile ?? "talker_chat",
+        ...(input.stablePrefix.disableReasoning !== undefined
+          ? { disableReasoning: input.stablePrefix.disableReasoning }
+          : {}),
+        ...(input.stablePrefix.promptCacheKey !== undefined
+          ? { promptCacheKey: input.stablePrefix.promptCacheKey }
+          : {}),
+        ...(input.stablePrefix.sessionId !== undefined
+          ? { sessionId: input.stablePrefix.sessionId }
+          : {}),
         cacheableSystemPrefix: input.stablePrefix.cacheableSystemPrefix,
         ...(input.stablePrefix.prioritySystemContext !== undefined
           ? { prioritySystemContext: input.stablePrefix.prioritySystemContext }
@@ -288,7 +299,7 @@ export class CacheSafeForkConsolidator {
       const userSource =
         input.userUtteranceSource ??
         input.stablePrefix.messages
-          .filter((m) => m.role === "user")
+          .filter((m) => m.role === "user" && !m.content.startsWith("[meter] "))
           .map((m) => m.content)
           .join("\n");
       const turnIdStr = `fork:${input.triggerSeq}`;

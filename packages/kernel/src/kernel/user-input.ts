@@ -177,6 +177,9 @@ export abstract class KernelUserInput extends KernelRuntime {
       const groups = await Promise.all(
         this.registry
           .listSidecars()
+          // 情绪侧车改为覆写式单槽位（emotionalState.emotion）喂给 Talker，
+          // 绝不再重复 append 进 MindState.recalledMemories 造成 `情绪=calm` 刷屏。
+          .filter((sidecar) => sidecar.sidecarId !== "emotion")
           .map((sidecar) => this.prefetchOne(sidecar, sessionId, userText, scope)),
       );
       return groups.flat();

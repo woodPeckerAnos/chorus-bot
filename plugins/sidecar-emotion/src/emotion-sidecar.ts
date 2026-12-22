@@ -126,8 +126,16 @@ function transitionMood(
 }
 
 /**
+ * 将当前会话的覆写式情绪状态格式化为单槽位紧凑说明（喂给独立 Talker 动态尾部，绝不重复追加进 Memories 列表）。
+ */
+export function formatEmotionSlot(state: EmotionState): string {
+  return `情绪=${state.mood}，效价=${state.valence.toFixed(2)}，唤醒=${state.arousal.toFixed(2)}，好感度=${state.affinity.toFixed(2)}（${state.affinityBand}）。`;
+}
+
+/**
  * 轻量、无 LLM、完全确定性的会话情绪状态机。
- * 它只产出提示与命名空间补丁，不直接写 MindState，因此不存在多侧车并发覆盖。
+ * 它维护会话级覆写式情绪槽位并产出命名空间补丁 `emotionalState.emotion`，不直接写 MindState，
+ * 也不应被重复 append 进 `MindState.recalledMemories`。
  */
 export class EmotionSidecar implements CognitiveSidecar {
   public readonly sidecarId = "emotion";
@@ -146,9 +154,12 @@ export class EmotionSidecar implements CognitiveSidecar {
   }): Promise<readonly string[]> {
     if (input.signal.aborted || input.sessionId.trim().length === 0) return [];
     const state = this.getState(input.sessionId);
-    return Object.freeze([
-      `情绪=${state.mood}，效价=${state.valence.toFixed(2)}，唤醒=${state.arousal.toFixed(2)}，好感度=${state.affinity.toFixed(2)}（${state.affinityBand}）。`,
-    ]);
+    return Object.freeze([formatEmotionSlot(state)]);
+  }
+
+  /** 直接读取当前会话的覆写式情绪单槽位文案（供独立 Talker 动态尾部按需消费）。 */
+  public formatSlot(sessionId: string): string {
+    return formatEmotionSlot(this.getState(sessionId));
   }
 
   public async onTurnCommitted(input: {

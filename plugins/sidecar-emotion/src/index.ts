@@ -3,6 +3,7 @@
  */
 export {
   EmotionSidecar,
+  formatEmotionSlot,
   type AffinityBand,
   type EmotionEvent,
   type EmotionMood,
