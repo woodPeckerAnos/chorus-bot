@@ -107,6 +107,10 @@ export interface TurnContextSnapshot {
   readonly userMessage: string;
   readonly recentHistory: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
   readonly spokenInThisTurn: readonly SpokenInThisTurn[];
+  /** 本轮输入是否包含显式媒体部件（image / audio / video），用于防止纯媒体消息静默结束回合。 */
+  readonly hasMediaInput?: boolean;
+  /** 低权重、非指令权威的只读环境参考注脚（如位置标签与精度），仅在地点/天气/周边/路线等场景按需选用。 */
+  readonly ambientNotes?: readonly string[];
 }
 
 export interface TurnConstraints {

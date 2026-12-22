@@ -213,6 +213,12 @@ export function buildDirectiveDynamicSystemContext(request: TalkerRequest): stri
     stableStringify(request.verifiedFacts ?? []),
     "严格依据上述已核实事实作答，不得编造未查证信息。若多条事实含时间或先后语义，以正文逻辑、eventTime/createdAt 与最新状态为准。不要朗读 factId、workerId 或版本号。",
   ];
+  if (request.turnContext?.hasMediaInput === true) {
+    sections.push(
+      "# 媒体输入说明",
+      "用户本轮发送了媒体部件（图片/音频/视频）。即使未命中额外记忆或媒体尚未完整解析，也请自然确认已收到该媒体，结合已知摘要/上下文回应或温和追问用户希望了解什么，不要生硬拒答或沉默。",
+    );
+  }
   if (directive.mode === "delta_update") {
     sections.push(
       "# 本轮已经实际送达的内容",

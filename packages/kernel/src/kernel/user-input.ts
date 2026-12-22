@@ -4,6 +4,7 @@ import type {
   FailureTaxonomy,
   InputEnvelope,
 } from "@chorus-bot/contracts";
+import { buildAmbientNote } from "../context-compiler.js";
 import { type ParsedV2Projection, deduplicate, parseV2Projection } from "./helpers.js";
 import { KernelRuntime } from "./runtime.js";
 import type { TurnAcceptance } from "../silent-kernel.js";
@@ -31,6 +32,7 @@ export abstract class KernelUserInput extends KernelRuntime {
       readonly role: "user" | "assistant";
       readonly text: string;
     }[];
+    readonly ambientNotes?: readonly string[];
   }): Promise<TurnAcceptance> {
     // 抢占不能等数据库或 prefetch：先同步中止旧 turn 的所有操作，再把旧 action 墓碑化。
     const previousTurnId = this.coordinator.currentTurnId(params.sessionId);
@@ -82,6 +84,16 @@ export abstract class KernelUserInput extends KernelRuntime {
               pragmaticTelemetry: syncProjection.pragmaticTelemetry,
             }),
       }));
+      const hasMediaInput =
+        params.inputEnvelope?.parts.some((part) => part.type === "media") ?? false;
+      // 优先复用 ContextCompiler 产出的只读环境注脚；若调用方直调内核但携带 inputEnvelope.ambient，则按同一规则派生。
+      const derivedAmbient =
+        params.ambientNotes !== undefined
+          ? params.ambientNotes
+          : (() => {
+              const note = buildAmbientNote(params.inputEnvelope?.ambient);
+              return note === undefined ? [] : [note];
+            })();
       // startTurn 只同步启动 Gate，不 await LLM；新输入/ worker 回执因此可以继续进入队列。
       return this.coordinator.startTurn({
         sessionId: params.sessionId,
@@ -89,6 +101,8 @@ export abstract class KernelUserInput extends KernelRuntime {
         userText: params.userText,
         mindState: nextMindState ?? currentMindState,
         recentHistory,
+        hasMediaInput,
+        ambientNotes: derivedAmbient,
       });
     });
   }

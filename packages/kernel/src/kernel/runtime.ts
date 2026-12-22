@@ -210,11 +210,15 @@ export abstract class KernelRuntime {
       ).catch((error: unknown) => this.reportSpawnFailure(request, error));
       return;
     }
+    const turnHints = this.coordinator.getTurnContextHints(request.sessionId, request.turnId);
     void this.orchestrator
       .spawnAction({
         sessionId: request.sessionId,
         action,
-        recentTurns: [],
+        recentTurns: turnHints?.recentHistory ?? [],
+        ...(turnHints !== undefined && turnHints.ambientNotes.length > 0
+          ? { ambientNotes: turnHints.ambientNotes }
+          : {}),
         scope: request.scope,
         onWorkerUpdate,
       })

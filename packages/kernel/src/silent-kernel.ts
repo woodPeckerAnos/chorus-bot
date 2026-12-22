@@ -78,6 +78,8 @@ export interface SlowOrchestrator {
     readonly sessionId: string;
     readonly action: PlannedAction;
     readonly recentTurns: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
+    /** 低权重、非指令权威的只读环境参考注脚（如 ambient.location），供工具参数规划按需选用。 */
+    readonly ambientNotes?: readonly string[];
     readonly scope?: EffectScope;
     readonly onWorkerUpdate: (update: WorkerStepUpdate) => Promise<void>;
   }): Promise<void>;
@@ -140,6 +142,8 @@ export interface SilentKernel {
       readonly role: "user" | "assistant";
       readonly text: string;
     }[];
+    /** 可选由 ContextCompiler 产出的低权重只读环境参考注脚（如 ambient.location）。 */
+    readonly ambientNotes?: readonly string[];
   }): Promise<TurnAcceptance>;
 
   handleWorkerUpdate(sessionId: string, update: WorkerStepUpdate): Promise<MindState | null>;

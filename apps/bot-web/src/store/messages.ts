@@ -1,5 +1,5 @@
 import { artifactUrlsForEvent } from "../lib/artifacts";
-import type { ChatMessage, DomainEvent, FailureNotice, MindState } from "../types";
+import type { ChatMessage, DomainEvent, FailureNotice, MindState, TurnError } from "../types";
 
 /**
  * 累积观察到的 Spark 产物地址：Spark 被消费后会从 pendingSparks 消失，这里留底，
@@ -255,4 +255,50 @@ export function settleBot(
     wasInterrupted,
   };
   return next;
+}
+
+export interface SilentSettledNotice {
+  readonly turnId: string;
+  readonly reason: string;
+  readonly at: number;
+}
+
+/**
+ * 极端情况下若最新一轮对话以 `TURN_SETTLED (utterCount === 0)` 静默结算且无 Bot 气泡或错误提示，
+ * 返回轻量系统状态条信息，避免聊天区没有任何反馈、让用户误以为卡死。
+ * 注：被更新用户输入抢占（SUPERSEDED）属于正常打断，不提示静默结束。
+ */
+export function findSilentSettledNotice(
+  events: readonly DomainEvent[],
+  messages: readonly ChatMessage[],
+  turnErrors: readonly TurnError[],
+  failureNotices: readonly FailureNotice[],
+): SilentSettledNotice | null {
+  const lastMessage = messages.at(-1);
+  if (
+    lastMessage === undefined ||
+    lastMessage.role !== "user" ||
+    lastMessage.turnId === undefined
+  ) {
+    return null;
+  }
+  const turnId = lastMessage.turnId;
+  const settled = events.findLast(
+    (event): event is Extract<DomainEvent, { type: "TURN_SETTLED" }> =>
+      event.type === "TURN_SETTLED" && event.turnId === turnId,
+  );
+  if (settled === undefined || settled.utterCount > 0 || settled.reason === "SUPERSEDED") {
+    return null;
+  }
+  const hasBotForTurn = messages.some((msg) => msg.role === "bot" && msg.turnId === turnId);
+  if (hasBotForTurn) return null;
+  const hasErrorOrFailure =
+    turnErrors.some((err) => err.turnId === turnId && err.stage !== "step0") ||
+    failureNotices.some((notice) => notice.turnId === turnId);
+  if (hasErrorOrFailure) return null;
+  return {
+    turnId,
+    reason: settled.reason,
+    at: Date.parse(settled.timestamp),
+  };
 }

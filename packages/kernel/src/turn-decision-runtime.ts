@@ -38,6 +38,8 @@ export function buildTurnDecisionInput(
       userMessage: turn.userMessage,
       recentHistory: turn.recentHistory,
       spokenInThisTurn: turn.spokenInThisTurn.map((item) => ({ ...item })),
+      ...(turn.hasMediaInput ? { hasMediaInput: true } : {}),
+      ...(turn.ambientNotes.length > 0 ? { ambientNotes: [...turn.ambientNotes] } : {}),
     },
     mindState: { verifiedFacts: [...turn.facts.values()].map((fact) => ({ ...fact })) },
     meter: {
@@ -126,6 +128,31 @@ export function sanitizeTurnDecision(
           ? { kind: "SILENT" }
           : { kind: "UTTER", mode, requiredFactIds };
     }
+  }
+
+  // 纯媒体输入防静默吞噬硬不变量：
+  // 当用户本轮发送了显式 media 部件（图片/音频/视频）且尚未发出任何正式回复（utterCount === 0），
+  // 若此时已无待派发工作、无在途 Worker 且无待处理重入（继续保持 SILENT 将直接导致 utterCount=0 结算），
+  // 确定性升级为 UTTER(initial)，确保至少进入 Talker 给出自然确认、解读或引导追问。
+  if (
+    turn.hasMediaInput &&
+    speech.kind === "SILENT" &&
+    work.length === 0 &&
+    turn.activeWorkers.size === 0 &&
+    !turn.pendingReentry &&
+    !turn.speechInFlight &&
+    !turn.wallExpired &&
+    turn.utterCount === 0 &&
+    turn.utterCount < turn.limits.maxUtterances
+  ) {
+    const unspoken = [...turn.facts.values()]
+      .filter((fact) => fact.mindVersion > turn.lastSpokenMindVersion)
+      .map((fact) => fact.factId);
+    speech = {
+      kind: "UTTER",
+      mode: "initial",
+      requiredFactIds: unspoken,
+    };
   }
   return { speech, work, rationale: decision.rationale };
 }

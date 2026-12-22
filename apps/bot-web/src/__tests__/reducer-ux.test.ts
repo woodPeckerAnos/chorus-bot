@@ -6,6 +6,7 @@ import {
   parseRawThreadLogLines,
 } from "../lib/context-feed";
 import { initialState, reducer } from "../store/reducer";
+import { findSilentSettledNotice } from "../store/messages";
 
 describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离与外挂观测）", () => {
   it("聚合 thought.delta 并在 utterance.finish 后收敛 streaming 状态", () => {
@@ -141,6 +142,62 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
       },
     });
     expect(plain.thoughtsByTurn["t-plain"]).toBeUndefined();
+  });
+
+  it("极端情况下收到 utterCount=0 的 TURN_SETTLED 时派生轻量系统状态条，SUPERSEDED 不误报", () => {
+    const baseUser = {
+      id: "u:t-silent:1",
+      eventId: "evt-u-s",
+      role: "user" as const,
+      text: "测试消息",
+      streaming: false,
+      turnId: "t-silent",
+    };
+    const notice = findSilentSettledNotice(
+      [
+        {
+          type: "TURN_SETTLED",
+          eventId: "evt-settle-1",
+          sessionId: "s1",
+          timestamp: "2026-12-22T00:00:01.000Z",
+          turnId: "t-silent",
+          reason: "COMPLETED",
+          mindVersion: 0,
+          lastSpokenMindVersion: 0,
+          reentryCount: 2,
+          recallHopCount: 1,
+          utterCount: 0,
+        },
+      ],
+      [baseUser],
+      [],
+      [],
+    );
+    expect(notice?.turnId).toBe("t-silent");
+    expect(notice?.reason).toBe("COMPLETED");
+
+    // 被更新用户输入抢占（SUPERSEDED）或已有 Bot 气泡时，不显示静默结束条。
+    const superseded = findSilentSettledNotice(
+      [
+        {
+          type: "TURN_SETTLED",
+          eventId: "evt-settle-2",
+          sessionId: "s1",
+          timestamp: "2026-12-22T00:00:01.000Z",
+          turnId: "t-silent",
+          reason: "SUPERSEDED",
+          mindVersion: 0,
+          lastSpokenMindVersion: 0,
+          reentryCount: 1,
+          recallHopCount: 0,
+          utterCount: 0,
+        },
+      ],
+      [baseUser],
+      [],
+      [],
+    );
+    expect(superseded).toBeNull();
   });
 
   it("处理 interaction.requested / resolved 挂起与收起，以及 failure.notice 标记隔离消息", () => {

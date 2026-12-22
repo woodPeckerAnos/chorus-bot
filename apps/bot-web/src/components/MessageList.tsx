@@ -1,8 +1,10 @@
-import { FileText, Image as ImageIcon, MapPin, ShieldAlert } from "lucide-react";
+import { FileText, Image as ImageIcon, Info, MapPin, ShieldAlert } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { extractEnvelopeBadges } from "../lib/context-feed";
+import { findSilentSettledNotice } from "../store/messages";
 import { useStore } from "../store";
 import { ArtifactPreview } from "./ArtifactPreview";
+import { MarkdownContent } from "./MarkdownContent";
 import { MicroLabels } from "./MicroLabels";
 import { ThoughtDisclosure } from "./ThoughtDisclosure";
 
@@ -21,11 +23,17 @@ function formatClock(at: number | undefined): string | null {
 export function MessageList() {
   const { state } = useStore();
   const bottomRef = useRef<HTMLDivElement>(null);
+  const silentSettledNotice = findSilentSettledNotice(
+    state.events,
+    state.messages,
+    state.turnErrors,
+    state.failureNotices,
+  );
 
   useEffect(() => {
     if (state.messages.length === 0) return;
     bottomRef.current?.scrollIntoView({ behavior: "instant", block: "end" });
-  }, [state.messages]);
+  }, [state.messages, silentSettledNotice?.turnId]);
 
   if (state.messages.length === 0) {
     return (
@@ -111,7 +119,6 @@ export function MessageList() {
               </div>
             );
           }
-          const paragraphs = message.text.split(/\n{2,}/);
           const empty = message.text.length === 0 && !message.streaming;
           const quarantined = message.visibility === "quarantined";
           const thought =
@@ -178,18 +185,7 @@ export function MessageList() {
                       <span className="inline-block animate-pulse text-aegean">▍</span>
                     </p>
                   ) : (
-                    paragraphs.map((paragraph, index) => (
-                      <p
-                        // biome-ignore lint/suspicious/noArrayIndexKey: 段落是单条消息内可切片的只读文本，没有独立状态或稳定 ID。
-                        key={`${message.id}:${index}`}
-                        className={`whitespace-pre-wrap ${index > 0 ? "mt-3" : ""}`}
-                      >
-                        {paragraph}
-                        {message.streaming && index === paragraphs.length - 1 && (
-                          <span className="ml-0.5 inline-block animate-pulse text-aegean">▍</span>
-                        )}
-                      </p>
-                    ))
+                    <MarkdownContent content={message.text} streaming={message.streaming} />
                   )}
                   {/* 一个字都没送达时不是“被截断”而是生成失败；truncated 只标注真实截断。 */}
                   {message.wasInterrupted === true && !empty && (
@@ -210,6 +206,15 @@ export function MessageList() {
             </div>
           );
         })}
+        {silentSettledNotice !== null && (
+          <div
+            data-testid="silent-settled-notice"
+            className="mx-auto flex items-center gap-2 rounded-full border border-line bg-chip-soft px-3.5 py-1.5 text-[12px] text-soft"
+          >
+            <Info size={13} strokeWidth={1.8} className="shrink-0 text-muted" />
+            <span>本回合已静默结束（未触发发言 · {silentSettledNotice.reason}）</span>
+          </div>
+        )}
         <div ref={bottomRef} />
       </div>
     </div>

@@ -99,6 +99,8 @@ export interface TurnRuntime {
   readonly startedAtMs: number;
   readonly userMessage: string;
   readonly recentHistory: TurnContextSnapshot["recentHistory"];
+  readonly hasMediaInput: boolean;
+  readonly ambientNotes: readonly string[];
   readonly scope: EffectScope;
   readonly trace: TurnLatencyTrace;
   readonly limits: Required<TurnCoordinatorLimits>;
@@ -141,6 +143,8 @@ export interface StartTurnInput {
   readonly userText: string;
   readonly mindState: MindState;
   readonly recentHistory: TurnContextSnapshot["recentHistory"];
+  readonly hasMediaInput?: boolean;
+  readonly ambientNotes?: readonly string[];
 }
 
 export interface WorkerCompletionInput {

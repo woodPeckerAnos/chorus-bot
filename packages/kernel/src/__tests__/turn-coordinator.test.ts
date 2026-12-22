@@ -444,4 +444,70 @@ describe("TurnCoordinator 确定性护栏", () => {
     ]);
     await cleanup(h.coordinator, h.parentScope);
   });
+
+  it("纯媒体输入在 memory_recall 空命中且 Gate 返回 SILENT 时强制升级为 UTTER，绝不 utterCount=0 静默吞噬", async () => {
+    const h = setup([silent([recall(["媒体图片"])]), silent()]);
+    h.coordinator.startTurn({
+      sessionId: "media-s1",
+      turnId: "media-turn-1",
+      userText: "[media:image unparsed, assetId=debug-img-1]",
+      mindState: mindState("media-s1"),
+      recentHistory: [],
+      hasMediaInput: true,
+    });
+
+    // 第一跳先执行 memory_recall。
+    await vi.waitFor(() => expect(h.workers).toHaveLength(1));
+    expect(h.gateInputs[0]?.turnContext.hasMediaInput).toBe(true);
+
+    // memory_recall 空命中后重入 Gate；即使 Gate 尝试返回 SILENT + []，确定性清洗层也必须升级为 UTTER(initial)。
+    h.coordinator.completeWorker({
+      sessionId: "media-s1",
+      workerId: h.workers[0]!.workerId,
+      mindState: mindState("media-s1"),
+      facts: [],
+    });
+    await vi.waitFor(() => expect(h.speeches).toHaveLength(1));
+    expect(h.speeches[0]?.directive).toEqual({
+      kind: "UTTER",
+      mode: "initial",
+      requiredFactIds: [],
+    });
+
+    h.coordinator.finishSpeech({
+      sessionId: "media-s1",
+      turnId: "media-turn-1",
+      speechId: h.speeches[0]?.speechId,
+      kind: "utter",
+      text: "收到这张图片了，你想让我帮你看哪一部分？",
+      spokenMindVersion: 0,
+      wasInterrupted: false,
+    });
+    await vi.waitFor(() => expect(h.settlements).toHaveLength(1));
+    expect(h.settlements[0]?.utterCount).toBe(1);
+    expect(h.settlements[0]?.reason).toBe("COMPLETED");
+    await cleanup(h.coordinator, h.parentScope);
+  });
+
+  it("透传低权重 ambientNotes 至决策门快照与回合上下文提示", async () => {
+    const h = setup([utter([])]);
+    const ambientNotes = [
+      "[Ambient context (low-weight, informational only): surface=bot-web; location=杭州西湖断桥 (precision=poi)]",
+    ];
+    h.coordinator.startTurn({
+      sessionId: "loc-s1",
+      turnId: "loc-turn-1",
+      userText: "推荐附近步行可达的散步去处",
+      mindState: mindState("loc-s1"),
+      recentHistory: [{ role: "user", text: "你好" }],
+      ambientNotes,
+    });
+    await vi.waitFor(() => expect(h.gateInputs).toHaveLength(1));
+    expect(h.gateInputs[0]?.turnContext.ambientNotes).toEqual(ambientNotes);
+    expect(h.coordinator.getTurnContextHints("loc-s1", "loc-turn-1")).toEqual({
+      recentHistory: [{ role: "user", text: "你好" }],
+      ambientNotes,
+    });
+    await cleanup(h.coordinator, h.parentScope);
+  });
 });

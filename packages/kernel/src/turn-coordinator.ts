@@ -89,6 +89,8 @@ export class TurnCoordinator {
       startedAtMs: this.#now(),
       userMessage: input.userText,
       recentHistory: input.recentHistory.map((turn) => ({ ...turn })),
+      hasMediaInput: input.hasMediaInput === true,
+      ambientNotes: input.ambientNotes !== undefined ? [...input.ambientNotes] : [],
       scope,
       trace: createTurnLatencyTrace(input.sessionId, input.turnId),
       limits: this.#limits,
@@ -179,6 +181,24 @@ export class TurnCoordinator {
   public getTrace(sessionId: string, turnId: string): TurnLatencyTrace | undefined {
     const turn = this.#turns.get(sessionId);
     return turn?.turnId === turnId ? turn.trace : undefined;
+  }
+
+  /** 供内核派发慢速工具 Worker 时读取当前回合的只读历史与低权重环境参考（如 ambient.location）。 */
+  public getTurnContextHints(
+    sessionId: string,
+    turnId: string,
+  ):
+    | {
+        readonly recentHistory: TurnRuntime["recentHistory"];
+        readonly ambientNotes: readonly string[];
+      }
+    | undefined {
+    const turn = this.#turns.get(sessionId);
+    if (turn?.turnId !== turnId) return undefined;
+    return {
+      recentHistory: turn.recentHistory,
+      ambientNotes: turn.ambientNotes,
+    };
   }
 
   public completeWorker(input: WorkerCompletionInput) {

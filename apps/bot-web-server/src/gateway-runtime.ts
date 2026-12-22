@@ -250,6 +250,9 @@ export function createGatewayLiveBridge(deps: {
       inputEnvelope: outcome.envelope,
       skipUserEventAppend: true,
       precompiledHistory: compiledHistory,
+      ...(outcome.compiledContext !== undefined && outcome.compiledContext.ambientNotes.length > 0
+        ? { ambientNotes: outcome.compiledContext.ambientNotes }
+        : {}),
     });
     return {
       duplicated: false,
