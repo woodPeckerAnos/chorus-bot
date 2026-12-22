@@ -7,6 +7,7 @@ import {
 } from "../lib/context-feed";
 import { initialState, reducer } from "../store/reducer";
 import { findSilentSettledNotice } from "../store/messages";
+import { describeExtensionStatus } from "../components/ExtensionsPanel";
 
 describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离与外挂观测）", () => {
   it("聚合 thought.delta 并在 utterance.finish 后收敛 streaming 状态", () => {
@@ -356,5 +357,28 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
     expect(state.messages).toHaveLength(1);
     expect(state.messages[0]?.eventId).toBe("evt-u99");
     expect(state.messages[0]?.inputEnvelope?.parts).toHaveLength(3);
+  });
+
+  it("将扩展熔断态与进程存活态准确映射为双语状态徽章（kill -9 后不亮绿灯）", () => {
+    expect(describeExtensionStatus({ state: "CLOSED", alive: true })).toMatchObject({
+      label: "运行中 (CLOSED)",
+      tone: "healthy",
+    });
+    expect(describeExtensionStatus({ state: "CLOSED", alive: false })).toMatchObject({
+      label: "已退出 · 待重建",
+      tone: "exited",
+    });
+    expect(describeExtensionStatus({ state: "OPEN", alive: true })).toMatchObject({
+      label: "已熔断 (OPEN)",
+      tone: "open",
+    });
+    expect(describeExtensionStatus({ state: "HALF_OPEN", alive: true })).toMatchObject({
+      label: "探活中 (HALF_OPEN)",
+      tone: "half_open",
+    });
+    expect(describeExtensionStatus({ state: "ROLLBACK", alive: true })).toMatchObject({
+      label: "回滚中 (ROLLBACK)",
+      tone: "rollback",
+    });
   });
 });

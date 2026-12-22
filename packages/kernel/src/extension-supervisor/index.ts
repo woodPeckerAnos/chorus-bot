@@ -64,6 +64,16 @@ interface ExtensionSlot {
   rollingBack: boolean;
   rollbackPromise: Promise<void> | undefined;
   lastInputSummary: string;
+  /** 槽位累计调用次数（跨 60s 滑动窗单调递增）。 */
+  lifetimeCalls: number;
+  /** 最近一次调用耗时（毫秒）。 */
+  lastLatencyMs: number | null;
+  /** 子进程意外退出累计次数。 */
+  crashCount: number;
+  /** 自愈重建成功累计次数。 */
+  restartCount: number;
+  /** 最近一次非金丝雀意外退出的诊断说明；重建成功后清空。 */
+  lastCrashReason: string | undefined;
 }
 
 /**
@@ -124,10 +134,10 @@ export class ExtensionSupervisor {
 
   /** 启动并注册一个外层扩展子进程，完成 sys.hello 握手后接管其声明的 Hooks。 */
   public async register(spec: ExtensionProcessSpec): Promise<ExtensionManifest> {
-    const worker = await this.#bootWorker(spec, () => {
+    const worker = await this.#bootWorker(spec, (code, signal) => {
       const slot = this.#slots.get(spec.extensionId);
       if (slot !== undefined && slot.worker === worker) {
-        void this.#handleUnexpectedCrash(slot, worker);
+        void this.#handleUnexpectedCrash(slot, worker, code, signal);
       }
     });
     const manifest = worker.manifest;
@@ -149,6 +159,11 @@ export class ExtensionSupervisor {
       rollingBack: false,
       rollbackPromise: undefined,
       lastInputSummary: "",
+      lifetimeCalls: 0,
+      lastLatencyMs: null,
+      crashCount: 0,
+      restartCount: 0,
+      lastCrashReason: undefined,
     };
     this.#slots.set(spec.extensionId, slot);
     this.#bindHooks(slot, manifest.hooks);
@@ -184,9 +199,9 @@ export class ExtensionSupervisor {
 
     let shadowWorker: ManagedExtensionProcess | undefined;
     try {
-      shadowWorker = await this.#bootWorker(nextSpec, () => {
+      shadowWorker = await this.#bootWorker(nextSpec, (code, signal) => {
         if (slot.worker === shadowWorker) {
-          void this.#handleUnexpectedCrash(slot, shadowWorker);
+          void this.#handleUnexpectedCrash(slot, shadowWorker, code, signal);
         }
       });
       const manifest = shadowWorker.manifest;
@@ -288,10 +303,18 @@ export class ExtensionSupervisor {
     if (!slot.worker.alive) {
       await this.#respawnSlotWorker(slot);
     }
+    const startedAt = performance.now();
     const trace = getCurrentTurnTrace();
     const traceId = trace?.traceId ?? `ctrl-${input.method}-${randomUUID().slice(0, 8)}`;
-    const raw = await slot.worker.call(input.method, input.params, input.timeoutMs, traceId);
-    return input.parse(raw);
+    slot.lifetimeCalls += 1;
+    try {
+      const raw = await slot.worker.call(input.method, input.params, input.timeoutMs, traceId);
+      slot.lastLatencyMs = Math.round(Math.max(0, performance.now() - startedAt) * 100) / 100;
+      return input.parse(raw);
+    } catch (error: unknown) {
+      slot.lastLatencyMs = Math.round(Math.max(0, performance.now() - startedAt) * 100) / 100;
+      throw error;
+    }
   }
 
   /** 对单个扩展发起 sys.ping 并校验 RSS 上限；超限时强杀并立刻熔断 OPEN。 */
@@ -335,6 +358,11 @@ export class ExtensionSupervisor {
         lastKnownGoodSpec: slot.lastKnownGoodSpec,
         inCanary: this.#isInActiveCanary(slot, nowMs),
         canaryStartedAt: slot.canaryStartedAt,
+        lifetimeCalls: slot.lifetimeCalls,
+        lastLatencyMs: slot.lastLatencyMs,
+        crashCount: slot.crashCount,
+        restartCount: slot.restartCount,
+        lastCrashReason: slot.lastCrashReason,
         nowMs,
       }),
     );
@@ -394,6 +422,7 @@ export class ExtensionSupervisor {
 
     const inputSummary = summarizeHookInput(method, params);
     slot.lastInputSummary = inputSummary;
+    slot.lifetimeCalls += 1;
 
     try {
       // 若子进程先前已退出但熔断器尚未 OPEN（或进入 HALF_OPEN 探测），先尝试重建子进程。
@@ -405,6 +434,7 @@ export class ExtensionSupervisor {
       const validated = validate(raw);
       slot.breaker.recordSuccess(this.#now());
       const durationMs = Math.max(0, performance.now() - startedAt);
+      slot.lastLatencyMs = Math.round(durationMs * 100) / 100;
       recordExtensionCallTrace({
         extensionId: slot.extensionId,
         buildRef: slot.worker.spec.buildRef,
@@ -447,6 +477,7 @@ export class ExtensionSupervisor {
 
       const result = fallback();
       const durationMs = Math.max(0, performance.now() - startedAt);
+      slot.lastLatencyMs = Math.round(durationMs * 100) / 100;
       recordExtensionCallTrace({
         extensionId: slot.extensionId,
         buildRef: slot.worker.spec.buildRef,
@@ -469,7 +500,7 @@ export class ExtensionSupervisor {
 
   async #bootWorker(
     spec: ExtensionProcessSpec,
-    onUnexpectedExit: () => void,
+    onUnexpectedExit: (code: number | null, signal: NodeJS.Signals | null) => void,
   ): Promise<ManagedExtensionProcess> {
     const childScope = this.#scope.fork(`ext:${spec.extensionId}@${spec.buildRef}`);
     const worker = new ManagedExtensionProcess(spec, childScope, { onUnexpectedExit });
@@ -485,27 +516,57 @@ export class ExtensionSupervisor {
   async #respawnSlotWorker(slot: ExtensionSlot): Promise<void> {
     const spec = slot.worker.spec;
     const oldWorker = slot.worker;
-    const freshWorker = await this.#bootWorker(spec, () => {
+    const freshWorker = await this.#bootWorker(spec, (code, signal) => {
       if (slot.worker === freshWorker) {
-        void this.#handleUnexpectedCrash(slot, freshWorker);
+        void this.#handleUnexpectedCrash(slot, freshWorker, code, signal);
       }
     });
     slot.worker = freshWorker;
     if (freshWorker.manifest !== undefined) {
       slot.manifest = freshWorker.manifest;
     }
+    // 自愈重建成功：递增重启计数、清除上次崩溃提示，并立刻触发一次 sys.ping 采集新进程真实 RSS。
+    slot.restartCount += 1;
+    slot.lastCrashReason = undefined;
+    await freshWorker.ping(DEFAULT_PING_TIMEOUT_MS).catch(() => undefined);
     void oldWorker.scope.dispose("respawn-replaced").catch(this.#onDiagnosticError);
   }
 
   async #handleUnexpectedCrash(
     slot: ExtensionSlot,
     crashedWorker: ManagedExtensionProcess,
+    code: number | null,
+    signal: NodeJS.Signals | null,
   ): Promise<void> {
     if (this.#scope.signal.aborted || slot.rollingBack || slot.worker !== crashedWorker) {
       return;
     }
     const nowMs = this.#now();
-    if (!this.#isInActiveCanary(slot, nowMs)) return;
+    slot.crashCount += 1;
+    const exitReason = `Process exited unexpectedly (code=${String(code)}, signal=${String(signal)})`;
+    slot.lastCrashReason = exitReason;
+
+    if (!this.#isInActiveCanary(slot, nowMs)) {
+      // 非金丝雀期意外退出（如空闲态 kill -9）：立即写入内存诊断记录供运维面板排障，
+      // 不改变金丝雀回滚快照落盘语义，下一次调用到达时由 #respawnSlotWorker 自动自愈拉起。
+      const stats = slot.breaker.windowStats(nowMs);
+      const diagnosticSnapshot = buildFaultSnapshot({
+        extensionId: slot.extensionId,
+        buildRef: crashedWorker.spec.buildRef,
+        circuitState: slot.breaker.state,
+        reason: exitReason,
+        nowMs,
+        inputSummary: slot.lastInputSummary || "idle process exit (no in-flight request)",
+        stderrTail: crashedWorker.stderrTail(),
+        failureCount: Math.max(stats.failureCount, slot.crashCount),
+        failureRate: stats.totalCalls > 0 ? stats.failureRate : 0,
+      });
+      this.#faultSnapshots.push(diagnosticSnapshot);
+      if (this.#faultSnapshots.length > 50) {
+        this.#faultSnapshots.shift();
+      }
+      return;
+    }
 
     slot.canaryCrashCount += 1;
     if (slot.canaryCrashCount >= 2) {
@@ -564,9 +625,9 @@ export class ExtensionSupervisor {
         }
 
         await faultyWorker.forceKill().catch(this.#onDiagnosticError);
-        const restored = await this.#bootWorker(restoreSpec, () => {
+        const restored = await this.#bootWorker(restoreSpec, (code, signal) => {
           if (slot.worker === restored) {
-            void this.#handleUnexpectedCrash(slot, restored);
+            void this.#handleUnexpectedCrash(slot, restored, code, signal);
           }
         });
         slot.worker = restored;
@@ -574,6 +635,9 @@ export class ExtensionSupervisor {
           slot.manifest = restored.manifest;
           this.#bindHooks(slot, restored.manifest.hooks);
         }
+        slot.restartCount += 1;
+        slot.lastCrashReason = undefined;
+        await restored.ping(DEFAULT_PING_TIMEOUT_MS).catch(() => undefined);
         slot.inCanary = false;
         slot.canaryStartedAt = undefined;
         slot.canaryCrashCount = 0;

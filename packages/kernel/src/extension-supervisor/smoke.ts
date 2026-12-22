@@ -7,6 +7,7 @@ import {
   PreprocessInputResultSchema,
   RenderEgressResultSchema,
   type ChannelCapabilities,
+  type CircuitBreakerState,
   type DecoratePromptParams,
   type DecoratePromptResult,
   type ExtensionFaultSnapshot,
@@ -149,11 +150,12 @@ export async function persistFaultSnapshot(
   return filePath;
 }
 
-/** 构造金丝雀自动回滚时的结构化故障诊断快照。 */
+/** 构造金丝雀自动回滚或意外退出的结构化故障诊断快照。 */
 export function buildFaultSnapshot(input: {
   readonly extensionId: string;
   readonly buildRef: string;
-  readonly rollbackToRef: string;
+  readonly rollbackToRef?: string;
+  readonly circuitState?: CircuitBreakerState;
   readonly reason: string;
   readonly nowMs: number;
   readonly inputSummary: string;
@@ -165,9 +167,9 @@ export function buildFaultSnapshot(input: {
     snapshotId: `fault_${input.extensionId}_${Date.now()}_${randomUUID().slice(0, 6)}`,
     extensionId: input.extensionId,
     buildRef: input.buildRef,
-    rollbackToRef: input.rollbackToRef,
+    ...(input.rollbackToRef === undefined ? {} : { rollbackToRef: input.rollbackToRef }),
     reason: input.reason,
-    circuitState: "ROLLBACK",
+    circuitState: input.circuitState ?? "ROLLBACK",
     failedAt: new Date(input.nowMs).toISOString(),
     inputSummary: input.inputSummary,
     stderrTail: [...input.stderrTail],
@@ -210,9 +212,16 @@ export function buildExtensionRuntimeSnapshot(input: {
   readonly lastKnownGoodSpec: ExtensionProcessSpec | undefined;
   readonly inCanary: boolean;
   readonly canaryStartedAt: number | undefined;
+  readonly lifetimeCalls: number;
+  readonly lastLatencyMs: number | null;
+  readonly crashCount: number;
+  readonly restartCount: number;
+  readonly lastCrashReason: string | undefined;
   readonly nowMs: number;
 }): ExtensionRuntimeSnapshot {
   const stats = input.breaker.windowStats(input.nowMs);
+  const alive = input.worker.alive;
+  const effectiveLastError = input.breaker.lastError ?? input.lastCrashReason;
   return {
     extensionId: input.extensionId,
     buildRef: input.worker.spec.buildRef,
@@ -221,11 +230,16 @@ export function buildExtensionRuntimeSnapshot(input: {
       : { lastKnownGoodRef: input.lastKnownGoodSpec.buildRef }),
     bannedBuildRefs: [...input.bannedBuildRefs],
     state: input.breaker.state,
-    pid: input.worker.pid,
-    rssBytes: input.worker.rssBytes,
-    pendingCount: input.worker.pendingCount,
+    alive,
+    pid: alive ? input.worker.pid : null,
+    rssBytes: alive ? input.worker.rssBytes : 0,
+    pendingCount: alive ? input.worker.pendingCount : 0,
     failureCount: stats.failureCount,
     totalCalls: stats.totalCalls,
+    lifetimeCalls: input.lifetimeCalls,
+    lastLatencyMs: input.lastLatencyMs,
+    crashCount: input.crashCount,
+    restartCount: input.restartCount,
     failureRate: stats.failureRate,
     consecutiveFailures: input.breaker.consecutiveFailures,
     consecutiveTimeouts: input.breaker.consecutiveTimeouts,
@@ -234,7 +248,7 @@ export function buildExtensionRuntimeSnapshot(input: {
       ? { canaryStartedAt: input.canaryStartedAt }
       : {}),
     ...(input.breaker.openUntil === undefined ? {} : { openUntil: input.breaker.openUntil }),
-    ...(input.breaker.lastError === undefined ? {} : { lastError: input.breaker.lastError }),
+    ...(effectiveLastError === undefined ? {} : { lastError: effectiveLastError }),
     hooks: [...input.manifest.hooks],
   };
 }

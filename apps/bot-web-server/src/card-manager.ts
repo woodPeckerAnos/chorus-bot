@@ -73,6 +73,7 @@ function mapControlErrorToStatus(error: unknown): {
 export class CharacterCardManager {
   readonly #gateway: Ring0Gateway;
   #activeCardId: string | null;
+  #activeCard: ManagedCharacterCardItem | null = null;
 
   public constructor(options: CharacterCardManagerOptions) {
     this.#gateway = options.gateway;
@@ -83,6 +84,18 @@ export class CharacterCardManager {
     return this.#activeCardId;
   }
 
+  public get activeCard(): ManagedCharacterCardItem | null {
+    return this.#activeCard;
+  }
+
+  /** 返回当前激活角色卡文件名（优先读最近同步的元数据，回退从 cardId 前缀推导）。 */
+  public get activeCardFilename(): string | null {
+    if (this.#activeCard !== null) return this.#activeCard.filename;
+    if (this.#activeCardId === null) return null;
+    const colon = this.#activeCardId.indexOf(":");
+    return colon >= 0 ? this.#activeCardId.slice(colon + 1) : this.#activeCardId;
+  }
+
   public async listCards(): Promise<CharacterCardListResponse> {
     try {
       const result = await this.#gateway.listCharacterCards(
@@ -90,6 +103,9 @@ export class CharacterCardManager {
       );
       if (this.#activeCardId === null && result.activeCardId !== null) {
         this.#activeCardId = result.activeCardId;
+      }
+      if (result.activeCard !== null) {
+        this.#activeCard = result.activeCard;
       }
       return result;
     } catch (error: unknown) {
@@ -136,6 +152,7 @@ export class CharacterCardManager {
             });
 
       this.#activeCardId = result.activeCardId;
+      this.#activeCard = result.activeCard;
       return {
         ok: true,
         status: 200,

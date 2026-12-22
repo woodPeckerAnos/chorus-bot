@@ -18,7 +18,11 @@ import {
   type ChannelCapabilities,
   type CognitiveSidecar,
   type DomainEvent,
+  type InflightActionRef,
   type MindState,
+  type Posture,
+  type StanceFrame,
+  type TurnDecisionObservation,
 } from "@chorus-bot/contracts";
 import {
   DefaultSilentKernel,
@@ -90,6 +94,79 @@ function resolveTalkerDisableReasoning(
     return false;
   }
   return thinkingChannel !== "collapsible";
+}
+
+/**
+ * 将事件驱动回合决策门（TurnDecisionGate）的实时决策投影为前端可观测的 StanceFrame：
+ * - 正在发言且有后台任务/ACK 过渡 -> `BRIDGE`；
+ * - 保持静默并等待记忆检索或工具 Worker -> `HOLD`；
+ * - 直接回答且无在途工作 -> `DIRECT`（若同回合先前已进入 HOLD/BRIDGE，完结发言时保留该真实姿态）；
+ * - 发言结束后无工作且保持静默（SPEECH_FINISHED 收尾）返回 `null`，避免覆盖已展示姿态。
+ */
+function projectDecisionToStanceFrame(
+  observation: TurnDecisionObservation,
+  stateVersion: number,
+  previousPosture: Posture | undefined,
+  resolveEtaTier: (capId: string) => InflightActionRef["etaTier"],
+): StanceFrame | null {
+  const { decision, meter, turnId } = observation;
+  const hasNewWork = decision.work.length > 0;
+  const hasActiveWork = hasNewWork || meter.activeWorkers.length > 0;
+
+  if (decision.speech.kind === "SILENT" && !hasActiveWork) {
+    return null;
+  }
+
+  let posture: Posture;
+  if (decision.speech.kind === "ACK" || (decision.speech.kind === "UTTER" && hasActiveWork)) {
+    posture = "BRIDGE";
+  } else if (decision.speech.kind === "SILENT" && hasActiveWork) {
+    posture = "HOLD";
+  } else {
+    posture = previousPosture ?? "DIRECT";
+  }
+
+  const inflightActions: InflightActionRef[] = [
+    ...meter.activeWorkers.map((worker) => ({
+      actionId: worker.workerId,
+      capId: worker.kind === "memory_recall" ? "memory_recall" : worker.querySummary,
+      intent: worker.querySummary,
+      etaTier: resolveEtaTier(
+        worker.kind === "memory_recall" ? "memory_recall" : worker.querySummary,
+      ),
+    })),
+    ...decision.work.map((work, idx) =>
+      work.kind === "MEMORY_RECALL"
+        ? {
+            actionId: `${turnId}:recall:${idx + 1}`,
+            capId: "memory_recall",
+            intent: work.queries.join(" | "),
+            etaTier: resolveEtaTier("memory_recall"),
+          }
+        : {
+            actionId: `${turnId}:spawn:${idx + 1}`,
+            capId: work.capability,
+            intent:
+              typeof work.input["intent"] === "string"
+                ? work.input["intent"]
+                : JSON.stringify(work.input),
+            etaTier: resolveEtaTier(work.capability),
+          },
+    ),
+  ];
+
+  return {
+    turnId,
+    stateVersion,
+    posture,
+    holdTimeoutMs: posture === "HOLD" ? 4_500 : 0,
+    interruptCurrentSpeech: false,
+    inflightActions,
+    missingCapabilities: [],
+    forbidClaimingIncapacity: posture === "BRIDGE" || decision.speech.kind === "ACK",
+    forbidGuessingFacts: true,
+    suggestedAngle: decision.rationale,
+  };
 }
 
 /**
@@ -323,6 +400,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       eventLog,
       rootScope,
       dataDirectory: options.dataDirectory,
+      telemetry,
       ...(options.extensionSpecs === undefined ? {} : { extensionSpecs: options.extensionSpecs }),
       ...(options.builtinCardsDirectory === undefined
         ? {}
@@ -332,10 +410,16 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
 
     // MindState 包装：任何权威更新（含侧车补丁、Spark 消费）都实时投影到前端。
     const innerMindStates = new SqliteMindStateStore(database);
+    const latestStateVersionBySession = new Map<string, number>();
     const mindStates: MindStateStore = {
-      get: (sessionId) => innerMindStates.get(sessionId),
+      get: async (sessionId) => {
+        const current = await innerMindStates.get(sessionId);
+        latestStateVersionBySession.set(sessionId, current.stateVersion);
+        return current;
+      },
       update: async (sessionId, updater, expectedVersion) => {
         const next = await innerMindStates.update(sessionId, updater, expectedVersion);
+        latestStateVersionBySession.set(sessionId, next.stateVersion);
         bus.publish(sessionId, { type: "mindstate", sessionId, mindState: next });
         return next;
       },
@@ -387,8 +471,42 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       capabilities: gatewayRuntime.capabilities,
       getCompiledContext: gatewayRuntime.getCompiledContext,
       getActiveCardId: () => gatewayRuntime.cardManager.activeCardId,
+      getActiveCardFilename: () => gatewayRuntime.cardManager.activeCardFilename,
+      telemetry,
       disableReasoning,
     });
+
+    // 将真实决策门产出的姿态（DIRECT / BRIDGE / HOLD）实时推送为 `type: "stance"` SSE 事件，
+    // 供 Inspector 的 StanceFrame 与 Bot 气泡下方 MicroLabels 展示。
+    const postureByTurn = new Map<string, Posture>();
+    const resolveEtaTier = (capId: string): InflightActionRef["etaTier"] => {
+      try {
+        return registry.getSpec(capId).latencyTier;
+      } catch {
+        return "MEDIUM";
+      }
+    };
+    const handleTurnDecision = (observation: TurnDecisionObservation): void => {
+      const key = `${observation.sessionId}\u0000${observation.turnId}`;
+      const stateVersion = latestStateVersionBySession.get(observation.sessionId) ?? 0;
+      const stance = projectDecisionToStanceFrame(
+        observation,
+        stateVersion,
+        postureByTurn.get(key),
+        resolveEtaTier,
+      );
+      if (stance === null) return;
+      if (postureByTurn.size >= 128) {
+        const oldest = postureByTurn.keys().next().value;
+        if (oldest !== undefined) postureByTurn.delete(oldest);
+      }
+      postureByTurn.set(key, stance.posture);
+      bus.publish(observation.sessionId, {
+        type: "stance",
+        sessionId: observation.sessionId,
+        stance,
+      });
+    };
 
     let gate: DefaultSpeechRunner;
     const sink: KernelEventSink = {
@@ -418,6 +536,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
           });
         },
       }),
+      onTurnDecision: handleTurnDecision,
       sink,
       parentScope: sessionsScope,
       prefetchTimeoutMs: PREFETCH_BUDGET_MS,
@@ -427,6 +546,7 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       runtime: gatewayRuntime,
       eventLog,
       kernel,
+      telemetry,
       touchSession: (sessionId) => sessions.touch(sessionId),
     });
 

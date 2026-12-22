@@ -310,11 +310,22 @@ export const ExtensionRuntimeSnapshotSchema = z.object({
   lastKnownGoodRef: z.string().min(1).optional(),
   bannedBuildRefs: z.array(z.string()),
   state: CircuitBreakerStateSchema,
+  /** 子进程实时存活布尔态；意外退出后立即置 false，避免与熔断器 CLOSED 混淆。 */
+  alive: z.boolean(),
   pid: z.number().int().positive().nullable(),
   rssBytes: z.number().int().nonnegative(),
   pendingCount: z.number().int().nonnegative(),
   failureCount: z.number().int().nonnegative(),
+  /** 近 60s 滑动窗口内调用数（用于计算窗口失败率）。 */
   totalCalls: z.number().int().nonnegative(),
+  /** 槽位生命周期累计总调用数（不随 60s 滑动窗归零）。 */
+  lifetimeCalls: z.number().int().nonnegative(),
+  /** 最近一次调用耗时（毫秒）；尚未被调用时为 null。 */
+  lastLatencyMs: z.number().nonnegative().nullable(),
+  /** 意外崩溃退出累计次数（含空闲态被 kill -9）。 */
+  crashCount: z.number().int().nonnegative(),
+  /** 自愈重建（respawn）成功累计次数。 */
+  restartCount: z.number().int().nonnegative(),
   failureRate: z.number().min(0).max(1),
   consecutiveFailures: z.number().int().nonnegative(),
   consecutiveTimeouts: z.number().int().nonnegative(),

@@ -7,6 +7,7 @@ import {
   type TalkerRequest,
   type TalkerStreamEvent,
 } from "@chorus-bot/speech";
+import type { TelemetryRecorder } from "./telemetry.js";
 
 export interface GatewayDecoratedTalkerOptions {
   readonly client: LlmClient;
@@ -19,6 +20,10 @@ export interface GatewayDecoratedTalkerOptions {
   ) => CompiledContextView | undefined;
   /** 宿主内存中记录的已激活角色卡 ID（纯字符串透传，宿主不直接碰触外层卡片文件）。 */
   readonly getActiveCardId?: () => string | null;
+  /** 宿主缓存的已激活角色卡文件名（用于遥测与调试面板展示）。 */
+  readonly getActiveCardFilename?: () => string | null;
+  /** 可选遥测记录器：将 style-pipeline 返回的生效角色卡与命中世界书条目写入 turn.telemetry 与调试接口。 */
+  readonly telemetry?: TelemetryRecorder;
   readonly disableReasoning?: boolean;
 }
 
@@ -41,6 +46,8 @@ export class GatewayDecoratedTalker implements Talker {
   readonly #capabilities: ChannelCapabilities;
   readonly #getCompiledContext: GatewayDecoratedTalkerOptions["getCompiledContext"];
   readonly #getActiveCardId: (() => string | null) | undefined;
+  readonly #getActiveCardFilename: (() => string | null) | undefined;
+  readonly #telemetry: TelemetryRecorder | undefined;
 
   public constructor(options: GatewayDecoratedTalkerOptions) {
     this.#client = options.client;
@@ -49,6 +56,8 @@ export class GatewayDecoratedTalker implements Talker {
     this.#capabilities = options.capabilities;
     this.#getCompiledContext = options.getCompiledContext;
     this.#getActiveCardId = options.getActiveCardId;
+    this.#getActiveCardFilename = options.getActiveCardFilename;
+    this.#telemetry = options.telemetry;
     this.#baseTalker = new LlmTalker({
       client: options.client,
       cacheableSystemPrefix: options.basePersona,
@@ -130,6 +139,19 @@ export class GatewayDecoratedTalker implements Talker {
       capabilities: this.#capabilities,
       ...(activeCardId !== null ? { activeCardId } : {}),
       metadata,
+    });
+
+    // 暴露 style-pipeline 真实生效的角色卡与命中的世界书条目，供 turn.telemetry 与 /api/debug/extensions 观测。
+    const activeCardFilename = this.#getActiveCardFilename?.() ?? null;
+    this.#telemetry?.recordStyleApplied({
+      sessionId,
+      turnId,
+      activeCardId,
+      ...(decorated.result.cardName === undefined
+        ? {}
+        : { activeCardName: decorated.result.cardName }),
+      ...(activeCardFilename === null ? {} : { activeCardFilename }),
+      matchedLorebookEntries: decorated.result.matchedLorebookEntries ?? [],
     });
 
     const tailSections: string[] = [];

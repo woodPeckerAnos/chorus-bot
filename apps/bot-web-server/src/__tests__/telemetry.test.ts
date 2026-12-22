@@ -70,4 +70,48 @@ describe("TelemetryRecorder.snapshot", () => {
     expect(recorder.snapshot(b, 80).prefetchMs).toBeNull();
     expect(recorder.snapshot(a, 80).prefetchMs).toBe(30);
   });
+
+  it("合并外层扩展调用耗时并暴露生效角色卡与世界书命中记录", () => {
+    const recorder = new TelemetryRecorder();
+    const trace = makeTrace({
+      sessionId: "s-style",
+      turnId: "t-style",
+      extensionCalls: [
+        {
+          extensionId: "style-pipeline",
+          method: "hook.decorate_prompt",
+          durationMs: 5.44,
+          ok: true,
+          fallbackUsed: false,
+          buildRef: "style-pipeline@2.0.0",
+        },
+      ],
+    });
+    recorder.recordExtensionCall("s-style", "t-style", {
+      extensionId: "ingress-ux",
+      method: "hook.preprocess_input",
+      durationMs: 3.16,
+      ok: true,
+      fallbackUsed: false,
+    });
+    recorder.recordStyleApplied({
+      sessionId: "s-style",
+      turnId: "t-style",
+      activeCardId: "builtin:default.v2.json",
+      activeCardName: "Chorus",
+      activeCardFilename: "default.v2.json",
+      matchedLorebookEntries: ["static-anchor", "tokyo-ramen"],
+    });
+
+    const payload = recorder.snapshot(trace, 80);
+    expect(payload.extensionCalls).toEqual([
+      expect.objectContaining({ extensionId: "ingress-ux", durationMs: 3.2 }),
+      expect.objectContaining({ extensionId: "style-pipeline", durationMs: 5.4 }),
+    ]);
+    expect(payload.activeCardId).toBe("builtin:default.v2.json");
+    expect(payload.activeCardName).toBe("Chorus");
+    expect(payload.activeCardFilename).toBe("default.v2.json");
+    expect(payload.matchedLorebookEntries).toEqual(["static-anchor", "tokyo-ramen"]);
+    expect(recorder.latestStyleTelemetry()?.activeCardFilename).toBe("default.v2.json");
+  });
 });

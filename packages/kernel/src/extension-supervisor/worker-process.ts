@@ -100,6 +100,9 @@ export class ManagedExtensionProcess {
       const finish = (code: number | null, signal: NodeJS.Signals | null): void => {
         if (this.#exited) return;
         this.#exited = true;
+        // 子进程已退出：立即清零上次采样的 RSS 与在途计数，防止观测面板继续展示旧进程的残留内存占用。
+        this.#lastRssBytes = 0;
+        this.#lastReportedPending = 0;
         this.#rejectAllPending(
           new ExtensionCallError(
             "PROCESS_EXITED",

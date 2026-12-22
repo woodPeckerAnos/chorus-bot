@@ -225,8 +225,17 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
     );
     await waitUntil(() => {
       const joined = sseEvents.join("");
-      return joined.includes("event: thought.delta") && joined.includes("event: speech.chunk");
+      return (
+        joined.includes("event: stance") &&
+        joined.includes("event: thought.delta") &&
+        joined.includes("event: speech.chunk") &&
+        joined.includes("event: turn.telemetry")
+      );
     });
+    const sseTextAfterTurn1 = sseEvents.join("");
+    expect(sseTextAfterTurn1).toContain('"posture":"DIRECT"');
+    expect(sseTextAfterTurn1).toContain('"extensionCalls":[');
+    expect(sseTextAfterTurn1).toContain('"matchedLorebookEntries":[');
 
     // 2. 相同 idempotencyKey 重复提交必须被 Ring0Gateway 幂等拦截，绝不二次触发 LLM。
     const dupRes = await app.request(`/api/sessions/${sessionId}/messages`, {
@@ -276,9 +285,17 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
       const snap = debugBody.extensions.find((e) => e.extensionId === extId);
       expect(snap).toBeDefined();
       expect(snap?.state).toBe("CLOSED");
+      expect(snap?.alive).toBe(true);
       expect(snap?.totalCalls).toBeGreaterThanOrEqual(1);
+      expect(snap?.lifetimeCalls).toBeGreaterThanOrEqual(1);
+      expect(snap?.lastLatencyMs).toBeTypeOf("number");
+      expect(snap?.crashCount).toBe(0);
+      expect(snap?.restartCount).toBe(0);
       expect(snap?.rssBytes).toBeGreaterThan(0);
     }
+    expect(debugBody.lastStyleTelemetry).not.toBeNull();
+    expect(debugBody.lastStyleTelemetry?.activeCardFilename).toBe("default.v2.json");
+    expect(debugBody.lastStyleTelemetry?.matchedLorebookEntries.length).toBeGreaterThan(0);
     const webCursor = debugBody.cursors.find((c) => c.consumerId === "web-ui");
     expect(webCursor).toBeDefined();
     expect(webCursor?.lastAckedSeq).toBeGreaterThanOrEqual(1);
@@ -392,6 +409,20 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
         bot?.extensionsDebugSnapshot?.().extensions.find((e) => e.extensionId === "style-pipeline")
           ?.pid === null,
     );
+    // 空闲态 kill -9 后立即刷新 alive=false、rssBytes=0、crashCount+1，并写入诊断记录，绝不继续亮绿灯或残留旧 RSS。
+    const styleAfterKill = bot
+      .extensionsDebugSnapshot?.()
+      .extensions.find((e) => e.extensionId === "style-pipeline");
+    expect(styleAfterKill?.alive).toBe(false);
+    expect(styleAfterKill?.pid).toBeNull();
+    expect(styleAfterKill?.rssBytes).toBe(0);
+    expect(styleAfterKill?.crashCount).toBe(1);
+    expect(styleAfterKill?.lastError).toContain("SIGKILL");
+    expect(
+      bot
+        .extensionsDebugSnapshot?.()
+        .faultSnapshots.some((snap) => snap.extensionId === "style-pipeline"),
+    ).toBe(true);
 
     const res4 = await app.request(`/api/sessions/${sessionId}/messages`, {
       method: "POST",
@@ -401,11 +432,18 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
     expect(res4.status).toBe(200);
     await waitUntil(() => capturedTalkerRequests.length >= 4);
 
-    const stylePidAfterRespawn = bot
+    const styleAfterRespawn = bot
       .extensionsDebugSnapshot?.()
-      .extensions.find((e) => e.extensionId === "style-pipeline")?.pid;
+      .extensions.find((e) => e.extensionId === "style-pipeline");
+    const stylePidAfterRespawn = styleAfterRespawn?.pid;
     expect(stylePidAfterRespawn).toBeTypeOf("number");
     expect(stylePidAfterRespawn).not.toBe(stylePidBeforeKill);
+    // 自愈重建成功后：alive=true、restartCount+1、立即 sys.ping 刷新非零 RSS，且累计调用单调递增。
+    expect(styleAfterRespawn?.alive).toBe(true);
+    expect(styleAfterRespawn?.restartCount).toBe(1);
+    expect(styleAfterRespawn?.rssBytes).toBeGreaterThan(0);
+    expect(styleAfterRespawn?.lifetimeCalls).toBeGreaterThanOrEqual(4);
+    expect(styleAfterRespawn?.lastLatencyMs).toBeTypeOf("number");
 
     const req4 = capturedTalkerRequests[3]!;
     expect(req4.cacheableSystemPrefix).toContain("Captain-Vega");

@@ -1,14 +1,61 @@
-import { AlertTriangle, Cpu, Database, RefreshCw } from "lucide-react";
+import { AlertTriangle, BookOpen, Cpu, Database, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useStore } from "../store";
-import type { CircuitBreakerState } from "../types";
+import type { ExtensionRuntimeSnapshot } from "../types";
 
-const STATE_BADGE: Record<CircuitBreakerState, string> = {
-  CLOSED: "border-sage-border bg-sage-bg text-sage-text",
-  OPEN: "border-terra-border bg-terra-bg text-terra-text",
-  HALF_OPEN: "border-gold-border bg-gold-bg text-gold-text",
-  ROLLBACK: "border-aegean-border bg-aegean-bg text-aegean",
-};
+export interface ExtensionStatusBadge {
+  readonly label: string;
+  readonly className: string;
+  readonly dotClassName: string;
+  readonly tone: "healthy" | "exited" | "open" | "half_open" | "rollback";
+}
+
+/**
+ * 将底层熔断机状态与子进程存活态合并映射为直观的双语状态徽章，
+ * 彻底消除“熔断器 CLOSED 看起来像进程已关闭”以及“kill -9 后仍亮绿灯”的运维误解。
+ */
+export function describeExtensionStatus(
+  ext: Pick<ExtensionRuntimeSnapshot, "state" | "alive">,
+): ExtensionStatusBadge {
+  if (ext.state === "OPEN") {
+    return {
+      label: "已熔断 (OPEN)",
+      className: "border-terra-border bg-terra-bg text-terra-text",
+      dotClassName: "bg-terra",
+      tone: "open",
+    };
+  }
+  if (ext.state === "HALF_OPEN") {
+    return {
+      label: "探活中 (HALF_OPEN)",
+      className: "border-gold-border bg-gold-bg text-gold-text",
+      dotClassName: "bg-gold",
+      tone: "half_open",
+    };
+  }
+  if (ext.state === "ROLLBACK") {
+    return {
+      label: "回滚中 (ROLLBACK)",
+      className: "border-aegean-border bg-aegean-bg text-aegean",
+      dotClassName: "bg-aegean",
+      tone: "rollback",
+    };
+  }
+  if (ext.alive === false) {
+    return {
+      label: "已退出 · 待重建",
+      className: "border-terra-border bg-terra-bg text-terra-text",
+      dotClassName: "bg-terra",
+      tone: "exited",
+    };
+  }
+  return {
+    label: "运行中 (CLOSED)",
+    className: "border-sage-border bg-sage-bg text-sage-text",
+    dotClassName: "bg-sage",
+    tone: "healthy",
+  };
+}
 
 function formatMb(bytes: number): string {
   if (bytes <= 0) return "—";
@@ -46,6 +93,14 @@ export function ExtensionsPanel() {
   }, [load, refreshExtensionsDebug]);
 
   const debug = state.extensionsDebug;
+  const latestStyle = debug?.lastStyleTelemetry ?? null;
+  const activeCardFilename =
+    latestStyle?.activeCardFilename ??
+    state.characterCards?.activeCard?.filename ??
+    (latestStyle?.activeCardId ? latestStyle.activeCardId.replace(/^[^:]+:/u, "") : null);
+  const activeCardName =
+    latestStyle?.activeCardName ?? state.characterCards?.activeCard?.metadata.name ?? null;
+  const matchedLorebook = latestStyle?.matchedLorebookEntries ?? [];
 
   return (
     <div className="space-y-3.5">
@@ -77,50 +132,122 @@ export function ExtensionsPanel() {
         </div>
       ) : (
         <div className="space-y-2.5">
-          {debug.extensions.map((ext) => (
-            <div
-              key={ext.extensionId}
-              className="rounded-card border border-line-card bg-surface p-3 shadow-card"
-            >
-              <div className="flex items-center gap-2">
-                <span className="truncate text-[13px] font-semibold text-ink">
-                  {ext.extensionId}
-                </span>
-                <span
-                  className={`rounded-chip border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${STATE_BADGE[ext.state]}`}
-                >
-                  {ext.state}
-                </span>
-                {ext.inCanary && (
-                  <span className="rounded-chip border border-gold-border bg-gold-bg px-1.5 py-0.5 font-mono text-[10px] text-gold-text">
-                    CANARY
+          {debug.extensions.map((ext) => {
+            const status = describeExtensionStatus(ext);
+            const lifetimeCalls = ext.lifetimeCalls ?? ext.totalCalls;
+            const crashCount = ext.crashCount ?? 0;
+            const restartCount = ext.restartCount ?? 0;
+            const lastLatencyText =
+              ext.lastLatencyMs !== null && ext.lastLatencyMs !== undefined
+                ? `${ext.lastLatencyMs} ms`
+                : "—";
+            const rssText = ext.alive === false ? "0 MB" : formatMb(ext.rssBytes);
+            return (
+              <div
+                key={ext.extensionId}
+                data-testid={`ext-card-${ext.extensionId}`}
+                data-ext-tone={status.tone}
+                className="rounded-card border border-line-card bg-surface p-3 shadow-card"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-[13px] font-semibold text-ink">
+                    {ext.extensionId}
                   </span>
+                  <span
+                    data-testid={`ext-status-${ext.extensionId}`}
+                    className={`inline-flex items-center gap-1 rounded-chip border px-2 py-0.5 text-[10px] font-semibold ${status.className}`}
+                  >
+                    <span className={`h-1.5 w-1.5 rounded-full ${status.dotClassName}`} />
+                    {status.label}
+                  </span>
+                  {ext.inCanary && (
+                    <span className="rounded-chip border border-gold-border bg-gold-bg px-1.5 py-0.5 font-mono text-[10px] text-gold-text">
+                      CANARY
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-muted">
+                  <span>build: {ext.buildRef}</span>
+                  <span>pid: {ext.pid ?? "—"}</span>
+                  <span>pending: {ext.pendingCount}</span>
+                </div>
+
+                <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 rounded-chip bg-canvas/80 px-2.5 py-2 text-[11px] text-soft">
+                  <div>
+                    累计调用:{" "}
+                    <span className="font-mono font-medium tabular-nums text-ink">
+                      {lifetimeCalls}
+                    </span>
+                  </div>
+                  <div>
+                    最近耗时:{" "}
+                    <span className="font-mono font-medium tabular-nums text-ink">
+                      {lastLatencyText}
+                    </span>
+                  </div>
+                  <div>
+                    近60s失败率:{" "}
+                    <span className="font-mono font-medium tabular-nums text-ink">
+                      {(ext.failureRate * 100).toFixed(0)}% ({ext.failureCount}/{ext.totalCalls})
+                    </span>
+                  </div>
+                  <div>
+                    实时 RSS:{" "}
+                    <span className="font-mono font-medium tabular-nums text-ink">{rssText}</span>
+                  </div>
+                  <div className="col-span-2">
+                    崩溃 / 重启:{" "}
+                    <span className="font-mono font-medium tabular-nums text-ink">
+                      {crashCount} / {restartCount}
+                    </span>
+                  </div>
+                </div>
+
+                {ext.extensionId === "style-pipeline" && (
+                  <div className="mt-2 rounded-chip border border-line bg-chip-soft/70 px-2.5 py-2 text-[11px] text-soft">
+                    <div className="flex items-center gap-1.5">
+                      <BookOpen size={12} strokeWidth={1.8} className="shrink-0 text-aegean" />
+                      <span className="font-medium text-ink">生效角色卡:</span>
+                      <span className="truncate font-mono text-ink">
+                        {activeCardFilename ?? "默认基础人设"}
+                      </span>
+                      {activeCardName !== null && (
+                        <span className="truncate text-muted">({activeCardName})</span>
+                      )}
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      <span className="text-muted">世界书命中:</span>
+                      {matchedLorebook.length > 0 ? (
+                        matchedLorebook.map((entry) => (
+                          <span
+                            key={entry}
+                            className="rounded-chip border border-aegean-border bg-aegean-bg px-1.5 py-0.5 font-mono text-[10px] text-aegean"
+                          >
+                            {entry}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-muted">暂无命中记录</span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {ext.bannedBuildRefs.length > 0 && (
+                  <div className="mt-1.5 text-[11px] text-terra-text">
+                    已封禁版本: <span className="font-mono">{ext.bannedBuildRefs.join(", ")}</span>
+                  </div>
+                )}
+
+                {ext.lastError !== undefined && (
+                  <div className="mt-1.5 rounded-chip border border-terra-border/70 bg-terra-bg/60 px-2 py-1 font-mono text-[10px] text-terra-text">
+                    {ext.lastError}
+                  </div>
                 )}
               </div>
-
-              <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-soft">
-                <span>build: {ext.buildRef}</span>
-                <span>pid: {ext.pid ?? "—"}</span>
-                <span>RSS: {formatMb(ext.rssBytes)}</span>
-                <span>pending: {ext.pendingCount}</span>
-                <span>
-                  fail: {(ext.failureRate * 100).toFixed(0)}% ({ext.failureCount}/{ext.totalCalls})
-                </span>
-              </div>
-
-              {ext.bannedBuildRefs.length > 0 && (
-                <div className="mt-1.5 text-[11px] text-terra-text">
-                  已封禁版本: <span className="font-mono">{ext.bannedBuildRefs.join(", ")}</span>
-                </div>
-              )}
-
-              {ext.lastError !== undefined && (
-                <div className="mt-1.5 rounded-chip border border-terra-border/70 bg-terra-bg/60 px-2 py-1 font-mono text-[10px] text-terra-text">
-                  {ext.lastError}
-                </div>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

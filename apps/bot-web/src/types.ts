@@ -140,11 +140,21 @@ export interface ExtensionRuntimeSnapshot {
   lastKnownGoodRef?: string;
   bannedBuildRefs: readonly string[];
   state: CircuitBreakerState;
+  /** 子进程实时存活布尔态；意外退出后立即置 false。 */
+  alive: boolean;
   pid: number | null;
   rssBytes: number;
   pendingCount: number;
   failureCount: number;
   totalCalls: number;
+  /** 生命周期累计调用次数（不随 60s 滑动窗归零）。 */
+  lifetimeCalls: number;
+  /** 最近一次调用耗时（毫秒）。 */
+  lastLatencyMs: number | null;
+  /** 意外退出累计次数。 */
+  crashCount: number;
+  /** 自愈重建累计次数。 */
+  restartCount: number;
   failureRate: number;
   consecutiveFailures: number;
   consecutiveTimeouts: number;
@@ -178,10 +188,31 @@ export interface ExtensionFaultSnapshot {
   failureRate: number;
 }
 
+export interface ExtensionCallLatency {
+  extensionId: string;
+  method: string;
+  durationMs: number;
+  ok: boolean;
+  fallbackUsed: boolean;
+  buildRef?: string;
+  error?: string;
+}
+
+export interface StyleTelemetrySnapshot {
+  sessionId: string;
+  turnId: string;
+  activeCardId: string | null;
+  activeCardName?: string;
+  activeCardFilename?: string;
+  matchedLorebookEntries: readonly string[];
+  updatedAt: string;
+}
+
 export interface ExtensionsDebugSnapshot {
   extensions: readonly ExtensionRuntimeSnapshot[];
   cursors: readonly ConsumerCursorDiagnostic[];
   faultSnapshots: readonly ExtensionFaultSnapshot[];
+  lastStyleTelemetry?: StyleTelemetrySnapshot | null;
 }
 
 export interface SessionInfo {
@@ -412,6 +443,11 @@ export interface TurnTelemetry {
   decisionFallbackCount?: number;
   reentries?: readonly unknown[];
   recallHops?: readonly unknown[];
+  extensionCalls?: readonly ExtensionCallLatency[];
+  activeCardId?: string;
+  activeCardName?: string;
+  activeCardFilename?: string;
+  matchedLorebookEntries?: readonly string[];
   settledReason?: string;
 }
 

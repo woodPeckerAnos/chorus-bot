@@ -33,6 +33,7 @@ import {
   type CharacterCardListResponse,
 } from "./card-manager.js";
 import type { GatewayTurnSubmitResult } from "./app-types.js";
+import type { StyleTelemetrySnapshot, TelemetryRecorder } from "./telemetry.js";
 
 /**
  * Web 调试台的声明式能力矩阵（内核只消费此能力描述，严禁出现任何平台名分支）。
@@ -50,6 +51,8 @@ export interface ExtensionsDebugPayload {
   readonly extensions: readonly ExtensionRuntimeSnapshot[];
   readonly cursors: readonly ConsumerCursorDiagnostic[];
   readonly faultSnapshots: readonly ExtensionFaultSnapshot[];
+  /** 最近一轮风格管线（style-pipeline）实际生效的角色卡与世界书命中记录。 */
+  readonly lastStyleTelemetry: StyleTelemetrySnapshot | null;
 }
 
 export interface WebGatewayRuntime {
@@ -83,11 +86,15 @@ export interface CreateWebGatewayRuntimeOptions {
   readonly dataDirectory: string;
   readonly extensionSpecs?: readonly ExtensionProcessSpec[];
   readonly builtinCardsDirectory?: string;
+  /** 外层扩展后台周期心跳间隔（毫秒）；默认 15_000ms，用于持续刷新 RSS 与存活状态。 */
+  readonly extensionPingIntervalMs?: number;
+  readonly telemetry?: TelemetryRecorder;
   readonly onError: (error: unknown) => void;
 }
 
 const MAX_COMPILED_CONTEXT_CACHE = 256;
 const WEB_UI_CONSUMER_ID = "web-ui";
+const DEFAULT_EXTENSION_PING_INTERVAL_MS = 15_000;
 
 /**
  * 从 ContextCompiler 产出的 LlmMessage[] 投影为内核/表达层共用的净历史视图与当前轮编译文本。
@@ -171,9 +178,10 @@ export function createGatewayLiveBridge(deps: {
   readonly runtime: WebGatewayRuntime;
   readonly eventLog: EventLogStore;
   readonly kernel: SilentKernel;
+  readonly telemetry?: TelemetryRecorder;
   readonly touchSession: (sessionId: string) => void;
 }) {
-  const { runtime, eventLog, kernel, touchSession } = deps;
+  const { runtime, eventLog, kernel, telemetry, touchSession } = deps;
 
   const compileRecentTurns = async (
     sessionId: string,
@@ -241,6 +249,15 @@ export function createGatewayLiveBridge(deps: {
         outcome.compiledContext,
       );
     }
+    if (outcome.preprocessDurationMs !== undefined) {
+      telemetry?.recordExtensionCall(outcome.envelope.sessionId, outcome.turnId, {
+        extensionId: "ingress-ux",
+        method: "hook.preprocess_input",
+        durationMs: outcome.preprocessDurationMs,
+        ok: outcome.preprocessFallbackUsed !== true,
+        fallbackUsed: outcome.preprocessFallbackUsed === true,
+      });
+    }
     const { compiledUserText, compiledHistory } = extractCompiledTurnView(outcome);
     const acceptance = await kernel.handleUserInput({
       sessionId: outcome.envelope.sessionId,
@@ -289,6 +306,7 @@ export async function createWebGatewayRuntime(
   const extensions = new ExtensionSupervisor({
     parentScope: options.rootScope,
     faultSnapshotDir: resolve(options.dataDirectory, "extension-faults"),
+    pingIntervalMs: options.extensionPingIntervalMs ?? DEFAULT_EXTENSION_PING_INTERVAL_MS,
     onDiagnosticError: options.onError,
   });
 
@@ -347,6 +365,10 @@ export async function createWebGatewayRuntime(
   });
 
   const cardManager = new CharacterCardManager({ gateway });
+  // 启动期预同步一次当前激活角色卡元数据，保证首轮即可在遥测与调试面板暴露真实文件名。
+  if (options.extensionSpecs?.some((spec) => spec.extensionId === "style-pipeline")) {
+    await cardManager.listCards().catch(() => undefined);
+  }
 
   const compiledContextCache = new Map<string, CompiledContextView>();
   const contextKey = (sessionId: string, turnId: string): string => `${sessionId}\u0000${turnId}`;
@@ -390,6 +412,7 @@ export async function createWebGatewayRuntime(
       extensions: extensions.snapshots(),
       cursors: egressStream.listConsumerDiagnostics(),
       faultSnapshots: extensions.faultSnapshots(),
+      lastStyleTelemetry: options.telemetry?.latestStyleTelemetry() ?? null,
     }),
   };
 }

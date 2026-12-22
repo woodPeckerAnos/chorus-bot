@@ -235,6 +235,7 @@ export function createHttpApp(bot: WebBot): Hono {
         extensions: [],
         cursors: [],
         faultSnapshots: [],
+        lastStyleTelemetry: null,
       },
     ),
   );

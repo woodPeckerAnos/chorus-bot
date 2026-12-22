@@ -43,6 +43,7 @@ export interface IngressSubmitOutcome {
   readonly envelope: InputEnvelope;
   readonly compiledContext?: CompiledContextView;
   readonly preprocessFallbackUsed?: boolean;
+  readonly preprocessDurationMs?: number;
   readonly cachedResponse?: unknown;
 }
 
@@ -115,6 +116,7 @@ export class Ring0Gateway {
 
     let normalizedEnvelope = validated;
     let preprocessFallbackUsed = false;
+    let preprocessDurationMs: number | undefined;
     if (this.#extensions !== undefined) {
       const outcome = await this.#extensions.invokePreprocessInput({
         envelope: validated,
@@ -122,6 +124,7 @@ export class Ring0Gateway {
       });
       normalizedEnvelope = outcome.result.envelope;
       preprocessFallbackUsed = outcome.fallbackUsed;
+      preprocessDurationMs = Math.round(outcome.durationMs * 100) / 100;
     }
 
     const plainText = normalizedEnvelope.parts
@@ -167,6 +170,7 @@ export class Ring0Gateway {
       envelope: normalizedEnvelope,
       compiledContext,
       preprocessFallbackUsed,
+      ...(preprocessDurationMs === undefined ? {} : { preprocessDurationMs }),
     };
   }
 
