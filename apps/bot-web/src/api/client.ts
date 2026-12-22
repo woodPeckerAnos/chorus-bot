@@ -5,6 +5,7 @@ import type {
   CapabilityHealthState,
   CapabilityInfo,
   CharacterCardListResponse,
+  DiscardedUtterance,
   DomainEvent,
   ExecutiveLoopStateSnapshot,
   ExtensionsDebugSnapshot,
@@ -16,6 +17,7 @@ import type {
   PendingInteractionRecord,
   SessionInfo,
   StanceFrame,
+  ThoughtEntry,
 } from "../types";
 
 interface ErrorBody {
@@ -76,7 +78,12 @@ export function fetchState(sessionId: string): Promise<MindState> {
   return request(`/api/sessions/${encodeURIComponent(sessionId)}/state`);
 }
 
-export function fetchEvents(sessionId: string): Promise<{ events: DomainEvent[] }> {
+export function fetchEvents(sessionId: string): Promise<{
+  events: DomainEvent[];
+  thoughtsByUtterance?: Readonly<Record<string, ThoughtEntry>>;
+  pendingThoughtsByStep?: Readonly<Record<string, ThoughtEntry>>;
+  discardedUtterances?: readonly DiscardedUtterance[];
+}> {
   return request(`/api/sessions/${encodeURIComponent(sessionId)}/events`);
 }
 

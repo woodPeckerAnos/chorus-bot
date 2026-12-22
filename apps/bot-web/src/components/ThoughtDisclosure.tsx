@@ -18,7 +18,9 @@ interface ThoughtDisclosureProps {
 export function ThoughtDisclosure({ text, streaming, hasSpeech = false }: ThoughtDisclosureProps) {
   const [open, setOpen] = useState(false);
   const hasThoughtText = text.trim().length > 0;
-  if (!hasThoughtText && (!streaming || hasSpeech)) return null;
+  // 无真实思考内容（如 --think off 或尚未收到 thought.delta）时不渲染空的 Thought process / Thinking… 折叠条。
+  if (!hasThoughtText) return null;
+  void hasSpeech;
 
   return (
     <div

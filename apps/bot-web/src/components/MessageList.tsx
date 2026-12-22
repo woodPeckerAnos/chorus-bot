@@ -140,8 +140,15 @@ export function MessageList() {
           }
           const empty = message.text.length === 0 && !message.streaming;
           const quarantined = message.visibility === "quarantined";
+          // 严格按单条气泡的 utteranceId（或 utterance.begin 前的临时 stepId）读取独立思考流，
+          // 严禁按 turnId 回查，彻底避免同 turnId 多气泡合并复显同一 Thought process。
           const thought =
-            message.turnId === undefined ? undefined : state.thoughtsByTurn[message.turnId];
+            message.utteranceId !== undefined
+              ? state.thoughtsByUtterance[message.utteranceId]
+              : message.stepId !== undefined
+                ? state.pendingThoughtsByStep[message.stepId]
+                : undefined;
+          const hasThought = thought !== undefined && thought.text.trim().length > 0;
           // 空气泡的成因优先显示后端推来的真实失败原因，而不是误导性的 truncated。
           const failure =
             message.turnId === undefined
@@ -171,7 +178,7 @@ export function MessageList() {
                 className="mt-1 h-8 w-8 shrink-0 object-contain"
               />
               <div className="flex min-w-0 max-w-[74%] flex-col items-start">
-                {thought !== undefined && (
+                {hasThought && (
                   <ThoughtDisclosure
                     text={thought.text}
                     streaming={thought.streaming}

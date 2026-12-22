@@ -207,10 +207,7 @@ export function createGatewayLiveBridge(deps: {
 
   const commitBotSpoke = async (delivery: BotSpokeDelivery): Promise<void> => {
     touchSession(delivery.sessionId);
-    if (
-      delivery.visibility === "quarantined" ||
-      delivery.actualSpokenText.trim().length === 0
-    ) {
+    if (delivery.visibility === "quarantined" || delivery.actualSpokenText.trim().length === 0) {
       return;
     }
     const committed = await runtime.gateway.commitSpeech({
@@ -218,6 +215,7 @@ export function createGatewayLiveBridge(deps: {
       turnId: delivery.turnId,
       text: delivery.actualSpokenText,
       capabilities: runtime.capabilities,
+      ...(delivery.utteranceId === undefined ? {} : { utteranceId: delivery.utteranceId }),
       wasInterrupted: delivery.wasInterrupted,
       ...(delivery.speechKind === undefined ? {} : { speechKind: delivery.speechKind }),
     });

@@ -29,6 +29,13 @@ export interface UserSpokeEvent extends BaseDomainEvent {
 export interface BotSpokeEvent extends BaseDomainEvent {
   type: "BOT_SPOKE";
   turnId: string;
+  /**
+   * 归属单条独立发声气泡的唯一 utteranceId。
+   * 同一 turnId 可能产生多条气泡（例如派发安抚气泡 + 后台任务结果汇报气泡），
+   * 固化该字段后，页面刷新与历史回放可严格按 utteranceId 隔离思考条与气泡状态；
+   * 历史已落盘事件缺省时由消费方安全容忍。
+   */
+  readonly utteranceId?: string;
   actualSpokenText: string;
   wasInterrupted: boolean;
   consumedSparkIds: readonly string[];

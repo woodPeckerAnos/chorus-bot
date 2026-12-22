@@ -23,6 +23,7 @@ import type {
 
 const SESSION_ID = "Gold Rally & Art";
 const TURN_ID = "turn_204";
+const UTTERANCE_ID = "web-text:fixture:204:1";
 
 /** 以本地时区构造 ISO 时间，保证预览中气泡时间戳显示为 10:24:15 AM。 */
 function at(hour: number, minute: number, second: number, ms = 0): string {
@@ -204,6 +205,7 @@ const messages: ChatMessage[] = [
     streaming: false,
     at: Date.parse(at(10, 24, 15, 300)),
     turnId: TURN_ID,
+    utteranceId: UTTERANCE_ID,
   },
 ];
 
@@ -461,12 +463,15 @@ const state: State = {
   sseConnected: true,
   llmConfigured: true,
   messages,
-  thoughtsByTurn: {
-    [TURN_ID]: {
+  thoughtsByUtterance: {
+    [UTTERANCE_ID]: {
       text: "1. Gold rally drivers need live verification via realtime_search.\n2. Dispatch creative_image_gen concurrently for the golden rocket sketch while bridging concisely.",
       streaming: false,
+      utteranceId: UTTERANCE_ID,
+      turnId: TURN_ID,
     },
   },
+  pendingThoughtsByStep: {},
   pendingInteractions: fixturePendingInteractions,
   failureNotices: [fixtureFailureNotice],
   latestFailure: null,

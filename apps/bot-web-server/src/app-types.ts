@@ -2,11 +2,7 @@
  * Web 调试台组合根公共类型契约（`WebBot` / `WebBotOptions` / `HealthRuntimeStatus`）。
  */
 import type { CapabilityRegistry, WorkerPool } from "@chorus-bot/capabilities";
-import type {
-  CapabilitiesStatusSummary,
-  EffectScope,
-  InputEnvelope,
-} from "@chorus-bot/contracts";
+import type { CapabilitiesStatusSummary, EffectScope, InputEnvelope } from "@chorus-bot/contracts";
 import type {
   BackgroundJobRegistry,
   EgressEventStream,
@@ -34,6 +30,9 @@ import type {
 import type { EventBus } from "./event-bus.js";
 import type { ExtensionsDebugPayload } from "./gateway-runtime.js";
 import type { LlmStatus, ReloadOutcome } from "./reloadable-router.js";
+import type { DiscardedUtteranceSnapshot, UtteranceThoughtSnapshot } from "./web-channel.js";
+
+export type { DiscardedUtteranceSnapshot, UtteranceThoughtSnapshot } from "./web-channel.js";
 
 /** 组合根对外暴露的 LLM：可观测状态、可热重载、可释放。 */
 export interface WebLlm extends LlmClient {
@@ -106,6 +105,16 @@ export interface WebBot {
   readonly speechQueue: DecoupledSpeechQueue;
   /** 前台 Epoch 原子工具组翻页控制器。 */
   readonly epochController: EpochFlipController;
+  /** 读取指定会话按 utteranceId 独立归档的思考记录（供历史回放与 SSE snapshot 隔离还原）。 */
+  readonly getSessionThoughts?: (
+    sessionId: string,
+  ) => Readonly<Record<string, UtteranceThoughtSnapshot>>;
+  /** 尚未绑定 utteranceId 的 stepId 前置思考快照（刷新页面不丢前置增量）。 */
+  readonly getPendingThoughts?: (
+    sessionId: string,
+  ) => Readonly<Record<string, UtteranceThoughtSnapshot>>;
+  /** 静默回收 tombstone，供重连清理漏收 discard 的本地占位。 */
+  readonly getDiscardedUtterances?: (sessionId: string) => readonly DiscardedUtteranceSnapshot[];
   readonly registry: CapabilityRegistry;
   readonly bus: EventBus;
   /** 进程根作用域；停机与诊断（/api/debug/scopes）的唯一入口。 */

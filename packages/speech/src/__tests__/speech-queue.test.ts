@@ -7,7 +7,7 @@
  * 3. `LlmTalker` 消费 `executiveDirective` 时，将覆写式当前情绪槽位与发言指令放入动态尾部，不污染静态前缀。
  */
 import type { MindState } from "@chorus-bot/contracts";
-import { FakeLlmClient } from "@chorus-bot/llm";
+import { FakeLlmClient, type StreamChatRequest } from "@chorus-bot/llm";
 import { describe, expect, it } from "vitest";
 import { DecoupledSpeechQueue } from "../speech-queue.js";
 import { LlmTalker } from "../talker.js";
@@ -197,5 +197,76 @@ describe("DecoupledSpeechQueue 温和排程与零 No-speech 墓碑", () => {
     expect(req.dynamicSystemContext).toContain("发言意图：轻松问候用户");
     expect(req.dynamicSystemContext).toContain("后台搜索仍在运行");
     expect(req.dynamicSystemContext).toContain("语气提示：自然温和");
+    // 未显式传 think 时，解耦发言路径默认关闭推理（disableReasoning: true）。
+    expect(req.disableReasoning).toBe(true);
+  });
+
+  it("DecoupledSpeechQueue 将 think=off|on（默认 off）透传给 Talker，并把唯一 utteranceId 回写到 BotSpokeDelivery", async () => {
+    const gateway = new MockChannelGateway({ modality: "text" });
+    const captured: StreamChatRequest[] = [];
+    const deliveries: BotSpokeDelivery[] = [];
+    const llm = new FakeLlmClient({
+      onStreamChat: (request) => {
+        captured.push(request);
+        return [request.disableReasoning ? "快回正文" : "深思正文"];
+      },
+    });
+    // 刻意以 disableReasoning: false 构造 LlmTalker，验证单次 think="off" 仍能强制关闭本次推理。
+    const talker = new LlmTalker({
+      client: llm,
+      cacheableSystemPrefix: "STATIC_CARD_PREFIX",
+      disableReasoning: false,
+    });
+    const queue = new DecoupledSpeechQueue({
+      gateway,
+      talker,
+      recentTurns: () => [{ role: "user", text: "你好" }],
+      onBotSpoke: async (d) => {
+        deliveries.push(d);
+      },
+    });
+
+    try {
+      // 1. 缺省 think -> 默认 off (disableReasoning: true)
+      const rDefault = await queue.speak({
+        sessionId: "s-think",
+        turnId: "t-same",
+        directive: { intent: "派发安抚", facts: ["已启动检索"] },
+        mindState: makeMindState("s-think"),
+      });
+      // 2. 显式 think: "off" -> disableReasoning: true
+      const rOff = await queue.speak({
+        sessionId: "s-think",
+        turnId: "t-same",
+        directive: { intent: "简短确认", facts: ["收到"], think: "off" },
+        mindState: makeMindState("s-think"),
+      });
+      // 3. 显式 think: "on" -> disableReasoning: false
+      const rOn = await queue.speak({
+        sessionId: "s-think",
+        turnId: "t-same",
+        directive: { intent: "复杂长文分析", facts: ["多维数据"], think: "on" },
+        mindState: makeMindState("s-think"),
+      });
+
+      expect(captured).toHaveLength(3);
+      expect(captured[0]?.disableReasoning).toBe(true);
+      expect(captured[1]?.disableReasoning).toBe(true);
+      expect(captured[2]?.disableReasoning).toBe(false);
+      // 三次请求静态前缀与情绪槽位均保持原样不受影响
+      for (const req of captured) {
+        expect(req.cacheableSystemPrefix).toBe("STATIC_CARD_PREFIX");
+        expect(req.dynamicContextAtTail).toBe(true);
+        expect(req.dynamicSystemContext).toContain("当前情绪=calm");
+      }
+
+      // 同一 turnId 下的 3 条气泡拥有各自唯一且回写到 BotSpokeDelivery 的 utteranceId
+      expect(deliveries).toHaveLength(3);
+      const utteranceIds = deliveries.map((d) => d.utteranceId);
+      expect(utteranceIds).toEqual([rDefault.utteranceId, rOff.utteranceId, rOn.utteranceId]);
+      expect(new Set(utteranceIds).size).toBe(3);
+    } finally {
+      await queue.dispose();
+    }
   });
 });

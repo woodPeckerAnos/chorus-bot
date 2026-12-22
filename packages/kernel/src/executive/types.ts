@@ -197,14 +197,24 @@ export interface BackgroundJobSnapshot {
   readonly fullOutputPath?: string;
 }
 
+/**
+ * 独立 Talker 单次发言的动态推理模式（由主循环经 `chorus speak --think off|on` 显式控制）。
+ * 红线：此开关仅作用于独立 Talker，绝不影响 ExecutiveLoop 自身推理与变体 A 热缓存 Fork 整理。
+ */
+export type TalkerThinkMode = "off" | "on";
+
 /** 主循环通过 `chorus speak` 发给独立 Talker 的结构化发言指令。 */
 export interface ExecutiveSpeechDirective {
   readonly sessionId: string;
   readonly turnId: string;
+  /** 归属的主循环步进临时关联键（如 `step-1`），便于前端在 `utterance.begin` 前后平滑绑定气泡。 */
+  readonly stepId?: string;
   readonly intent: string;
   readonly facts: readonly string[];
   readonly tone?: string;
   readonly replyTo?: string;
+  /** 独立 Talker 本次发言是否开启深度推理；默认严格为 `"off"`（低延迟、命中稳定无思考缓存桶）。 */
+  readonly think: TalkerThinkMode;
   readonly yieldAfterSpeak: boolean;
   readonly artifactUrls?: readonly string[];
   readonly ambientNotes?: readonly string[];
@@ -277,7 +287,10 @@ export interface ExecutiveJobBridge {
     readonly toolName?: string;
     readonly args: Readonly<Record<string, unknown>>;
     readonly timeoutMs?: number;
-  }): Promise<{ readonly ok: true; readonly job: BackgroundJobSnapshot } | { readonly ok: false; readonly error: string }>;
+  }): Promise<
+    | { readonly ok: true; readonly job: BackgroundJobSnapshot }
+    | { readonly ok: false; readonly error: string }
+  >;
 
   listJobs(sessionId: string): readonly BackgroundJobSnapshot[];
 
@@ -388,7 +401,19 @@ export interface ExecutiveLoopOptions {
   readonly onThoughtDelta?: (event: {
     readonly sessionId: string;
     readonly turnId?: string;
+    readonly stepId?: string;
+    /** 同一 step 内模型重试的单调 attempt ID（如 step-1:attempt-2），用于替换旧推理而非重复拼接。 */
+    readonly attemptId?: string;
     readonly deltaText: string;
+  }) => void;
+  /**
+   * 单个主循环步进完整收口（含工具调用）后的通知。
+   * 用于丢弃该步未等到 `chorus speak` 的临时 stepId 思考占位；已绑定 utteranceId 的气泡不受影响。
+   */
+  readonly onStepCompleted?: (event: {
+    readonly sessionId: string;
+    readonly turnId?: string;
+    readonly stepId: string;
   }) => void;
   readonly onTurnCommitted?: (event: {
     readonly sessionId: string;
@@ -396,7 +421,12 @@ export interface ExecutiveLoopOptions {
     readonly userText: string;
     readonly spokenText: string;
   }) => void | Promise<void>;
-  readonly onError?: (error: unknown, context: { readonly sessionId: string; readonly turnId?: string }) => void;
+  /** 可选轻量警告回调（例如 `chorus speak --think` 收到非法值回退 `off` 时记录诊断日志）。 */
+  readonly onWarning?: (message: string) => void;
+  readonly onError?: (
+    error: unknown,
+    context: { readonly sessionId: string; readonly turnId?: string },
+  ) => void;
   readonly now?: () => Date;
   readonly createId?: () => string;
 }

@@ -93,7 +93,11 @@ function createCapturingLlm(captured: StreamChatRequest[]): WebLlm {
           id: `exec_speak_${callIndex + 1}`,
           name: "bash",
           arguments: {
-            command: `chorus speak --intent "结合上下文与角色卡自然回应" --facts "已核实上下文" --yield`,
+            // 第 1 轮显式传 --think on 验证思维链热态直推，第 2 轮起缺省验证默认 --think off（disableReasoning=true）。
+            command:
+              callIndex === 0
+                ? `chorus speak --intent "结合上下文与角色卡自然回应" --facts "已核实上下文" --think on --yield`
+                : `chorus speak --intent "结合上下文与角色卡自然回应" --facts "已核实上下文" --yield`,
           },
         },
       ],
@@ -254,7 +258,7 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
 
     // 3. 核验 ContextCompiler + style-pipeline 装饰效果全部真实落入第 1 轮 Talker 请求。
     const req1 = capturedTalkerRequests[0]!;
-    // Web 通道声明 thinkingChannel: "collapsible"，默认显式开启上游推理流（disableReasoning: false）。
+    // 第 1 轮显式传 --think on，独立 Talker 开启推理流（disableReasoning: false）。
     expect(req1.disableReasoning).toBe(false);
     const req1UserPayload = req1.messages.map((m) => m.content).join("\n");
     expect(req1UserPayload).toContain("<readonly_thread_log");
@@ -320,6 +324,8 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
     await waitUntil(() => capturedTalkerRequests.length >= 2);
 
     const req2Messages = capturedTalkerRequests[1]!.messages.map((m) => m.content).join("\n");
+    // 第 2 轮未传 --think，默认按 --think off 强制关闭独立 Talker 推理（disableReasoning: true）。
+    expect(capturedTalkerRequests[1]!.disableReasoning).toBe(true);
     expect(req2Messages).toContain(SAFETY_QUARANTINE_TOMBSTONE);
     expect(req2Messages).not.toContain("Mallory");
 

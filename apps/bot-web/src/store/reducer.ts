@@ -3,13 +3,9 @@ import {
   applyQuarantineToMessages,
   attachArtifacts,
   collectSparkArtifacts,
-  discardBotPlaceholder,
-  ensureStreamingBot,
   mergeMessages,
   messagesFromEvents,
   reconcileAppendedUserSpoke,
-  settleBot,
-  upsertStreamingBot,
 } from "./messages";
 import type {
   ActiveActionRef,
@@ -18,6 +14,7 @@ import type {
   CapabilityInfo,
   CharacterCardListResponse,
   ChatMessage,
+  DiscardedUtterance,
   DomainEvent,
   ExecutiveLoopProgressEvent,
   ExecutiveLoopStateSnapshot,
@@ -28,9 +25,12 @@ import type {
   PendingInteractionRecord,
   ServerEvent,
   SessionInfo,
+  ThoughtEntry,
   TurnError,
   TurnTelemetry,
 } from "../types";
+import { reduceThoughtServerEvent } from "./thought-events";
+import { reconcileThoughtSnapshot } from "./thoughts";
 
 /** 与服务端默认一致的聚合窗：相邻消息在窗内合并为一个逻辑 Turn。 */
 const DEFAULT_COALESCE_MS = 900;
@@ -41,10 +41,16 @@ export interface State {
   readonly sseConnected: boolean;
   readonly llmConfigured: boolean | null;
   readonly messages: readonly ChatMessage[];
-  /** 热态思维链分轨缓冲（turnId -> 文本与流式态）；不落盘、默认折叠。 */
-  readonly thoughtsByTurn: Readonly<
-    Record<string, { readonly text: string; readonly streaming: boolean }>
-  >;
+  /**
+   * 按单条气泡 `utteranceId` 独立索引的思维链映射（彻底消除同 turnId 多气泡合并复显）。
+   * 仅当气泡实际收到非空思考流或历史回放携带非空思考记录时存在条目；`--think off` 气泡无条目。
+   */
+  readonly thoughtsByUtterance: Readonly<Record<string, ThoughtEntry>>;
+  /**
+   * 思考流早于 `utterance.begin` 启动时的临时关联缓冲（按 `stepId` 索引）。
+   * 收到携带同一 `stepId` 的 `utterance.begin` 时原子迁移至 `thoughtsByUtterance[utteranceId]`。
+   */
+  readonly pendingThoughtsByStep: Readonly<Record<string, ThoughtEntry>>;
   /** 挂起中的强交互队列（confirm / select / form），供主舞台顶层/吸顶卡片渲染。 */
   readonly pendingInteractions: readonly PendingInteractionRecord[];
   /** 结构化失败通知（FailureTaxonomy）记录与最近一条待展示提示。 */
@@ -89,7 +95,8 @@ export const initialState: State = {
   sseConnected: false,
   llmConfigured: null,
   messages: [],
-  thoughtsByTurn: {},
+  thoughtsByUtterance: {},
+  pendingThoughtsByStep: {},
   pendingInteractions: [],
   failureNotices: [],
   latestFailure: null,
@@ -127,6 +134,9 @@ export type Action =
       sessionId: string;
       mindState: MindState;
       events: readonly DomainEvent[];
+      thoughtsByUtterance?: Readonly<Record<string, ThoughtEntry>>;
+      pendingThoughtsByStep?: Readonly<Record<string, ThoughtEntry>>;
+      discardedUtterances?: readonly DiscardedUtterance[];
       workers: readonly ActiveActionRef[];
       jobs?: readonly BackgroundJobSnapshot[];
       executiveState?: ExecutiveLoopStateSnapshot | null;
@@ -138,6 +148,9 @@ export type Action =
       sessionId: string;
       mindState: MindState;
       events: readonly DomainEvent[];
+      thoughtsByUtterance?: Readonly<Record<string, ThoughtEntry>>;
+      pendingThoughtsByStep?: Readonly<Record<string, ThoughtEntry>>;
+      discardedUtterances?: readonly DiscardedUtterance[];
       workers: readonly ActiveActionRef[];
       jobs?: readonly BackgroundJobSnapshot[];
       executiveState?: ExecutiveLoopStateSnapshot | null;
@@ -158,17 +171,9 @@ export type Action =
   | { type: "capabilities.reload.settled"; error: string | null };
 
 function reduceServerEvent(state: State, event: ServerEvent): State {
+  const thoughtState = reduceThoughtServerEvent(state, event);
+  if (thoughtState !== null) return thoughtState;
   switch (event.type) {
-    case "speech.chunk":
-      return {
-        ...state,
-        messages: upsertStreamingBot(
-          state.messages,
-          event.utteranceId,
-          event.turnId,
-          event.deltaText,
-        ),
-      };
     case "executive.progress":
       return {
         ...state,
@@ -185,29 +190,6 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
         ...state,
         jobs: event.jobs,
       };
-    case "utterance.discard": {
-      const { [event.turnId]: _removed, ...restThoughts } = state.thoughtsByTurn;
-      return {
-        ...state,
-        messages: discardBotPlaceholder(state.messages, event.utteranceId),
-        thoughtsByTurn: restThoughts,
-      };
-    }
-    case "thought.delta": {
-      const prev = state.thoughtsByTurn[event.turnId];
-      return {
-        ...state,
-        // 若 thought.delta 先于 speech.chunk（或无前置 utterance.begin）抵达，立即挂载 Bot 占位气泡以呈现 Thinking… 折叠条。
-        messages: ensureStreamingBot(state.messages, event.utteranceId, event.turnId),
-        thoughtsByTurn: {
-          ...state.thoughtsByTurn,
-          [event.turnId]: {
-            text: (prev?.text ?? "") + event.deltaText,
-            streaming: true,
-          },
-        },
-      };
-    }
     case "interaction.requested": {
       const exists = state.pendingInteractions.some(
         (item) => item.interactionId === event.interaction.interactionId,
@@ -233,34 +215,6 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
         failureNotices: [...state.failureNotices, event.failure].slice(-MAX_TURN_ERRORS),
         latestFailure: event.failure,
       };
-    case "utterance.finish":
-    case "utterance.abort": {
-      const existingThought = state.thoughtsByTurn[event.result.turnId];
-      let nextThoughts = state.thoughtsByTurn;
-      if (existingThought !== undefined) {
-        if (existingThought.text.trim().length === 0) {
-          // 无任何思考流输出的普通轮次，结束后移除空占位条目，不保留无意义折叠条。
-          const { [event.result.turnId]: _removed, ...rest } = state.thoughtsByTurn;
-          nextThoughts = rest;
-        } else {
-          nextThoughts = {
-            ...state.thoughtsByTurn,
-            [event.result.turnId]: { ...existingThought, streaming: false },
-          };
-        }
-      }
-      return {
-        ...state,
-        messages: settleBot(
-          state.messages,
-          event.result.utteranceId,
-          event.result.turnId,
-          event.result.actualSpokenText,
-          event.result.wasInterrupted,
-        ),
-        thoughtsByTurn: nextThoughts,
-      };
-    }
     case "turn.telemetry":
       return {
         ...state,
@@ -293,7 +247,7 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
       } else if (appended.type === "BOT_SPOKE") {
         const artifactUrls = artifactUrlsForEvent(appended, state.sparkArtifactUrls);
         if (artifactUrls.length > 0) {
-          messages = attachArtifacts(messages, appended.turnId, artifactUrls);
+          messages = attachArtifacts(messages, appended.turnId, artifactUrls, appended.utteranceId);
         }
       } else if (appended.type === "FAILURE_NOTICE") {
         const notice: FailureNotice = {
@@ -322,8 +276,23 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
       // 版本栅栏：快照只做幂等对齐；落后于本地 MindState 的快照（重连时与在途事件乱序）直接丢弃。
       const local = state.mindState;
       if (local !== null && event.stateVersion < local.stateVersion) return state;
+      const reconciled = reconcileThoughtSnapshot({
+        messages: state.messages,
+        local: state,
+        ...(event.thoughtsByUtterance === undefined
+          ? {}
+          : { remoteThoughts: event.thoughtsByUtterance }),
+        ...(event.pendingThoughtsByStep === undefined
+          ? {}
+          : { remotePending: event.pendingThoughtsByStep }),
+        discarded: event.discardedUtterances ?? [],
+        completedUtteranceIds: new Set(),
+      });
       return {
         ...state,
+        messages: reconciled.messages,
+        thoughtsByUtterance: reconciled.maps.thoughtsByUtterance,
+        pendingThoughtsByStep: reconciled.maps.pendingThoughtsByStep,
         mindState: event.mindState,
         workers: event.workers,
         ...(event.jobs === undefined ? {} : { jobs: event.jobs }),
@@ -332,21 +301,6 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
           ? {}
           : { pendingInteractions: event.pendingInteractions }),
         sparkArtifactUrls: collectSparkArtifacts(event.mindState, state.sparkArtifactUrls),
-      };
-    }
-    case "utterance.begin": {
-      const prevThought = state.thoughtsByTurn[event.turnId];
-      return {
-        ...state,
-        // 首帧开始即创建流式占位气泡与呼吸思考条，确保用户立刻得到反馈。
-        messages: ensureStreamingBot(state.messages, event.utteranceId, event.turnId),
-        thoughtsByTurn: {
-          ...state.thoughtsByTurn,
-          [event.turnId]: {
-            text: prevThought?.text ?? "",
-            streaming: true,
-          },
-        },
       };
     }
     default:
@@ -385,11 +339,24 @@ export function reducer(state: State, action: Action): State {
             ? {}
             : { quarantinedNodeIds: e.quarantinedNodeIds }),
         }));
+      const reconciled = reconcileThoughtSnapshot({
+        messages: messagesFromEvents(action.events, sparkArtifactUrls),
+        local: { thoughtsByUtterance: {}, pendingThoughtsByStep: {} },
+        ...(action.thoughtsByUtterance === undefined
+          ? {}
+          : { remoteThoughts: action.thoughtsByUtterance }),
+        ...(action.pendingThoughtsByStep === undefined
+          ? {}
+          : { remotePending: action.pendingThoughtsByStep }),
+        discarded: action.discardedUtterances ?? [],
+        completedUtteranceIds: new Set(),
+      });
       return {
         ...state,
         activeSessionId: action.sessionId,
-        messages: messagesFromEvents(action.events, sparkArtifactUrls),
-        thoughtsByTurn: {},
+        messages: reconciled.messages,
+        thoughtsByUtterance: reconciled.maps.thoughtsByUtterance,
+        pendingThoughtsByStep: reconciled.maps.pendingThoughtsByStep,
         pendingInteractions: action.pendingInteractions ?? [],
         failureNotices: notices.slice(-MAX_TURN_ERRORS),
         latestFailure: null,
@@ -410,12 +377,31 @@ export function reducer(state: State, action: Action): State {
     case "resynced": {
       if (action.sessionId !== state.activeSessionId) return state;
       const sparkArtifactUrls = collectSparkArtifacts(action.mindState, state.sparkArtifactUrls);
-      return {
-        ...state,
+      const completedUtteranceIds = new Set(
+        action.events.flatMap((event) =>
+          event.type === "BOT_SPOKE" && event.utteranceId !== undefined ? [event.utteranceId] : [],
+        ),
+      );
+      const reconciled = reconcileThoughtSnapshot({
         messages: mergeMessages(
           messagesFromEvents(action.events, sparkArtifactUrls),
           state.messages,
         ),
+        local: state,
+        ...(action.thoughtsByUtterance === undefined
+          ? {}
+          : { remoteThoughts: action.thoughtsByUtterance }),
+        ...(action.pendingThoughtsByStep === undefined
+          ? {}
+          : { remotePending: action.pendingThoughtsByStep }),
+        discarded: action.discardedUtterances ?? [],
+        completedUtteranceIds,
+      });
+      return {
+        ...state,
+        messages: reconciled.messages,
+        thoughtsByUtterance: reconciled.maps.thoughtsByUtterance,
+        pendingThoughtsByStep: reconciled.maps.pendingThoughtsByStep,
         ...(action.pendingInteractions === undefined
           ? {}
           : { pendingInteractions: action.pendingInteractions }),

@@ -74,6 +74,15 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
     return {
       mindState,
       events: eventsResult.events,
+      ...(eventsResult.thoughtsByUtterance === undefined
+        ? {}
+        : { thoughtsByUtterance: eventsResult.thoughtsByUtterance }),
+      ...(eventsResult.pendingThoughtsByStep === undefined
+        ? {}
+        : { pendingThoughtsByStep: eventsResult.pendingThoughtsByStep }),
+      ...(eventsResult.discardedUtterances === undefined
+        ? {}
+        : { discardedUtterances: eventsResult.discardedUtterances }),
       workers: workersResult.workers,
       jobs: execResult.jobs,
       executiveState: execResult.executive,

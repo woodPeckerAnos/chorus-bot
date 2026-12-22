@@ -266,6 +266,7 @@ export class Ring0Gateway {
         sessionId: params.sessionId,
         timestamp: new Date(this.#now()).toISOString(),
         turnId: params.turnId,
+        ...(params.utteranceId === undefined ? {} : { utteranceId: params.utteranceId }),
         actualSpokenText: render.result.text,
         wasInterrupted: params.wasInterrupted ?? false,
         consumedSparkIds: [],

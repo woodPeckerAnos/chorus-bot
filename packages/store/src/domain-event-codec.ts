@@ -86,6 +86,10 @@ export function parseDomainEvent(value: unknown): DomainEvent {
       break;
     case "BOT_SPOKE":
       requireString(value, "turnId");
+      // 可选：历史已落盘事件可能没有 utteranceId；存在时必须为字符串，用于单气泡级隔离回放。
+      if (value.utteranceId !== undefined) {
+        requireString(value, "utteranceId");
+      }
       requireString(value, "actualSpokenText");
       requireBoolean(value, "wasInterrupted");
       requireStringArray(value, "consumedSparkIds");

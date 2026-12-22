@@ -19,15 +19,19 @@ export function collectSparkArtifacts(
   return next ?? into;
 }
 
-/** 把 BOT_SPOKE 消费掉的 Spark 产物挂到该 Turn 最后一条 Bot 气泡上。 */
+/** 把 BOT_SPOKE 消费掉的 Spark 产物挂到对应气泡上（优先精确匹配 utteranceId，缺省再回退 turnId）。 */
 export function attachArtifacts(
   messages: readonly ChatMessage[],
   turnId: string,
   artifactUrls: readonly string[],
+  utteranceId?: string,
 ): readonly ChatMessage[] {
-  const index = messages.findLastIndex(
-    (message) => message.role === "bot" && message.turnId === turnId,
-  );
+  const index =
+    utteranceId !== undefined
+      ? messages.findIndex(
+          (message) => message.role === "bot" && message.utteranceId === utteranceId,
+        )
+      : messages.findLastIndex((message) => message.role === "bot" && message.turnId === turnId);
   const current = index === -1 ? undefined : messages[index];
   if (current === undefined || current.artifactUrls?.join("\n") === artifactUrls.join("\n")) {
     return messages;
@@ -111,13 +115,18 @@ export function messagesFromEvents(
     } else if (event.type === "BOT_SPOKE") {
       const artifactUrls = artifactUrlsForEvent(event, sparkArtifactUrls);
       messages.push({
-        id: `b:${event.turnId}:${event.seqId ?? messages.length}`,
+        // 若持久化事件携带 utteranceId，复用与流式态一致的稳定前缀 key，避免重连对齐时气泡重挂载闪烁。
+        id:
+          event.utteranceId !== undefined
+            ? `live:${event.utteranceId}`
+            : `b:${event.turnId}:${event.seqId ?? messages.length}`,
         eventId: event.eventId,
         role: "bot",
         text: event.actualSpokenText,
         streaming: false,
         at: Date.parse(event.timestamp),
         turnId: event.turnId,
+        ...(event.utteranceId === undefined ? {} : { utteranceId: event.utteranceId }),
         wasInterrupted: event.wasInterrupted,
         ...(event.visibility === undefined ? {} : { visibility: event.visibility }),
         ...(event.quarantineReason === undefined
@@ -155,30 +164,111 @@ export function applyQuarantineToMessages(
   });
 }
 
-/** 重连对齐：EventLog 重建的消息为准，尚未落库的乐观用户消息保留。 */
+/** 重连对齐：EventLog 重建的消息为准，尚未落库的乐观用户消息与在途流式 Bot 气泡保留。 */
 export function mergeMessages(
   fromEvents: readonly ChatMessage[],
   current: readonly ChatMessage[],
 ): ChatMessage[] {
+  // 按 utteranceId 复用当前 React key 与 stepId：step:* 占位即使已落盘为 BOT_SPOKE，
+  // 重连也不能改成 live:*，否则 ThoughtDisclosure 会重挂载并丢失展开态。
+  const currentBotsByUtterance = new Map(
+    current
+      .filter((message) => message.role === "bot" && message.utteranceId !== undefined)
+      .map((message) => [message.utteranceId, message] as const),
+  );
+  const committed = fromEvents.map((message) => {
+    if (message.role !== "bot" || message.utteranceId === undefined) return message;
+    const existing = currentBotsByUtterance.get(message.utteranceId);
+    if (existing === undefined) return message;
+    return {
+      ...message,
+      id: existing.id,
+      ...(existing.stepId === undefined ? {} : { stepId: existing.stepId }),
+    };
+  });
   const optimistic = current.filter(
     (message) =>
       message.id.startsWith("pending:") &&
-      !fromEvents.some((event) => event.role === "user" && event.text === message.text),
+      !committed.some((event) => event.role === "user" && event.text === message.text),
   );
-  return [...fromEvents, ...optimistic];
+  // REST 响应可能早于本地 finish 到达：append-only 历史里尚未出现该 BOT_SPOKE 时，
+  // 仍须保留本地已完成的非空正文，严禁被旧 streaming 快照回滚为空占位。
+  const inFlightOrRecentlyFinishedBots = current.filter(
+    (message) =>
+      message.role === "bot" &&
+      (message.streaming || message.text.trim().length > 0) &&
+      (message.utteranceId === undefined ||
+        !committed.some((event) => event.utteranceId === message.utteranceId)),
+  );
+  return [...committed, ...optimistic, ...inFlightOrRecentlyFinishedBots];
 }
 
 /**
- * 收到 `utterance.begin` 或首帧 `thought.delta` 时立即挂载进行中的 Bot 占位气泡，
- * 消除推理阶段聊天区长时间空白；后续 `speech.chunk` 按相同 `utteranceId` 平滑复用该气泡。
+ * 当思考流早于 `utterance.begin` 启动时，先按临时关联键 `stepId` 挂载流式 Bot 占位气泡。
+ * 随后收到携带同一 `stepId` 的 `utterance.begin` 时由 `ensureStreamingBot` 原地绑定 `utteranceId`
+ * 且保持 `message.id` 不变，确保切换过程零界面闪烁、不丢失折叠条展开状态。
+ */
+export function ensureStreamingBotForStep(
+  messages: readonly ChatMessage[],
+  stepId: string,
+  turnId: string,
+): ChatMessage[] {
+  if (messages.some((m) => m.stepId === stepId)) {
+    return [...messages];
+  }
+  return [
+    ...messages,
+    {
+      id: `step:${stepId}`,
+      role: "bot",
+      text: "",
+      streaming: true,
+      at: Date.now(),
+      turnId,
+      stepId,
+    },
+  ];
+}
+
+/**
+ * 收到 `utterance.begin` 或携带 `utteranceId` 的 `thought.delta` 时立即挂载或平滑绑定 Bot 占位气泡：
+ * - 若该 `utteranceId` 已存在，原地补齐缺失的 `stepId`；
+ * - 若存在匹配同一 `stepId` 且尚未绑定 `utteranceId` 的前置占位气泡，原地写入 `utteranceId`
+ *   并严格保持原 `message.id` 不变，实现临时键 -> `utteranceId` 的无闪烁交接；
+ * - 否则新建 `live:${utteranceId}` 流式气泡。
  */
 export function ensureStreamingBot(
   messages: readonly ChatMessage[],
   utteranceId: string,
   turnId: string,
+  stepId?: string,
 ): ChatMessage[] {
-  if (messages.some((m) => m.utteranceId === utteranceId)) {
+  const existingByUtterance = messages.findIndex((m) => m.utteranceId === utteranceId);
+  if (existingByUtterance !== -1) {
+    const existing = messages[existingByUtterance];
+    if (existing !== undefined && stepId !== undefined && existing.stepId === undefined) {
+      const next = [...messages];
+      next[existingByUtterance] = { ...existing, stepId };
+      return next;
+    }
     return [...messages];
+  }
+  if (stepId !== undefined && stepId.length > 0) {
+    const pendingStepIndex = messages.findIndex(
+      (m) => m.role === "bot" && m.stepId === stepId && m.utteranceId === undefined,
+    );
+    if (pendingStepIndex !== -1) {
+      const existing = messages[pendingStepIndex];
+      if (existing === undefined) return [...messages];
+      const next = [...messages];
+      // 关键：原地保留 `id`（`step:${stepId}`），React 不会卸载重建节点，折叠条零闪烁。
+      next[pendingStepIndex] = {
+        ...existing,
+        turnId: existing.turnId ?? turnId,
+        utteranceId,
+      };
+      return next;
+    }
   }
   return [
     ...messages,
@@ -190,6 +280,7 @@ export function ensureStreamingBot(
       at: Date.now(),
       turnId,
       utteranceId,
+      ...(stepId === undefined ? {} : { stepId }),
     },
   ];
 }
@@ -199,26 +290,18 @@ export function upsertStreamingBot(
   utteranceId: string,
   turnId: string,
   deltaText: string,
+  stepId?: string,
 ): ChatMessage[] {
-  const index = messages.findIndex((m) => m.utteranceId === utteranceId);
+  // speech.chunk 同样执行 step→utterance 幂等交接，覆盖断线漏收 utterance.begin 的时序。
+  const boundMessages = ensureStreamingBot(messages, utteranceId, turnId, stepId);
+  const index = boundMessages.findIndex((m) => m.utteranceId === utteranceId);
   if (index === -1) {
-    return [
-      ...messages,
-      {
-        id: `live:${utteranceId}`,
-        role: "bot",
-        text: deltaText,
-        streaming: true,
-        at: Date.now(),
-        turnId,
-        utteranceId,
-      },
-    ];
+    return boundMessages;
   }
-  const next = [...messages];
+  const next = [...boundMessages];
   const current = next[index];
   if (current === undefined) return next;
-  next[index] = { ...current, text: current.text + deltaText };
+  next[index] = { ...current, text: current.text + deltaText, streaming: true };
   return next;
 }
 
@@ -228,16 +311,22 @@ export function settleBot(
   turnId: string,
   actualSpokenText: string,
   wasInterrupted: boolean,
+  stepId?: string,
 ): ChatMessage[] {
-  const index = messages.findIndex((m) => m.utteranceId === utteranceId);
+  // finish/abort 也可能是 begin 后首个被前端观察到的事件，先按 stepId 绑定再结算，避免双气泡。
+  const boundMessages =
+    stepId === undefined ? messages : ensureStreamingBot(messages, utteranceId, turnId, stepId);
+  const index = boundMessages.findIndex((m) => m.utteranceId === utteranceId);
   // 首字未出即被中断/静默取消的占位气泡直接移除，彻底消除 No speech delivered 墓碑。
   if (actualSpokenText.trim().length === 0 && wasInterrupted) {
-    return index === -1 ? [...messages] : messages.filter((m) => m.utteranceId !== utteranceId);
+    return index === -1
+      ? [...boundMessages]
+      : boundMessages.filter((m) => m.utteranceId !== utteranceId);
   }
   if (index === -1) {
-    if (actualSpokenText.trim().length === 0) return [...messages];
+    if (actualSpokenText.trim().length === 0) return [...boundMessages];
     return [
-      ...messages,
+      ...boundMessages,
       {
         id: `live:${utteranceId}`,
         role: "bot",
@@ -250,7 +339,7 @@ export function settleBot(
       },
     ];
   }
-  const next = [...messages];
+  const next = [...boundMessages];
   const existing = next[index];
   if (existing === undefined) return next;
   next[index] = {
@@ -266,8 +355,17 @@ export function settleBot(
 export function discardBotPlaceholder(
   messages: readonly ChatMessage[],
   utteranceId: string,
+  stepId?: string,
 ): ChatMessage[] {
-  return messages.filter((m) => !(m.utteranceId === utteranceId && m.text.trim().length === 0));
+  return messages.filter((m) => {
+    const matchedUtterance = utteranceId.length > 0 && m.utteranceId === utteranceId;
+    const matchedPendingStep =
+      stepId !== undefined &&
+      stepId.length > 0 &&
+      m.stepId === stepId &&
+      m.utteranceId === undefined;
+    return !((matchedUtterance || matchedPendingStep) && m.text.trim().length === 0);
+  });
 }
 export interface SilentSettledNotice {
   readonly turnId: string;

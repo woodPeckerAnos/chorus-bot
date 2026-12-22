@@ -29,6 +29,7 @@ import type {
   SpeechErrorReporter,
   SpeechTurnFailureReporter,
   Talker,
+  TalkerThinkMode,
 } from "./speech-gate/types.js";
 
 export interface DecoupledSpeakInput {
@@ -36,6 +37,13 @@ export interface DecoupledSpeakInput {
   readonly turnId: string;
   readonly directive: ExecutiveTalkerDirective;
   readonly mindState: MindState;
+  /**
+   * 单次独立 Talker 发言的动态推理开关；缺省时依次回退 `directive.think` -> `"off"`，
+   * 保证日常闲聊与安抚语默认关闭推理、复杂场景按需显式开启。
+   */
+  readonly think?: TalkerThinkMode;
+  /** 可选主循环步进临时关联键（如 `step-1`），用于在 `utterance.begin` 前后精确绑定气泡思考流。 */
+  readonly stepId?: string;
   readonly userText?: string;
   readonly hasMediaInput?: boolean;
   readonly artifactUrls?: readonly string[];
@@ -59,6 +67,7 @@ export interface DecoupledSpeechQueueOptions {
     readonly sessionId: string;
     readonly turnId: string;
     readonly utteranceId: string;
+    readonly stepId?: string;
     readonly reason: string;
   }) => void | Promise<void>;
   readonly outputGuard?: OutputGuard;
@@ -71,6 +80,7 @@ interface ActiveSpeechRun {
   readonly sessionId: string;
   readonly turnId: string;
   readonly utteranceId: string;
+  readonly stepId?: string;
   readonly controller: AbortController;
   hasEmittedSpeech: boolean;
   pushedText: string;
@@ -124,8 +134,7 @@ export class DecoupledSpeechQueue {
     this.#outputGuard = options.outputGuard ?? new DefaultOutputGuard();
     this.#onTurnFailure = options.onTurnFailure;
     this.#onError = options.onError;
-    this.#scope =
-      options.parentScope?.fork("speech-queue") ?? new EffectScope("speech-queue");
+    this.#scope = options.parentScope?.fork("speech-queue") ?? new EffectScope("speech-queue");
 
     this.#scope.onDispose("abort-active-speech", async () => {
       const tails: Promise<void>[] = [];
@@ -151,9 +160,7 @@ export class DecoupledSpeechQueue {
       return Promise.resolve({ spokenText: "", wasInterrupted: true, skipped: true });
     }
     const state = this.#getOrCreateSession(input.sessionId);
-    const run = state.tail
-      .catch(() => undefined)
-      .then(() => this.#executeSpeech(state, input));
+    const run = state.tail.catch(() => undefined).then(() => this.#executeSpeech(state, input));
     state.tail = run.then(
       () => undefined,
       () => undefined,
@@ -185,7 +192,10 @@ export class DecoupledSpeechQueue {
     const state = this.#sessions.get(sessionId);
     const active = state?.active;
     if (active === undefined) return;
-    if (!active.hasEmittedSpeech && (actualSpokenText === undefined || actualSpokenText.trim().length === 0)) {
+    if (
+      !active.hasEmittedSpeech &&
+      (actualSpokenText === undefined || actualSpokenText.trim().length === 0)
+    ) {
       active.discardedSilently = true;
     } else if (actualSpokenText !== undefined) {
       active.bargeInText = actualSpokenText;
@@ -227,6 +237,7 @@ export class DecoupledSpeechQueue {
       sessionId: input.sessionId,
       turnId: input.turnId,
       utteranceId,
+      ...(input.stepId === undefined ? {} : { stepId: input.stepId }),
       controller,
       hasEmittedSpeech: false,
       pushedText: "",
@@ -234,12 +245,18 @@ export class DecoupledSpeechQueue {
     };
     state.active = active;
 
+    // 单次调用显式传入的 think 优先，其次取 directive.think，缺省严格为 "off"。
+    const effectiveThink: TalkerThinkMode = input.think ?? input.directive.think ?? "off";
     const stance = neutralStance(input.turnId, input.mindState, input.directive.intent);
     const guarded = new StreamingOutputGuard(this.#outputGuard, stance, input.mindState);
     let thoughtChunkIndex = 0;
 
     try {
-      await this.#gateway.beginUtterance(utteranceId, input.turnId);
+      if (input.stepId !== undefined) {
+        await this.#gateway.beginUtterance(utteranceId, input.turnId, { stepId: input.stepId });
+      } else {
+        await this.#gateway.beginUtterance(utteranceId, input.turnId);
+      }
     } catch (error: unknown) {
       if (state.active === active) delete state.active;
       this.#reportError(error, input.sessionId, input.turnId, utteranceId);
@@ -258,7 +275,11 @@ export class DecoupledSpeechQueue {
         mindState: input.mindState,
         recentTurns,
         signal: combinedSignal,
-        executiveDirective: input.directive,
+        executiveDirective: {
+          ...input.directive,
+          think: effectiveThink,
+        },
+        think: effectiveThink,
         ...(input.userText === undefined ? {} : { userText: input.userText }),
         ...(input.hasMediaInput === true
           ? {
@@ -279,6 +300,7 @@ export class DecoupledSpeechQueue {
             await this.#gateway.pushThoughtChunk({
               utteranceId,
               turnId: input.turnId,
+              ...(input.stepId === undefined ? {} : { stepId: input.stepId }),
               deltaText: event.text,
               chunkIndex: thoughtChunkIndex++,
             });
@@ -329,12 +351,21 @@ export class DecoupledSpeechQueue {
         await this.#commitDelivery({
           sessionId: input.sessionId,
           turnId: input.turnId,
+          utteranceId,
           actualSpokenText: finalSpoken,
           wasInterrupted: true,
           consumedSparkIds: [],
           speechKind: "utter",
         });
         return { spokenText: finalSpoken, utteranceId, wasInterrupted: true, skipped: false };
+      }
+
+      // 正常流结束但正文仍为空（包括只输出空白字符）时，必须先走静默 discard 再返回。
+      // 严禁先 finishUtterance 再补救：finish 会留下一个 non-streaming 空气泡，并让前端
+      // 错失专门的 utterance.discard 清理帧；此处直接回收占位且不提交空 BOT_SPOKE。
+      if (active.pushedText.trim().length === 0) {
+        await this.#discardSilently(active, "empty_model_output");
+        return { spokenText: "", utteranceId, wasInterrupted: false, skipped: true };
       }
 
       const delivery = await this.#gateway.finishUtterance(utteranceId);
@@ -346,6 +377,7 @@ export class DecoupledSpeechQueue {
       await this.#commitDelivery({
         sessionId: input.sessionId,
         turnId: input.turnId,
+        utteranceId,
         actualSpokenText: finalSpoken,
         wasInterrupted: false,
         consumedSparkIds: [],
@@ -378,7 +410,12 @@ export class DecoupledSpeechQueue {
         failure.partialDiscarded,
       );
       this.#reportError(error, input.sessionId, input.turnId, utteranceId);
-      return { spokenText: active.pushedText, utteranceId, wasInterrupted: true, skipped: !active.hasEmittedSpeech };
+      return {
+        spokenText: active.pushedText,
+        utteranceId,
+        wasInterrupted: true,
+        skipped: !active.hasEmittedSpeech,
+      };
     } finally {
       if (state.active === active) {
         delete state.active;
@@ -404,6 +441,7 @@ export class DecoupledSpeechQueue {
         sessionId: active.sessionId,
         turnId: active.turnId,
         utteranceId: active.utteranceId,
+        ...(active.stepId === undefined ? {} : { stepId: active.stepId }),
         reason,
       });
     } catch {
@@ -442,12 +480,7 @@ export class DecoupledSpeechQueue {
     }
   }
 
-  #reportError(
-    error: unknown,
-    sessionId: string,
-    turnId?: string,
-    utteranceId?: string,
-  ): void {
+  #reportError(error: unknown, sessionId: string, turnId?: string, utteranceId?: string): void {
     try {
       this.#onError?.(error, {
         sessionId,

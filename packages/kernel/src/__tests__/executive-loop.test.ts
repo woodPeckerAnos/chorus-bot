@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   BASH_TOOL,
   buildMediaTickets,
+  EXECUTIVE_SYSTEM_PROMPT,
   EventInbox,
   formatMediaTicket,
   FreehandExecutiveLoop,
@@ -51,8 +52,7 @@ describe("EventInbox / Tokenizer / OutputSpill", () => {
   });
 
   it("tokenizeShellCommand 与 splitBuiltinCommandSegments 正确处理引号、转义与链式内建指令", () => {
-    const cmd =
-      `chorus job start realtime_search '{"query":"今日金价"}' && chorus speak --intent "告知查询中" --facts '已启动 #job_01' --yield`;
+    const cmd = `chorus job start realtime_search '{"query":"今日金价"}' && chorus speak --intent "告知查询中" --facts '已启动 #job_01' --yield`;
     const segments = splitBuiltinCommandSegments(cmd);
     expect(segments).toHaveLength(2);
     expect(tokenizeShellCommand(segments![0]!)).toEqual([
@@ -95,7 +95,13 @@ describe("EventInbox / Tokenizer / OutputSpill", () => {
     expect(await readFile(res.fullOutputPath!, "utf8")).toBe(longText);
 
     const tickets = buildMediaTickets([
-      { type: "media", kind: "image", assetId: "img-42", mimeType: "image/png", fastSummary: "一张猫图" },
+      {
+        type: "media",
+        kind: "image",
+        assetId: "img-42",
+        mimeType: "image/png",
+        fastSummary: "一张猫图",
+      },
     ]);
     expect(tickets).toHaveLength(1);
     expect(formatMediaTicket(tickets[0]!)).toContain("assetId=img-42");
@@ -235,7 +241,11 @@ describe("FreehandExecutiveLoop 唤醒-步进-休眠与防死循环/零空转优
           speakCount += 1;
           if (speakCount === 1) {
             // 模拟第一句发言中途用户立刻补发第二句
-            loopRef.enqueueEvent("sess-cont", { type: "USER_SPOKE", turnId: "t2", text: "补充一句" });
+            loopRef.enqueueEvent("sess-cont", {
+              type: "USER_SPOKE",
+              turnId: "t2",
+              text: "补充一句",
+            });
           }
           const text = `回复:${d.intent}`;
           spokenTexts.push(text);
@@ -348,6 +358,126 @@ describe("FreehandExecutiveLoop 唤醒-步进-休眠与防死循环/零空转优
       expect(attempts).toBe(2);
       expect(validateTranscriptToolPairs(store.toLlmMessages()).valid).toBe(true);
       expect(store.items.some((it) => it.kind === "compaction_summary")).toBe(true);
+    } finally {
+      await loop.dispose();
+    }
+  });
+
+  it("chorus speak --think 参数解析覆盖缺省 off、显式 off/on、非法值回退并告警，且严守 ExecutiveLoop 与变体 A 热缓存契约不变", async () => {
+    const rawPayloads: RawRequestPayloadEvent[] = [];
+    const spokenDirectives: ExecutiveSpeechDirective[] = [];
+    const warnings: string[] = [];
+
+    const llm = new FakeLlmClient({
+      onRawRequestPayload: (e) => rawPayloads.push(e),
+      streamCompletion: [
+        {
+          toolCalls: [
+            {
+              id: "call_default_off",
+              name: "bash",
+              arguments: {
+                command: `chorus speak --intent "日常问候" --facts "你好" --yield`,
+              },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              id: "call_explicit_off",
+              name: "bash",
+              arguments: {
+                command: `chorus speak --intent "简短确认" --facts "已派发 #job_01" --think off --yield`,
+              },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              id: "call_explicit_on",
+              name: "bash",
+              arguments: {
+                command: `chorus speak --intent "复杂权衡长回复" --facts "多维分析结果" --think=on --yield`,
+              },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              id: "call_invalid_value",
+              name: "bash",
+              arguments: {
+                command: `chorus speak --intent "非法取值兜底" --facts "正常发言" --think deep --yield`,
+              },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              id: "call_missing_value",
+              name: "bash",
+              arguments: {
+                command: `chorus speak --intent "裸参数兜底" --facts "正常发言2" --think --yield`,
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const loop = new FreehandExecutiveLoop({
+      llmClient: llm,
+      talkerBridge: {
+        speak: async (directive) => {
+          spokenDirectives.push(directive);
+          return {
+            spokenText: `spoke:${directive.intent}:${directive.think}`,
+            wasInterrupted: false,
+          };
+        },
+      },
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    try {
+      for (let i = 1; i <= 5; i += 1) {
+        loop.enqueueEvent("sess-think", { type: "USER_SPOKE", turnId: `t${i}`, text: `消息${i}` });
+        await loop.waitForIdle("sess-think");
+      }
+
+      // 1. 缺省 off、显式 off、显式 on、非法值回退 off、裸 --think 回退 off（均不抛错中断发言）
+      expect(spokenDirectives.map((d) => d.think)).toEqual(["off", "off", "on", "off", "off"]);
+      expect(
+        spokenDirectives.every((d) => typeof d.stepId === "string" && d.stepId.startsWith("step-")),
+      ).toBe(true);
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).toContain("deep");
+      expect(warnings[0]).toContain('falling back to "off"');
+      expect(warnings[1]).toContain("missing value");
+
+      // 2. 严守热缓存红线：ExecutiveLoop 自身始终保持 disableReasoning=false，且变体 A Fork 前缀完全不受影响
+      expect(loop.disableReasoning).toBe(false);
+      expect(rawPayloads).toHaveLength(5);
+      for (const payload of rawPayloads) {
+        expect(payload.disableReasoning).toBe(false);
+        expect(payload.tools).toHaveLength(1);
+        expect(payload.tools[0]?.["function"]).toMatchObject({ name: BASH_TOOL.name });
+      }
+      const forkPrefix = loop.buildForkStablePrefix("sess-think");
+      expect(forkPrefix.disableReasoning).toBe(false);
+      expect(forkPrefix.tools).toEqual([BASH_TOOL]);
+      expect(forkPrefix.cacheableSystemPrefix).toBe(EXECUTIVE_SYSTEM_PROMPT);
+
+      // 3. 系统提示词与 BASH_TOOL 描述已同步补充 --think off|on 与简短安抚准则
+      expect(BASH_TOOL.description).toContain("--think off|on");
+      expect(EXECUTIVE_SYSTEM_PROMPT).toContain("--think off|on");
+      expect(EXECUTIVE_SYSTEM_PROMPT).toContain("--think off");
+      expect(EXECUTIVE_SYSTEM_PROMPT).toContain("--think on");
+      expect(EXECUTIVE_SYSTEM_PROMPT).toContain("1 to 2 sentences");
     } finally {
       await loop.dispose();
     }

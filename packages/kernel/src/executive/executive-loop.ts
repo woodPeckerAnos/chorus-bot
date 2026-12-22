@@ -113,6 +113,7 @@ export class FreehandExecutiveLoop {
   readonly #onProgress: ExecutiveLoopOptions["onProgress"];
   readonly #onStateChange: ExecutiveLoopOptions["onStateChange"];
   readonly #onThoughtDelta: ExecutiveLoopOptions["onThoughtDelta"];
+  readonly #onStepCompleted: ExecutiveLoopOptions["onStepCompleted"];
   readonly #onTurnCommitted: ExecutiveLoopOptions["onTurnCommitted"];
   readonly #onError: ExecutiveLoopOptions["onError"];
   readonly #now: () => Date;
@@ -144,6 +145,7 @@ export class FreehandExecutiveLoop {
     this.#onProgress = options.onProgress;
     this.#onStateChange = options.onStateChange;
     this.#onThoughtDelta = options.onThoughtDelta;
+    this.#onStepCompleted = options.onStepCompleted;
     this.#onTurnCommitted = options.onTurnCommitted;
     this.#onError = options.onError;
     this.#now = options.now ?? (() => new Date());
@@ -166,6 +168,7 @@ export class FreehandExecutiveLoop {
         ? {}
         : { defaultShellTimeoutMs: options.config.defaultShellTimeoutMs }),
       ...(options.config?.workdir === undefined ? {} : { workdir: options.config.workdir }),
+      ...(options.onWarning === undefined ? {} : { onWarning: options.onWarning }),
     });
 
     this.#scope.onDispose("stop-executive-sessions", async () => {
@@ -343,6 +346,8 @@ export class FreehandExecutiveLoop {
     this.#emitProgress(session, "waking", "思考中…");
 
     let spokeInWake: { turnId: string; userText: string; spokenText: string } | undefined;
+    // 若当前步在模型/工具异常或中止时尚未走完正常收口，finally 中也要清理其临时思考占位。
+    let incompleteStepId: string | undefined;
 
     try {
       await session.transcript.loadIfNeeded();
@@ -354,7 +359,10 @@ export class FreehandExecutiveLoop {
         if (batch.length > 0) {
           const latestUser = [...batch]
             .reverse()
-            .find((evt): evt is Extract<InboxEvent, { type: "USER_SPOKE" }> => evt.type === "USER_SPOKE");
+            .find(
+              (evt): evt is Extract<InboxEvent, { type: "USER_SPOKE" }> =>
+                evt.type === "USER_SPOKE",
+            );
           if (latestUser !== undefined) {
             session.lastTurnId = latestUser.turnId;
             session.lastUserText = latestUser.text;
@@ -404,11 +412,16 @@ export class FreehandExecutiveLoop {
         session.totalSteps += 1;
         const stepNumber = session.totalSteps;
         const stepGroupId = `step-${stepNumber}`;
+        incompleteStepId = stepGroupId;
 
         this.#emitProgress(session, "thinking", "思考中…");
 
         // 3. 发起流式模型推理（携带会话缓存路由头、唯一 bash 工具与一致推理开关）。
-        const response = await this.#callExecutiveModelWithRecovery(session, wakeSignal);
+        const response = await this.#callExecutiveModelWithRecovery(
+          session,
+          stepGroupId,
+          wakeSignal,
+        );
         if (wakeSignal.aborted || this.#disposed) {
           break;
         }
@@ -437,6 +450,8 @@ export class FreehandExecutiveLoop {
         if (response.toolCalls.length === 0) {
           this.#appendMeterLine(session, stepGroupId);
           await session.transcript.persist();
+          this.#completeStep(session, stepGroupId);
+          incompleteStepId = undefined;
           if (session.inbox.isEmpty()) {
             break;
           }
@@ -451,7 +466,7 @@ export class FreehandExecutiveLoop {
           if (wakeSignal.aborted || this.#disposed) {
             break;
           }
-          const execResult = await this.#executeToolCall(session, call, wakeSignal);
+          const execResult = await this.#executeToolCall(session, call, stepGroupId, wakeSignal);
           session.transcript.append([
             {
               kind: "tool_result",
@@ -478,6 +493,8 @@ export class FreehandExecutiveLoop {
         // 7. 追加 Freehand 风格精简 Meter 状态行并原子落盘 transcript.json。
         this.#appendMeterLine(session, stepGroupId);
         await session.transcript.persist();
+        this.#completeStep(session, stepGroupId);
+        incompleteStepId = undefined;
 
         if (spokenSegments.length > 0) {
           const spokenText = spokenSegments.join("\n");
@@ -520,6 +537,9 @@ export class FreehandExecutiveLoop {
         this.#reportError(error, session);
       }
     } finally {
+      if (incompleteStepId !== undefined) {
+        this.#completeStep(session, incompleteStepId);
+      }
       delete session.wakeAbortController;
       session.status = "SLEEP";
       session.stepsInCurrentWake = 0;
@@ -531,7 +551,10 @@ export class FreehandExecutiveLoop {
     if (session.transcript.items.length > 0) {
       return;
     }
-    const header = await this.#buildEpochHeaderText(session.sessionId, session.transcript.epochIndex);
+    const header = await this.#buildEpochHeaderText(
+      session.sessionId,
+      session.transcript.epochIndex,
+    );
     if (session.transcript.ensureEpochHeader(header)) {
       await session.transcript.persist();
     }
@@ -557,14 +580,18 @@ export class FreehandExecutiveLoop {
 
   async #callExecutiveModelWithRecovery(
     session: MutableSessionRuntime,
+    stepId: string,
     signal: AbortSignal,
   ): Promise<LlmCompletionResponse> {
     let attemptedEmergencyCompact = false;
     let attemptedPairRepair = false;
+    let attempt = 0;
 
     while (true) {
+      attempt += 1;
+      const attemptId = `${stepId}:attempt-${attempt}`;
       try {
-        return await this.#invokeExecutiveModel(session, signal);
+        return await this.#invokeExecutiveModel(session, stepId, attemptId, signal);
       } catch (error: unknown) {
         if (signal.aborted || this.#disposed) {
           throw error;
@@ -594,6 +621,8 @@ export class FreehandExecutiveLoop {
 
   async #invokeExecutiveModel(
     session: MutableSessionRuntime,
+    stepId: string,
+    attemptId: string,
     signal: AbortSignal,
   ): Promise<LlmCompletionResponse> {
     const request = {
@@ -622,6 +651,8 @@ export class FreehandExecutiveLoop {
           this.#onThoughtDelta?.({
             sessionId: session.sessionId,
             ...(session.lastTurnId === undefined ? {} : { turnId: session.lastTurnId }),
+            stepId,
+            attemptId,
             deltaText: event.text,
           });
         } else if (event.type === "text") {
@@ -667,6 +698,7 @@ export class FreehandExecutiveLoop {
   async #executeToolCall(
     session: MutableSessionRuntime,
     call: LlmToolCall,
+    stepId: string,
     signal: AbortSignal,
   ) {
     if (call.name !== BASH_TOOL.name) {
@@ -699,6 +731,7 @@ export class FreehandExecutiveLoop {
         {
           sessionId: session.sessionId,
           turnId: session.lastTurnId ?? `step-${session.totalSteps}`,
+          stepId,
           ...(session.transcript.outputsDir === undefined
             ? {}
             : { outputsDir: session.transcript.outputsDir }),
@@ -735,8 +768,7 @@ export class FreehandExecutiveLoop {
     session.totalInputTokens += inputTokens;
     session.totalCachedTokens += cachedTokens;
     session.totalOutputTokens += outputTokens;
-    session.lastContextTokens =
-      inputTokens > 0 ? inputTokens : session.transcript.estimateTokens();
+    session.lastContextTokens = inputTokens > 0 ? inputTokens : session.transcript.estimateTokens();
   }
 
   #appendMeterLine(session: MutableSessionRuntime, groupId: string): void {
@@ -846,9 +878,7 @@ export class FreehandExecutiveLoop {
       (g) => g.items[0]?.kind !== "epoch_header",
     );
     const overlapGroups =
-      ctrl.config.epochOverlapTurns > 0
-        ? bodyGroups.slice(-ctrl.config.epochOverlapTurns)
-        : [];
+      ctrl.config.epochOverlapTurns > 0 ? bodyGroups.slice(-ctrl.config.epochOverlapTurns) : [];
     const retainedItems = [...overlapGroups.flatMap((g) => g.items), ...postWatermark];
     const nextHeader = await this.#buildEpochHeaderText(session.sessionId, committed.epochIndex);
     await session.transcript.commitEpochRebuild({
@@ -861,9 +891,7 @@ export class FreehandExecutiveLoop {
 
   #activeRunningJobCount(sessionId: string): number {
     return (
-      this.#jobBridge
-        ?.listJobs(sessionId)
-        .filter((job) => job.status === "running").length ?? 0
+      this.#jobBridge?.listJobs(sessionId).filter((job) => job.status === "running").length ?? 0
     );
   }
 
@@ -949,6 +977,19 @@ export class FreehandExecutiveLoop {
       });
     } catch {
       // 忽略观测错误回调自身异常。
+    }
+  }
+
+  /** 步进完成通知只做只读观测/临时 UI 清理，回调异常绝不反向影响主循环。 */
+  #completeStep(session: MutableSessionRuntime, stepId: string): void {
+    try {
+      this.#onStepCompleted?.({
+        sessionId: session.sessionId,
+        ...(session.lastTurnId === undefined ? {} : { turnId: session.lastTurnId }),
+        stepId,
+      });
+    } catch {
+      // 观测回调失败不改变主循环状态机。
     }
   }
 }

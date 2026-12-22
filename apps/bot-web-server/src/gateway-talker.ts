@@ -61,10 +61,9 @@ export class GatewayDecoratedTalker implements Talker {
     this.#baseTalker = new LlmTalker({
       client: options.client,
       cacheableSystemPrefix: options.basePersona,
-      // 依据通道能力矩阵决定是否启用上游推理流：collapsible 通道默认开启，drop 通道默认关闭；
-      // 宿主也可显式传入 disableReasoning（如环境变量覆盖）强制开关。
-      disableReasoning:
-        options.disableReasoning ?? options.capabilities.thinkingChannel !== "collapsible",
+      // 作为旧版非 executiveDirective 调用路径的兜底默认值（默认关闭推理）；
+      // 主循环通过 `chorus speak --think off|on` 透传的单次开关将在 `LlmTalker.buildLlmRequest` 中优先生效。
+      disableReasoning: options.disableReasoning ?? true,
     });
   }
 

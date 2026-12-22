@@ -20,6 +20,13 @@ export interface SpeechConversationTurn {
 }
 
 /**
+ * 独立 Talker 单次发言的动态推理模式（与主循环 `chorus speak --think off|on` 对齐）。
+ * - `"off"`：强制关闭本次 Talker 推理（`disableReasoning: true`），秒出首字并稳定命中无思考缓存桶；
+ * - `"on"`：显式开启本次 Talker 推理（`disableReasoning: false`），保留复杂长回复表达质量。
+ */
+export type TalkerThinkMode = "off" | "on";
+
+/**
  * 由常驻控制面（`FreehandExecutiveLoop`）通过 `chorus speak` 发给独立 Talker 的结构化发言指令。
  * 与大脑物理分离：Talker 仅消费此发言意图、已核实事实与语气提示，绝不接触主循环内部 bash 日志。
  */
@@ -28,6 +35,8 @@ export interface ExecutiveTalkerDirective {
   readonly facts: readonly string[];
   readonly tone?: string;
   readonly replyTo?: string;
+  /** 本次 Talker 发言的推理模式；缺省时由队列与 Talker 严格按 `"off"` 处理。 */
+  readonly think?: TalkerThinkMode;
 }
 
 export interface TalkerRequest {
@@ -39,6 +48,11 @@ export interface TalkerRequest {
   readonly speechDirective?: Extract<SpeechDirective, { kind: "ACK" | "UTTER" }>;
   /** 来自 Freehand 主循环 `chorus speak` 的解耦发言指令；存在时优先于旧版 StanceFrame/ACK 协议。 */
   readonly executiveDirective?: ExecutiveTalkerDirective;
+  /**
+   * 单次调用粒度的动态推理开关（优先于构造期默认 `disableReasoning`）：
+   * `"off"` -> `disableReasoning: true`，`"on"` -> `disableReasoning: false`。
+   */
+  readonly think?: TalkerThinkMode;
   readonly verifiedFacts?: readonly VerifiedFactSnapshot[];
   readonly turnContext?: TurnContextSnapshot;
   readonly mindVersion?: number;
@@ -104,6 +118,8 @@ export interface SpeechGate {
 export interface BotSpokeDelivery {
   readonly sessionId: string;
   readonly turnId: string;
+  /** 对应单条气泡的唯一发声 ID；持久化写入 BOT_SPOKE 供刷新页面后按气泡隔离还原。 */
+  readonly utteranceId?: string;
   readonly actualSpokenText: string;
   readonly wasInterrupted: boolean;
   readonly consumedSparkIds: readonly string[];

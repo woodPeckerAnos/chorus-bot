@@ -29,6 +29,7 @@ export type ServerEvent =
       readonly sessionId: string;
       readonly turnId: string;
       readonly utteranceId: string;
+      readonly stepId?: string;
       readonly deltaText: string;
       readonly isFinal: boolean;
     }
@@ -36,7 +37,14 @@ export type ServerEvent =
       readonly type: "thought.delta";
       readonly sessionId: string;
       readonly turnId: string;
-      readonly utteranceId: string;
+      /** 归属单条气泡的唯一发声 ID；若思考流早于 utterance.begin 启动，可先省略并由 stepId 暂存承载。 */
+      readonly utteranceId?: string;
+      /** 可选临时关联键（如 stepId）：与随后到达的 utterance.begin(stepId) 配对完成平滑交接。 */
+      readonly stepId?: string;
+      /** 同一 step 内模型重试的 attempt ID。 */
+      readonly attemptId?: string;
+      /** true 表示先清空该 step/utterance 的旧 attempt，再应用后续增量。 */
+      readonly reset?: boolean;
       readonly deltaText: string;
       readonly chunkIndex: number;
     }
@@ -79,12 +87,16 @@ export type ServerEvent =
       readonly sessionId: string;
       readonly turnId: string;
       readonly utteranceId: string;
+      /** 若前置思考流使用临时 stepId 暂存，携带同一 stepId 供前端原子绑定至该 utteranceId。 */
+      readonly stepId?: string;
     }
   | {
       readonly type: "utterance.discard";
       readonly sessionId: string;
       readonly turnId: string;
       readonly utteranceId: string;
+      /** 若被静默回收的占位气泡关联了临时 stepId，一并携带以便前后端同步清理临时思考缓存。 */
+      readonly stepId?: string;
       readonly reason: string;
     }
   | {

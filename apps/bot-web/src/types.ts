@@ -312,6 +312,8 @@ export type DomainEvent =
   | (BaseDomainEvent & {
       type: "BOT_SPOKE";
       turnId: string;
+      /** 归属单条独立气泡的唯一发声 ID；历史已落盘事件缺省时安全容忍。 */
+      utteranceId?: string;
       actualSpokenText: string;
       wasInterrupted: boolean;
       consumedSparkIds: readonly string[];
@@ -543,12 +545,32 @@ export interface TurnError {
   utteranceId?: string;
 }
 
+/**
+ * 单条气泡独立归属的思考轨迹状态（严格按 utteranceId 或临时 stepId 索引，绝不按 turnId 合并）。
+ */
+export interface ThoughtEntry {
+  readonly text: string;
+  readonly streaming: boolean;
+  readonly utteranceId?: string;
+  readonly turnId?: string;
+  readonly stepId?: string;
+  readonly attemptId?: string;
+}
+
+/** 服务端有界静默回收 tombstone，供重连清理漏收 discard 的占位与思考。 */
+export interface DiscardedUtterance {
+  readonly utteranceId: string;
+  readonly turnId: string;
+  readonly stepId?: string;
+}
+
 export type ServerEvent =
   | {
       type: "speech.chunk";
       sessionId: string;
       turnId: string;
       utteranceId: string;
+      stepId?: string;
       deltaText: string;
       isFinal: boolean;
     }
@@ -556,7 +578,13 @@ export type ServerEvent =
       type: "thought.delta";
       sessionId: string;
       turnId: string;
-      utteranceId: string;
+      /** 归属单条气泡的唯一发声 ID；若思考流在 utterance.begin 之前启动，可先省略并由 stepId 暂存。 */
+      utteranceId?: string;
+      /** 临时关联键（如 stepId）：收到携带同一 stepId 的 utterance.begin 时原子交接给 utteranceId。 */
+      stepId?: string;
+      attemptId?: string;
+      /** true 表示清除旧 attempt；通常 deltaText 为空，随后紧接新 attempt 的真实增量。 */
+      reset?: boolean;
       deltaText: string;
       chunkIndex: number;
     }
@@ -580,6 +608,7 @@ export type ServerEvent =
       sessionId: string;
       turnId: string;
       utteranceId: string;
+      stepId?: string;
       reason: string;
     }
   | {
@@ -601,9 +630,15 @@ export type ServerEvent =
       sessionId: string;
       failure: FailureNotice;
     }
-  | { type: "utterance.begin"; sessionId: string; turnId: string; utteranceId: string }
   | {
-      type: "utterance.finish" | "utterance.abort";
+      type: "utterance.begin";
+      sessionId: string;
+      turnId: string;
+      utteranceId: string;
+      stepId?: string;
+    }
+  | {
+      type: "utterance.finish" | "utterance.abort" | "utterance.end";
       sessionId: string;
       reason?: string;
       result: {
@@ -611,6 +646,7 @@ export type ServerEvent =
         turnId: string;
         actualSpokenText: string;
         wasInterrupted: boolean;
+        stepId?: string;
       };
     }
   | { type: "turn.telemetry"; telemetry: TurnTelemetry }
@@ -629,6 +665,9 @@ export type ServerEvent =
       jobs?: readonly BackgroundJobSnapshot[];
       executiveState?: ExecutiveLoopStateSnapshot | null;
       pendingInteractions?: readonly PendingInteractionRecord[];
+      thoughtsByUtterance?: Readonly<Record<string, ThoughtEntry>>;
+      pendingThoughtsByStep?: Readonly<Record<string, ThoughtEntry>>;
+      discardedUtterances?: readonly DiscardedUtterance[];
       at: string;
     };
 
@@ -642,6 +681,8 @@ export interface ChatMessage {
   at?: number;
   turnId?: string;
   utteranceId?: string;
+  /** 临时关联键：当思考流早于 utterance.begin 启动时承载占位气泡，并在交接后保留稳定 React key。 */
+  stepId?: string;
   wasInterrupted?: boolean;
   visibility?: MessageVisibility;
   quarantineReason?: string;

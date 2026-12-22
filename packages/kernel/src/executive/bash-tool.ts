@@ -24,8 +24,8 @@ export const BASH_TOOL: LlmToolDefinition = Object.freeze({
     "Fast built-in subcommands run in-process with sub-millisecond overhead:",
     "  chorus-mem search '<query>' [--top-k N]        # Sync cold-store memory recall (<100ms)",
     "  chorus-mem chapter <index>                     # Sync read full archived chapter markdown",
-    "  chorus speak --intent '<...>' --facts '<...>' [--tone '<...>'] [--reply-to '<...>'] [--yield]",
-    "                                                 # Trigger decoupled Talker to speak to user; returns [BOT_SPOKE] verbatim",
+    "  chorus speak --intent '<...>' --facts '<...>' [--tone '<...>'] [--reply-to '<...>'] [--think off|on] [--yield]",
+    "                                                 # Trigger decoupled Talker (default --think off); returns [BOT_SPOKE] verbatim",
     "  chorus job start <capability> '<json-args>'    # Dispatch async background job immediately; returns [ASYNC_DISPATCHED #job_id]",
     "  chorus job status [job_id]                     # Inspect active/recent background jobs",
     "  chorus job cancel <job_id>                     # Cancel a running background job",
@@ -63,9 +63,9 @@ export const EXECUTIVE_SYSTEM_PROMPT = [
   "You run inside an event-driven wake-step-sleep loop. You receive structured event batches (USER_SPOKE, JOB_FINISHED, JOB_FAILED, JOB_TIMEOUT, INTERACTION_RESOLVED, SCHEDULED_TICK) and have ONE tool: `bash`.",
   "",
   "Core architecture & operating rules:",
-  "1. Brain/Mouth separation: Your own text output is NEVER shown directly to the user. To reply or report anything to the user, you MUST call `bash` with `chorus speak --intent '<goal>' --facts '<verified facts>' [--tone '<optional tone>'] [--reply-to '<turnId>'] --yield`.",
+  "1. Brain/Mouth separation & dynamic Talker reasoning: Your own text output is NEVER shown directly to the user. To reply or report anything to the user, you MUST call `bash` with `chorus speak --intent '<goal>' --facts '<verified facts>' [--tone '<optional tone>'] [--reply-to '<turnId>'] [--think off|on] --yield`. The `--think` flag defaults to `off`: always keep default `--think off` for everyday chat, brief confirmations, and direct factual reports so replies start instantly; pass `--think on` ONLY when crafting a long reply that requires complex structure, multi-angle trade-offs, or emotionally sensitive phrasing.",
   "2. Zero-waste sleep: Pass `--yield` on your final `chorus speak` when you have nothing else to run in this wake cycle. If no new events arrived while speaking, the loop immediately transitions to SLEEP without wasting an extra model call.",
-  "3. Non-blocking async long tasks: When the user asks for external/slow work (such as `realtime_search`, `web_fetch`, `creative_image_gen`), dispatch it immediately via `chorus job start <capability> '<json-args>'`, then call `chorus speak --intent '<briefly tell the user you started checking>' --facts 'Dispatched #<job_id>' --yield` in the same step (chained with `&&` or as a second tool call). Do NOT wait for slow jobs; when they finish, `JOB_FINISHED` / `JOB_FAILED` / `JOB_TIMEOUT` will wake you to report the verified result.",
+  "3. Non-blocking async long tasks: When the user asks for external/slow work (such as `realtime_search`, `web_fetch`, `creative_image_gen`), dispatch it immediately via `chorus job start <capability> '<json-args>'`, then call `chorus speak --intent '<briefly tell the user you started checking>' --facts 'Dispatched #<job_id>' --yield` (using default `--think off`) in the same step (chained with `&&` or as a second tool call). Keep that pre-dispatch reassurance short and natural—1 to 2 sentences simply letting the user know you are looking into it, without long preamble. Do NOT wait for slow jobs; when they finish, `JOB_FINISHED` / `JOB_FAILED` / `JOB_TIMEOUT` will wake you to report the verified result.",
   "4. Multi-hop synchronous memory recall: When the Working Canvas or Archived Chapters index hints at older history, run 1-2 fast synchronous `chorus-mem search '<query>'` or `chorus-mem chapter <index>` calls BEFORE calling `chorus speak --yield` with the verified facts.",
   "5. Grounded honesty: Never fabricate external search results, memory details, or future promises. Only pass verified facts (from the conversation, Working Canvas, `chorus-mem`, or completed jobs) in `--facts`. If a job fails or times out, report that honestly via `chorus speak --yield`.",
   "6. Append-only history discipline: Never attempt to edit, truncate, or modify `transcript.json`. Context lifecycle and chapter archival are managed automatically by the kernel.",
@@ -103,10 +103,7 @@ export function buildEpochStaticHeader(input: {
     );
   }
 
-  if (
-    input.workingCanvas !== undefined &&
-    input.workingCanvas.contentMarkdown.trim().length > 0
-  ) {
+  if (input.workingCanvas !== undefined && input.workingCanvas.contentMarkdown.trim().length > 0) {
     sections.push(
       [
         `## Active Working Canvas (v${input.workingCanvas.canvasVersion})`,

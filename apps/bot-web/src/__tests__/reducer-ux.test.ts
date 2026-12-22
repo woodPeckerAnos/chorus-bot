@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
   buildOutboundMessageFromDraft,
@@ -7,9 +9,38 @@ import {
   parseRawThreadLogLines,
   resolveUserBubbleDisplayText,
 } from "../lib/context-feed";
+import { MessageList } from "../components/MessageList";
+import { StoreContext, type State, type Store } from "../store";
 import { initialState, reducer } from "../store/reducer";
 import { findSilentSettledNotice } from "../store/messages";
 import { describeExtensionStatus } from "../components/ExtensionsPanel";
+
+function renderMessageListHtml(state: State): string {
+  const noop = (): void => undefined;
+  const noopAsync = async (): Promise<void> => undefined;
+  const store: Store = {
+    state,
+    activate: noop,
+    createAndActivate: noopAsync,
+    send: noopAsync,
+    setCoalesceMs: noop,
+    bargeIn: noopAsync,
+    abortWorker: noopAsync,
+    reloadCapabilities: noopAsync,
+    resolveInteraction: noopAsync,
+    refreshExtensionsDebug: noopAsync,
+    refreshCharacterCards: noopAsync,
+    activateCharacterCard: async () => "",
+    uploadCharacterCard: async () => "",
+    dismissFailure: noop,
+    clearDraftPrefill: noop,
+    rephraseLastMessage: noop,
+    retryLastMessage: noopAsync,
+  };
+  return renderToStaticMarkup(
+    createElement(StoreContext.Provider, { value: store }, createElement(MessageList)),
+  );
+}
 
 describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离与外挂观测）", () => {
   it("聚合 thought.delta 并在 utterance.finish 后收敛 streaming 状态", () => {
@@ -35,9 +66,11 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
         chunkIndex: 1,
       },
     });
-    expect(state.thoughtsByTurn.t1).toEqual({
+    expect(state.thoughtsByUtterance.u1).toEqual({
       text: "先分析日志，再定位根因。",
       streaming: true,
+      utteranceId: "u1",
+      turnId: "t1",
     });
 
     state = reducer(state, {
@@ -53,7 +86,7 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
         },
       },
     });
-    expect(state.thoughtsByTurn.t1?.streaming).toBe(false);
+    expect(state.thoughtsByUtterance.u1?.streaming).toBe(false);
   });
 
   it("收到 utterance.begin 与 thought.delta 时立即挂载 Bot 占位气泡，首帧 speech.chunk 平滑复用不重复", () => {
@@ -74,7 +107,8 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
       text: "",
       streaming: true,
     });
-    expect(state.thoughtsByTurn["t-think"]).toEqual({ text: "", streaming: true });
+    // utterance.begin 未收到真实 thought.delta 前不创建空思考条目，避免 --think off 闪现空思考条。
+    expect(state.thoughtsByUtterance["u-think"]).toBeUndefined();
 
     state = reducer(state, {
       type: "server-event",
@@ -88,7 +122,12 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
       },
     });
     expect(state.messages).toHaveLength(1);
-    expect(state.thoughtsByTurn["t-think"]).toEqual({ text: "推理链条", streaming: true });
+    expect(state.thoughtsByUtterance["u-think"]).toEqual({
+      text: "推理链条",
+      streaming: true,
+      utteranceId: "u-think",
+      turnId: "t-think",
+    });
 
     state = reducer(state, {
       type: "server-event",
@@ -119,9 +158,14 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
     });
     expect(state.messages).toHaveLength(1);
     expect(state.messages[0]?.streaming).toBe(false);
-    expect(state.thoughtsByTurn["t-think"]).toEqual({ text: "推理链条", streaming: false });
+    expect(state.thoughtsByUtterance["u-think"]).toEqual({
+      text: "推理链条",
+      streaming: false,
+      utteranceId: "u-think",
+      turnId: "t-think",
+    });
 
-    // 无任何思考输出的普通轮次，在 utterance.finish 后清理空思考占位，不残留空白折叠条。
+    // 无任何思考输出的普通轮次（--think off），自始至终不创建思考条目、不渲染空折叠条。
     let plain = reducer(initialState, {
       type: "server-event",
       event: {
@@ -144,7 +188,8 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
         },
       },
     });
-    expect(plain.thoughtsByTurn["t-plain"]).toBeUndefined();
+    expect(plain.thoughtsByUtterance["u-plain"]).toBeUndefined();
+    expect(renderMessageListHtml(plain)).not.toContain('data-testid="thought-disclosure"');
   });
 
   it("极端情况下收到 utterCount=0 的 TURN_SETTLED 时派生轻量系统状态条，SUPERSEDED 不误报", () => {

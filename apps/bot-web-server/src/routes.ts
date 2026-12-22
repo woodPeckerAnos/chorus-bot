@@ -126,12 +126,17 @@ export function createHttpApp(bot: WebBot): Hono {
   );
 
   app.get("/api/sessions/:id/events", async (c) => {
+    const sessionId = c.req.param("id");
     const fromSeqId = Number(c.req.query("fromSeqId") ?? "0");
     const events = await bot.eventLog.replay(
-      c.req.param("id"),
+      sessionId,
       Number.isFinite(fromSeqId) && fromSeqId > 0 ? fromSeqId : 0,
     );
-    return c.json({ events });
+    // 历史回放同步返回按 utteranceId 严格隔离的内存态思考记录，刷新页面后不按 turnId 合并。
+    const thoughtsByUtterance = bot.getSessionThoughts?.(sessionId) ?? {};
+    const pendingThoughtsByStep = bot.getPendingThoughts?.(sessionId) ?? {};
+    const discardedUtterances = bot.getDiscardedUtterances?.(sessionId) ?? [];
+    return c.json({ events, thoughtsByUtterance, pendingThoughtsByStep, discardedUtterances });
   });
 
   app.get("/api/sessions/:id/workers", (c) =>
@@ -458,6 +463,9 @@ export function createHttpApp(bot: WebBot): Hono {
             jobs: bot.jobs?.listJobs(sessionId) ?? [],
             executiveState: bot.executive?.getSessionState(sessionId) ?? null,
             pendingInteractions: bot.interactions?.listPending(sessionId) ?? [],
+            thoughtsByUtterance: bot.getSessionThoughts?.(sessionId) ?? {},
+            pendingThoughtsByStep: bot.getPendingThoughts?.(sessionId) ?? {},
+            discardedUtterances: bot.getDiscardedUtterances?.(sessionId) ?? [],
             at: new Date().toISOString(),
           }),
         });

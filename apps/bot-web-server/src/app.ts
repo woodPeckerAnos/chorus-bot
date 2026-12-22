@@ -20,12 +20,7 @@ import {
   type SubmitActionInput,
   type WorkerPool,
 } from "@chorus-bot/capabilities";
-import {
-  EffectScope,
-  type ChannelCapabilities,
-  type DomainEvent,
-  type MindState,
-} from "@chorus-bot/contracts";
+import { EffectScope, type DomainEvent, type MindState } from "@chorus-bot/contracts";
 import {
   BackgroundJobRegistry,
   EpochFlipController,
@@ -79,11 +74,11 @@ const DEFAULT_IDLE_TICK_MS = 1_000;
 const ACTIVE_SESSION_WINDOW_MS = 10 * 60 * 1_000;
 
 /**
- * 解析独立 Talker 是否禁用上游推理流（思维链）：
- * 优先级：显式构造选项 > 环境变量 `CHORUS_DISABLE_REASONING` > 通道能力矩阵 `thinkingChannel`。
+ * 解析独立 Talker 的构造期兜底推理流开关（仅用于未传单次 `think: "off" | "on"` 的兼容调用）：
+ * 优先级：显式构造选项 > 环境变量 `CHORUS_DISABLE_REASONING` > 默认关闭（`true`，对应 `--think off`）。
+ * 注：主循环经 `chorus speak --think off|on` 下发的单次开关优先级高于此默认值，且严禁影响 ExecutiveLoop。
  */
 function resolveTalkerDisableReasoning(
-  thinkingChannel: ChannelCapabilities["thinkingChannel"],
   explicit: boolean | undefined,
   env: NodeJS.ProcessEnv,
 ): boolean {
@@ -91,7 +86,7 @@ function resolveTalkerDisableReasoning(
   const raw = env["CHORUS_DISABLE_REASONING"]?.trim().toLowerCase();
   if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
   if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
-  return thinkingChannel !== "collapsible";
+  return true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -277,7 +272,10 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
     });
     await mkdir(resolve(options.dataDirectory, "artifacts"), { recursive: true });
 
-    const publishJobs = (sessionId: string, snapshotList: readonly BackgroundJobSnapshot[]): void => {
+    const publishJobs = (
+      sessionId: string,
+      snapshotList: readonly BackgroundJobSnapshot[],
+    ): void => {
       bus.publish(sessionId, {
         type: "jobs",
         sessionId,
@@ -364,7 +362,6 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
         : { idlePushThresholdMs: options.idlePushThresholdMs }),
     });
     const disableReasoning = resolveTalkerDisableReasoning(
-      gatewayRuntime.capabilities.thinkingChannel,
       options.disableReasoning,
       options.env ?? process.env,
     );
@@ -389,20 +386,18 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
 
     // 先声明桥接对象，随后在 executive 实例化后完整就位。
     let liveBridge!: ReturnType<typeof createGatewayLiveBridge>;
+    // 每个 session+step 独立的 Executive 前置思考 chunk 序号；步进收口即删除，避免长期积累。
+    const executiveThoughtChunkIndexes = new Map<string, number>();
 
     const speechQueue = new DecoupledSpeechQueue({
       gateway: webChannel,
       talker,
       recentTurns: (sessionId) => liveBridge.compileRecentTurns(sessionId),
       onBotSpoke: (delivery) => liveBridge.commitBotSpoke(delivery),
-      onDiscardPlaceholder: ({ sessionId, turnId, utteranceId, reason }) => {
-        bus.publish(sessionId, {
-          type: "utterance.discard",
-          sessionId,
-          turnId,
-          utteranceId,
-          reason,
-        });
+      onDiscardPlaceholder: ({ sessionId, utteranceId, stepId }) => {
+        // WebChannelGateway.discardUtterance 已发布单次 utterance.discard 并完成清理；
+        // 此处做幂等兜底清理，避免重复发布 SSE 帧同时保证所有回收路径思考缓存均清零。
+        webChannel.clearUtteranceThought(sessionId, utteranceId, stepId);
       },
       onTurnFailure: async (failure) => {
         const outcome = await gatewayRuntime.gateway.recordTurnFailure({
@@ -533,9 +528,14 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
               facts: directive.facts,
               ...(directive.tone === undefined ? {} : { tone: directive.tone }),
               ...(directive.replyTo === undefined ? {} : { replyTo: directive.replyTo }),
+              think: directive.think,
             },
+            think: directive.think,
+            ...(directive.stepId === undefined ? {} : { stepId: directive.stepId }),
             mindState: enrichedMindState,
-            ...(directive.artifactUrls === undefined ? {} : { artifactUrls: directive.artifactUrls }),
+            ...(directive.artifactUrls === undefined
+              ? {}
+              : { artifactUrls: directive.artifactUrls }),
             ...(signal === undefined ? {} : { signal }),
           });
           return result;
@@ -634,6 +634,31 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
         inFlightSidecarCommits.add(tracked);
         void tracked.finally(() => inFlightSidecarCommits.delete(tracked));
         return commit;
+      },
+      onThoughtDelta: ({ sessionId, turnId, stepId, attemptId, deltaText }) => {
+        if (stepId === undefined || deltaText.length === 0) return;
+        const effectiveTurnId = turnId ?? stepId;
+        const key = `${sessionId}\u0000${stepId}\u0000${attemptId ?? "legacy"}`;
+        const chunkIndex = executiveThoughtChunkIndexes.get(key) ?? 0;
+        executiveThoughtChunkIndexes.set(key, chunkIndex + 1);
+        // 主循环思考先按 stepId 暂存；若该步随后 chorus speak，则 beginUtterance 原子绑定到气泡。
+        webChannel.pushPendingThoughtChunk({
+          sessionId,
+          turnId: effectiveTurnId,
+          stepId,
+          ...(attemptId === undefined ? {} : { attemptId }),
+          deltaText,
+          chunkIndex,
+        });
+      },
+      onStepCompleted: ({ sessionId, stepId }) => {
+        const attemptKeyPrefix = `${sessionId}\u0000${stepId}\u0000`;
+        for (const key of executiveThoughtChunkIndexes.keys()) {
+          if (key.startsWith(attemptKeyPrefix)) executiveThoughtChunkIndexes.delete(key);
+        }
+        // 若该步没有发起 speak，pending 仍存在，此时同步发布 discard 清理前端临时占位；
+        // 若已绑定 utteranceId，pending 已被消费，这里是无副作用 no-op。
+        webChannel.discardPendingThought(sessionId, stepId);
       },
       onProgress: (progress) => {
         bus.publish(progress.sessionId, {
@@ -790,6 +815,9 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       jobs,
       speechQueue,
       epochController,
+      getSessionThoughts: (sessionId) => webChannel.getSessionThoughts(sessionId),
+      getPendingThoughts: (sessionId) => webChannel.getPendingThoughts(sessionId),
+      getDiscardedUtterances: (sessionId) => webChannel.getDiscardedUtterances(sessionId),
       bus,
       sessions,
       llm,

@@ -125,6 +125,7 @@ export async function createCliBot(options: CliBotOptions) {
         sessionId: delivery.sessionId,
         timestamp: new Date().toISOString(),
         turnId: delivery.turnId,
+        ...(delivery.utteranceId === undefined ? {} : { utteranceId: delivery.utteranceId }),
         actualSpokenText: delivery.actualSpokenText,
         wasInterrupted: delivery.wasInterrupted,
         consumedSparkIds: delivery.consumedSparkIds,
@@ -183,6 +184,8 @@ export async function createCliBot(options: CliBotOptions) {
           sessionId: directive.sessionId,
           turnId: directive.turnId,
           directive,
+          think: directive.think,
+          ...(directive.stepId === undefined ? {} : { stepId: directive.stepId }),
           mindState: enriched,
           ...(signal === undefined ? {} : { signal }),
         });

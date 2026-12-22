@@ -5,8 +5,8 @@
  * 1. **内建 `chorus` / `chorus-mem` 子命令亚毫秒直通拦截**（零子进程开销、零 Shell 转义坑）：
  *    - `chorus-mem search '<query>' [--top-k N]`：同步调用 `MemoryColdStore` 冷库检索；
  *    - `chorus-mem chapter <id>`：同步读取 `WorkingCanvasManager` 已封存章节全文；
- *    - `chorus speak --intent <...> --facts <...> [--tone <...>] [--reply-to <...>] [--yield]`：
- *      触发独立 `Talker` 流式对外发声并落盘 `BOT_SPOKE`，返回 `[BOT_SPOKE] <实际说出口原文>`；
+ *    - `chorus speak --intent <...> --facts <...> [--tone <...>] [--reply-to <...>] [--think off|on] [--yield]`：
+ *      触发独立 `Talker` 流式对外发声（默认 `--think off`）并落盘 `BOT_SPOKE`，返回 `[BOT_SPOKE] <实际说出口原文>`；
  *    - `chorus job start <capability> [<json-args>]` / `status [id]` / `cancel <id>`：
  *      通过 `BackgroundJobRegistry` 异步派发外部能力，毫秒级返回 `[ASYNC_DISPATCHED #job_id]`；
  *    - `chorus interact '<json-spec>'`：挂起前端 `PendingInteraction` 卡片并立刻返回
@@ -30,6 +30,7 @@ import type {
   ExecutiveLoopPhase,
   ExecutiveMemoryBridge,
   ExecutiveTalkerBridge,
+  TalkerThinkMode,
 } from "./types.js";
 
 export interface EventizedBashRunnerOptions {
@@ -41,11 +42,15 @@ export interface EventizedBashRunnerOptions {
   readonly shellGraceMs?: number;
   readonly defaultShellTimeoutMs?: number;
   readonly workdir?: string;
+  /** 可选轻量警告日志回调（默认输出到 `console.warn`），用于参数容错回退观测。 */
+  readonly onWarning?: (message: string) => void;
 }
 
 export interface BashExecutionContext {
   readonly sessionId: string;
   readonly turnId: string;
+  /** 当前主循环步进临时关联键（如 `step-1`），用于透传给发声队列完成气泡关联。 */
+  readonly stepId?: string;
   readonly outputsDir?: string;
   readonly ambientNotes?: readonly string[];
   readonly signal?: AbortSignal;
@@ -106,6 +111,36 @@ function firstFlag(flags: ReadonlyMap<string, string[]>, key: string): string | 
   return flags.get(key)?.[0];
 }
 
+/**
+ * 解析 `chorus speak --think <off|on>` 动态推理开关：
+ * - 缺省（未传 `--think`）时严格返回 `"off"`，不输出任何警告，保障日常闲聊与安抚语秒出首字；
+ * - 合法值 `"off"` / `"on"`（忽略大小写与首尾空白）原样生效；
+ * - 传入非法值或仅传裸 `--think` 缺少取值时，安全回退至 `"off"` 并记录一条轻量警告，绝不抛错中断发言。
+ */
+function parseSpeakThinkFlag(
+  flags: ReadonlyMap<string, string[]>,
+  booleans: ReadonlySet<string>,
+  warn: (message: string) => void,
+): TalkerThinkMode {
+  const rawValues = flags.get("think");
+  if (rawValues === undefined) {
+    if (booleans.has("think")) {
+      warn(
+        '[chorus speak] "--think" expects "off" or "on" (missing value); falling back to "off".',
+      );
+    }
+    return "off";
+  }
+  const raw = rawValues.at(-1) ?? "";
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "on") return "on";
+  if (normalized === "off") return "off";
+  warn(
+    `[chorus speak] invalid --think value ${JSON.stringify(raw)}; expected "off" or "on", falling back to "off".`,
+  );
+  return "off";
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -122,6 +157,7 @@ export class EventizedBashRunner {
   readonly #shellGraceMs: number;
   readonly #defaultShellTimeoutMs: number;
   readonly #workdir: string;
+  readonly #onWarning: (message: string) => void;
 
   public constructor(options: EventizedBashRunnerOptions = {}) {
     this.#memoryBridge = options.memoryBridge;
@@ -138,6 +174,7 @@ export class EventizedBashRunner {
       Math.floor(options.defaultShellTimeoutMs ?? 60_000),
     );
     this.#workdir = options.workdir ?? process.cwd();
+    this.#onWarning = options.onWarning ?? ((message: string) => console.warn(message));
   }
 
   /** 执行单次 `bash` 工具调用，保证任何路径均返回闭合文本而不抛未捕获异常。 */
@@ -326,7 +363,8 @@ export class EventizedBashRunner {
       const query = (firstFlag(flags, "query") ?? positional.join(" ")).trim();
       if (query.length === 0) {
         return {
-          output: "[chorus-mem search] missing query. Usage: chorus-mem search '<query>' [--top-k N]",
+          output:
+            "[chorus-mem search] missing query. Usage: chorus-mem search '<query>' [--top-k N]",
           yielded: false,
           dispatchedJobIds: [],
         };
@@ -444,6 +482,8 @@ export class EventizedBashRunner {
       .filter((item) => item.length > 0);
     const tone = firstFlag(flags, "tone")?.trim();
     const replyTo = firstFlag(flags, "reply-to")?.trim();
+    // 动态控制独立 Talker 推理模式：默认严格 "off"，非法取值安全回退 "off" 并记轻警告。
+    const think = parseSpeakThinkFlag(flags, booleans, this.#onWarning);
     const artifactUrls = (flags.get("artifact") ?? flags.get("artifact-url") ?? [])
       .map((item) => item.trim())
       .filter((item) => item.length > 0);
@@ -452,7 +492,7 @@ export class EventizedBashRunner {
     if (intent.length === 0 && facts.length === 0) {
       return {
         output:
-          "[chorus speak] missing --intent or --facts. Usage: chorus speak --intent '<...>' --facts '<...>' [--tone '<...>'] [--reply-to '<...>'] [--yield]",
+          "[chorus speak] missing --intent or --facts. Usage: chorus speak --intent '<...>' --facts '<...>' [--tone '<...>'] [--reply-to '<...>'] [--think off|on] [--yield]",
         yielded: false,
         dispatchedJobIds: [],
       };
@@ -478,10 +518,12 @@ export class EventizedBashRunner {
       {
         sessionId: context.sessionId,
         turnId: replyTo ?? context.turnId,
+        ...(context.stepId === undefined ? {} : { stepId: context.stepId }),
         intent: intent.length > 0 ? intent : "自然回应用户",
         facts,
         ...(tone === undefined || tone.length === 0 ? {} : { tone }),
         ...(replyTo === undefined || replyTo.length === 0 ? {} : { replyTo }),
+        think,
         yieldAfterSpeak,
         ...(artifactUrls.length > 0 ? { artifactUrls } : {}),
         ...(context.ambientNotes !== undefined && context.ambientNotes.length > 0
@@ -661,7 +703,7 @@ export class EventizedBashRunner {
     if (raw.length === 0) {
       return {
         output:
-          "[chorus interact] missing JSON spec. Usage: chorus interact '{\"kind\":\"confirm\",\"title\":\"...\",\"prompt\":\"...\"}'",
+          '[chorus interact] missing JSON spec. Usage: chorus interact \'{"kind":"confirm","title":"...","prompt":"..."}\'',
         yielded: false,
         dispatchedJobIds: [],
       };

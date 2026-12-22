@@ -18,6 +18,7 @@ const EVENT_TYPES = [
   "utterance.discard",
   "utterance.finish",
   "utterance.abort",
+  "utterance.end",
   "turn.telemetry",
   "turn.error",
   "mindstate",

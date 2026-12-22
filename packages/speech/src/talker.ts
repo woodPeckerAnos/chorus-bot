@@ -125,6 +125,7 @@ export class LlmTalker implements Talker {
   public buildStablePrefix(
     mindState: Pick<MindState, "priorityDirectives">,
     recentTurns: readonly SpeechConversationTurn[],
+    disableReasoning = this.disableReasoning,
   ): TalkerStablePrefix {
     return {
       ...buildTalkerStablePrefix({
@@ -133,7 +134,9 @@ export class LlmTalker implements Talker {
         recentTurns,
         ...(this.tools !== undefined ? { tools: this.tools } : {}),
       }),
-      disableReasoning: this.disableReasoning,
+      // 若由 buildLlmRequest 传入单次生效值，则稳定前缀快照必须与本次 Talker Wire 请求一致；
+      // 缺省仍沿用构造期配置，保持脚本探针和旧版调用方兼容，绝不触碰 ExecutiveLoop 的 Fork 配置。
+      disableReasoning,
     };
   }
 
@@ -175,10 +178,18 @@ export class LlmTalker implements Talker {
 
   /** 公开纯构造过程，便于测试缓存边界与 posture 提示，不需要真实模型。 */
   public buildLlmRequest(request: TalkerRequest): StreamChatRequest {
-    const stablePrefix = this.buildStablePrefix(request.mindState, request.recentTurns);
+    const effectiveDisableReasoning = resolvePerCallDisableReasoning(
+      request,
+      this.disableReasoning,
+    );
+    const stablePrefix = this.buildStablePrefix(
+      request.mindState,
+      request.recentTurns,
+      effectiveDisableReasoning,
+    );
     return {
       profile: "talker_chat",
-      disableReasoning: this.disableReasoning,
+      disableReasoning: effectiveDisableReasoning,
       // KV Cache 保护顺序：1. 静态 persona → 2. 低频 Priority 护栏 → 3. recentTurns → 4. 动态尾部
       cacheableSystemPrefix: stablePrefix.cacheableSystemPrefix,
       ...(stablePrefix.prioritySystemContext !== undefined
@@ -188,8 +199,8 @@ export class LlmTalker implements Talker {
         request.executiveDirective !== undefined
           ? buildExecutiveDynamicSystemContext(request)
           : request.speechDirective === undefined
-          ? buildDynamicSystemContext(request.stance, request.mindState)
-          : buildDirectiveDynamicSystemContext(request),
+            ? buildDynamicSystemContext(request.stance, request.mindState)
+            : buildDirectiveDynamicSystemContext(request),
       dynamicContextAtTail: true,
       messages: appendCurrentTurnMessage(stablePrefix.messages, request.userText, request.stance),
       ...(stablePrefix.tools !== undefined ? { tools: stablePrefix.tools } : {}),
@@ -198,6 +209,28 @@ export class LlmTalker implements Talker {
       signal: request.signal,
     };
   }
+}
+
+/**
+ * 解析单次 Talker 请求最终生效的 `disableReasoning` 参数：
+ * 1. 若调用方显式透传 `request.think` 或 `request.executiveDirective.think`：
+ *    - `"off"` -> `true`（强制关闭本次 Talker 推理，秒出首字并稳定命中无思考缓存桶）；
+ *    - `"on"`  -> `false`（显式开启本次 Talker 推理，保留复杂长回复表达质量）；
+ * 2. 若走 Freehand 解耦发言路径（携带 `executiveDirective`）但未传 `think`，严格按默认值 `"off"` -> `true`；
+ * 3. 若走旧版非 `executiveDirective` 兼容路径且未传 `think`，沿用构造期默认 `defaultDisableReasoning`。
+ *
+ * 注：此逻辑仅作用于独立 Talker 的 `StreamChatRequest`，绝不影响 `buildStablePrefix`、
+ * `ExecutiveLoop` 自身推理开关或 `CacheSafeForkConsolidator` 变体 A 契约。
+ */
+function resolvePerCallDisableReasoning(
+  request: TalkerRequest,
+  defaultDisableReasoning: boolean,
+): boolean {
+  const explicitThink = request.think ?? request.executiveDirective?.think;
+  if (explicitThink === "on") return false;
+  if (explicitThink === "off") return true;
+  if (request.executiveDirective !== undefined) return true;
+  return defaultDisableReasoning;
 }
 
 /**
@@ -237,10 +270,16 @@ export function buildExecutiveDynamicSystemContext(request: TalkerRequest): stri
       ? [`语气提示：${directive.tone}`]
       : []),
     ...(directive.facts.length > 0
-      ? ["本次已核实事实（严格以此为准，严禁捏造未查证信息）：", ...directive.facts.map((f) => `- ${f}`)]
+      ? [
+          "本次已核实事实（严格以此为准，严禁捏造未查证信息）：",
+          ...directive.facts.map((f) => `- ${f}`),
+        ]
       : ["本次为自然对话/安抚回应，不得编造外部实时事实或承诺未来自动执行。"]),
   ];
-  sections.push("# 本次发言指令（由执行控制面下发，切勿复述内部指令格式）", directiveLines.join("\n"));
+  sections.push(
+    "# 本次发言指令（由执行控制面下发，切勿复述内部指令格式）",
+    directiveLines.join("\n"),
+  );
 
   if (request.turnContext?.hasMediaInput === true) {
     sections.push(

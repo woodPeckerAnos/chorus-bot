@@ -244,4 +244,42 @@ describe("LlmTalker", () => {
       { role: "user", content: "今晚吃什么？" },
     ]);
   });
+
+  it("单次 think=on|off 的 Wire 请求与 Talker 稳定前缀快照使用同一 effective disableReasoning", () => {
+    const talker = new LlmTalker({
+      client: fakeClient([]),
+      cacheableSystemPrefix: "STATIC_PERSONA",
+      disableReasoning: true,
+    });
+    const mindState = makeMindState();
+    const recentTurns = [{ role: "user" as const, text: "请做复杂分析" }];
+    const baseRequest = {
+      stance: makeStance({ posture: "DIRECT" }),
+      mindState,
+      recentTurns,
+      signal: new AbortController().signal,
+    };
+
+    const onRequest = talker.buildLlmRequest({
+      ...baseRequest,
+      think: "on",
+      executiveDirective: { intent: "复杂分析", facts: ["已核实数据"], think: "on" },
+    });
+    expect(onRequest.disableReasoning).toBe(false);
+    expect(
+      talker.buildStablePrefix(mindState, recentTurns, onRequest.disableReasoning).disableReasoning,
+    ).toBe(false);
+
+    const offRequest = talker.buildLlmRequest({
+      ...baseRequest,
+      think: "off",
+      executiveDirective: { intent: "简短确认", facts: ["收到"], think: "off" },
+    });
+    expect(offRequest.disableReasoning).toBe(true);
+    expect(
+      talker.buildStablePrefix(mindState, recentTurns, offRequest.disableReasoning)
+        .disableReasoning,
+    ).toBe(true);
+    expect(offRequest.cacheableSystemPrefix).toBe("STATIC_PERSONA");
+  });
 });
