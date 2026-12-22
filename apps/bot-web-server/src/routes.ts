@@ -68,11 +68,35 @@ export function createHttpApp(bot: WebBot): Hono {
     // 并带上热重载状态：最近一次重载失败时 reloadError 非空，profiles 仍是旧路由。
     // 外部 MCP 则是 fail-soft：capabilities 里如实给出 HEALTHY/DEGRADED/DISABLED。
     const llm = bot.llm.status();
+    const capabilities = bot.capabilitiesStatus();
+    const health =
+      bot.runtimeHealth?.() ??
+      (() => {
+        const embeddingStatus =
+          bot.llm.isEmbeddingConfigured?.() === true ? "configured" : "literal_fallback";
+        const degradedReasons: string[] = [];
+        if (embeddingStatus === "literal_fallback") {
+          degradedReasons.push("embedding:literal_fallback");
+        }
+        for (const item of capabilities.items) {
+          if (item.enabled && item.state === "DEGRADED") {
+            degradedReasons.push(`capability:${item.capId}:DEGRADED`);
+          }
+        }
+        return {
+          embeddingStatus,
+          runtimeState: degradedReasons.length === 0 ? "HEALTHY" : "DEGRADED_RUNTIME",
+          degradedReasons,
+        };
+      })();
     return c.json({
       ok: true,
       llmConfigured: llm.profiles.length > 0,
+      embeddingStatus: health.embeddingStatus,
+      runtimeState: health.runtimeState,
+      degradedReasons: health.degradedReasons,
       llm,
-      capabilities: bot.capabilitiesStatus(),
+      capabilities,
     });
   });
 
@@ -114,6 +138,18 @@ export function createHttpApp(bot: WebBot): Hono {
     c.json({ workers: bot.workers.listActiveActions(c.req.param("id")) }),
   );
 
+  app.get("/api/sessions/:id/jobs", (c) =>
+    c.json({ jobs: bot.jobs?.listJobs(c.req.param("id")) ?? [] }),
+  );
+
+  app.get("/api/sessions/:id/executive", (c) => {
+    const sessionId = c.req.param("id");
+    return c.json({
+      executive: bot.executive?.getSessionState(sessionId) ?? null,
+      jobs: bot.jobs?.listJobs(sessionId) ?? [],
+    });
+  });
+
   app.post("/api/sessions/:id/messages", async (c) => {
     const sessionId = c.req.param("id");
     const rawBody = await c.req.json().catch(() => ({}));
@@ -149,19 +185,21 @@ export function createHttpApp(bot: WebBot): Hono {
         return c.json({
           turnId: submitted.turnId,
           duplicated: submitted.duplicated,
-          ...(submitted.state === undefined ? {} : { state: submitted.state }),
+          ...(submitted.status === undefined ? {} : { status: submitted.status }),
           ...(submitted.cachedResponse === undefined
             ? {}
             : { cachedResponse: submitted.cachedResponse }),
         });
       }
-      const acceptance = await bot.kernel.handleUserInput({
-        sessionId,
+      bot.executive.enqueueEvent(sessionId, {
+        type: "USER_SPOKE",
         turnId,
-        userText: parsed.text,
-        modality: "text",
+        text: parsed.text,
       });
-      return c.json({ turnId, state: acceptance.state });
+      return c.json({
+        turnId,
+        status: bot.executive.getSessionState(sessionId).status,
+      });
     } catch (error: unknown) {
       return c.json(
         {
@@ -178,14 +216,26 @@ export function createHttpApp(bot: WebBot): Hono {
     // 渠道实际已播文本优先；未传时由表达层回退到服务端已推送缓冲。
     const actualSpokenText =
       typeof body.actualSpokenText === "string" ? body.actualSpokenText : undefined;
-    await bot.kernel.handleUserBargeIn(c.req.param("id"));
-    await bot.gate.onUserBargeIn(c.req.param("id"), actualSpokenText);
+    if (bot.bargeIn !== undefined) {
+      await bot.bargeIn(c.req.param("id"), actualSpokenText);
+    } else {
+      await bot.speechQueue?.bargeIn(c.req.param("id"), actualSpokenText);
+    }
     return c.json({ ok: true });
   });
 
   app.post("/api/workers/:actionId/abort", async (c) => {
     await bot.workers.cancel(c.req.param("actionId"), "bot-web manual abort");
     return c.json({ ok: true });
+  });
+
+  app.post("/api/jobs/:jobId/abort", async (c) => {
+    const jobId = c.req.param("jobId");
+    const cancelled =
+      bot.jobs !== undefined
+        ? await bot.jobs.cancelJob(jobId, "bot-web manual abort")
+        : (await bot.workers.cancel(jobId, "bot-web manual abort"), true);
+    return c.json({ ok: true, cancelled });
   });
 
   app.get("/api/capabilities", (c) => c.json({ capabilities: describeCapabilities(bot) }));
@@ -405,6 +455,8 @@ export function createHttpApp(bot: WebBot): Hono {
             stateVersion: mindState.stateVersion,
             mindState,
             workers: bot.workers.listActiveActions(sessionId),
+            jobs: bot.jobs?.listJobs(sessionId) ?? [],
+            executiveState: bot.executive?.getSessionState(sessionId) ?? null,
             pendingInteractions: bot.interactions?.listPending(sessionId) ?? [],
             at: new Date().toISOString(),
           }),

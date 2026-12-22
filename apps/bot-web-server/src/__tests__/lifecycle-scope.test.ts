@@ -39,14 +39,15 @@ const SNAPSHOT_KEYS = [
 
 function testLlm(): WebLlm & { readonly dispose: () => void } {
   const fake = new FakeLlmClient({
-    onStructured: (request) =>
-      request.profile === "step0_fast"
-        ? {
-            speech: { kind: "UTTER", mode: "initial", requiredFactIds: [] },
-            work: [],
-            rationale: "lifecycle fixture",
-          }
-        : { shouldRemember: false, category: "REJECTED", fact: "", evidenceQuote: "" },
+    onStreamCompletion: () => ({
+      toolCalls: [
+        {
+          id: "tc_life",
+          name: "bash",
+          arguments: { command: `chorus speak --intent "简要确认" --facts "好的" --yield` },
+        },
+      ],
+    }),
     onStreamChat: () => ["好的。"],
   });
   return Object.assign(fake, {
@@ -174,7 +175,7 @@ describe("WebBot 作用域树", () => {
       "extensions",
     ]);
     const sessions = tree.children.find((child) => child.name === "sessions");
-    expect(sessions?.children.map((child) => child.name)).toEqual(["kernel", "ingress"]);
+    expect(sessions?.children.map((child) => child.name)).toEqual(["executive-loop", "ingress"]);
 
     // 每个节点只能出现 ScopeSnapshot 约定的元信息字段。
     for (const node of flatten(tree)) {
@@ -206,12 +207,12 @@ describe("WebBot 作用域树", () => {
       before.children
         .find((child) => child.name === "sessions")
         ?.children.map((child) => child.name),
-    ).toEqual(["kernel", "ingress", "sse:s1"]);
+    ).toEqual(["executive-loop", "ingress", "sse:s1"]);
     expect(labels(before)).toContain("timer:coalesce:s1");
     expect(labels(before)).toContain("interval:sse-heartbeat");
     expect(labels(before)).toContain("bus-subscribe");
 
-    const handleUserInput = vi.spyOn(bot.kernel, "handleUserInput");
+    const enqueueEvent = vi.spyOn(bot.executive, "enqueueEvent");
     const startedAt = Date.now();
     await bot.close();
     const elapsedMs = Date.now() - startedAt;
@@ -232,7 +233,7 @@ describe("WebBot 作用域树", () => {
     // 停机后的手动 tick 被闸栏挡住；聚合窗原定到期后也不再有悬空派发。
     await expect(bot.runIdleTick()).resolves.toBeUndefined();
     await new Promise((resolve) => setTimeout(resolve, 250));
-    expect(handleUserInput).not.toHaveBeenCalled();
+    expect(enqueueEvent).not.toHaveBeenCalled();
     expect(errors.filter(isClosedDatabaseError)).toEqual([]);
     expect(errors).toEqual([]);
     expect(unhandled).toEqual([]);

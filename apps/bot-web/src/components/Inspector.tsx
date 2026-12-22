@@ -2,16 +2,16 @@ import { ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useStore } from "../store";
 import { EventLogPanel } from "./EventLogPanel";
+import { ExecutiveLoopPanel } from "./ExecutiveLoopPanel";
 import { ExtensionsPanel } from "./ExtensionsPanel";
 import { MindStatePanel } from "./MindStatePanel";
-import { StanceLatencyBar } from "./StanceLatencyBar";
 import { WorkerList } from "./WorkerList";
 
 type Tab = "mindstate" | "workers" | "eventlog" | "extensions";
 
 const TABS: readonly { id: Tab; label: string }[] = [
   { id: "mindstate", label: "MindState" },
-  { id: "workers", label: "Workers" },
+  { id: "workers", label: "Jobs" },
   { id: "eventlog", label: "EventLog" },
   { id: "extensions", label: "Extensions" },
 ];
@@ -117,7 +117,7 @@ export function Inspector({ standalone, expanded, onToggleExpand, onClose }: Ins
       <div className="min-h-0 flex-1 space-y-[14px] overflow-y-auto p-[18px]">
         {tab === "mindstate" && (
           <>
-            <StanceLatencyBar />
+            <ExecutiveLoopPanel />
             <WorkerList />
             <MindStatePanel />
             <EventLogPanel />

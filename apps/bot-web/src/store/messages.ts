@@ -230,7 +230,12 @@ export function settleBot(
   wasInterrupted: boolean,
 ): ChatMessage[] {
   const index = messages.findIndex((m) => m.utteranceId === utteranceId);
+  // 首字未出即被中断/静默取消的占位气泡直接移除，彻底消除 No speech delivered 墓碑。
+  if (actualSpokenText.trim().length === 0 && wasInterrupted) {
+    return index === -1 ? [...messages] : messages.filter((m) => m.utteranceId !== utteranceId);
+  }
   if (index === -1) {
+    if (actualSpokenText.trim().length === 0) return [...messages];
     return [
       ...messages,
       {
@@ -257,6 +262,13 @@ export function settleBot(
   return next;
 }
 
+/** 静默回收尚未出字的 Bot 占位气泡（`utterance.discard` 事件触发）。 */
+export function discardBotPlaceholder(
+  messages: readonly ChatMessage[],
+  utteranceId: string,
+): ChatMessage[] {
+  return messages.filter((m) => !(m.utteranceId === utteranceId && m.text.trim().length === 0));
+}
 export interface SilentSettledNotice {
   readonly turnId: string;
   readonly reason: string;

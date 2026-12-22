@@ -1,14 +1,14 @@
-import type { TurnAcceptance } from "@chorus-bot/kernel";
 import { describe, expect, it } from "vitest";
 import {
   InputCoalescer,
   type ChannelInput,
+  type CoalescedTurnAcceptance,
   type LogicalTurnMetadata,
 } from "../../apps/bot-cli/src/input-coalescer.js";
 import { waitUntil } from "./helpers/harness.js";
 
-function acceptance(turnId: string): TurnAcceptance {
-  return { turnId, state: "DECIDING" };
+function acceptance(turnId: string): CoalescedTurnAcceptance {
+  return { turnId, status: "ACTIVE" };
 }
 
 function input(turnId: string, userText: string, senderId = "sender-a"): ChannelInput {

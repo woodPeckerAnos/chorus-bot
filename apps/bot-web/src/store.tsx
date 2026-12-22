@@ -63,16 +63,20 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
 
   const fetchSnapshot = useCallback(async (sessionId: string) => {
-    const [mindState, eventsResult, workersResult, interactionsResult] = await Promise.all([
-      api.fetchState(sessionId),
-      api.fetchEvents(sessionId),
-      api.fetchWorkers(sessionId),
-      api.fetchPendingInteractions(sessionId).catch(() => ({ interactions: [] })),
-    ]);
+    const [mindState, eventsResult, workersResult, interactionsResult, execResult] =
+      await Promise.all([
+        api.fetchState(sessionId),
+        api.fetchEvents(sessionId),
+        api.fetchWorkers(sessionId),
+        api.fetchPendingInteractions(sessionId).catch(() => ({ interactions: [] })),
+        api.fetchExecutiveSnapshot(sessionId).catch(() => ({ executive: null, jobs: [] })),
+      ]);
     return {
       mindState,
       events: eventsResult.events,
       workers: workersResult.workers,
+      jobs: execResult.jobs,
+      executiveState: execResult.executive,
       pendingInteractions: interactionsResult.interactions,
     };
   }, []);

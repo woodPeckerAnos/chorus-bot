@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { DefaultCapabilityRegistry, LocalTsExecutor } from "@chorus-bot/capabilities";
 import type { MindState, StanceFrame } from "@chorus-bot/contracts";
-import { DefaultStep0Router } from "@chorus-bot/kernel";
 import { FakeLlmClient, type LlmClient } from "@chorus-bot/llm";
 import {
   MEMORY_RECALL_CAP_ID,
@@ -302,86 +301,59 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
       });
       const naiveRagHit = naiveRecall.nodes.some((n) => n.nodeId === targetNodeId);
 
-      // === 实验组：V2 画布线索 + Step 0 显式 memory_recall + 常识改写查询 + 备注投影 ===
+      // === 实验组：V2 画布线索 + 显式 recall_memories 常识改写查询 + 备注投影 ===
       const projection = sidecar.getSessionProjection(sessionId);
-      const step0 = new DefaultStep0Router(llm, { timeoutMs: 15_000 });
-      const step0Decision = await withLiveRetry(`b1:step0:${testCase.id}`, () =>
-        step0.decide({
-          userText: testCase.userQuestion,
-          recentTurns: [
-            // 将工作记忆画布线索作为上下文提示给 Step 0（与主链路 MindState 保持一致）
-            {
-              role: "assistant",
-              text: `[当前工作记忆画布线索]\n${projection.workingCanvas?.contentMarkdown ?? ""}`,
-            },
-          ],
-          routerCards,
-          activeActions: [],
-        }),
-      );
-
-      const recallAction = step0Decision.actionsToSpawn.find(
-        (a) => a.capId === MEMORY_RECALL_CAP_ID,
-      );
-      const step0TriggeredRecall = recallAction !== undefined;
-
       let rewrittenQuery = "";
       let recalledTargetNode = false;
       let verifiedFacts: readonly string[] = [];
+      const localExec = new LocalTsExecutor();
+      const recallExec = new MemoryRecallExecutor({
+        coldStore: sidecar.coldStore,
+        resolveSessionId: () => sessionId,
+        onRecalled: (sid, payload) => sidecar.recordExplicitRecall(sid, payload),
+      });
+      localExec.register(
+        MEMORY_RECALL_HANDLER_KEY,
+        (input) => recallExec.runLocalHandler(input),
+        MEMORY_RECALL_TOOLS,
+      );
+      const plan = await withLiveRetry(`b1:plan:${testCase.id}`, () =>
+        llm.planToolCalls({
+          profile: "slow_planner",
+          systemPrompt: [
+            "你是 Chorus Bot 的长期记忆检索规划器。",
+            "用户提问中往往使用模糊代称，请先阅读工作记忆画布中的暗号/隐喻线索，通过常识推理还原真实实体名称，再用还原后的具体实体词作为 query 调用 recall_memories。",
+            "严禁直接照抄用户提问里的模糊泛词，否则会被干扰项淹没。",
+            `当前工作记忆画布：\n${projection.workingCanvas?.contentMarkdown ?? ""}`,
+          ].join("\n"),
+          messages: [{ role: "user", content: testCase.userQuestion }],
+          tools: MEMORY_RECALL_TOOLS.map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.inputSchema,
+          })),
+        }),
+      );
+      const firstCall = plan.toolCalls.find((c) => c.name === "recall_memories");
+      const step0TriggeredRecall = firstCall !== undefined;
+      rewrittenQuery =
+        typeof firstCall?.arguments["query"] === "string" ? firstCall.arguments["query"] : "";
 
-      if (step0TriggeredRecall) {
-        // 慢核工具规划：结合自由画布隐喻线索 + 用户提问，将隐喻改写为目标实体词调用 recall_memories
-        const localExec = new LocalTsExecutor();
-        const recallExec = new MemoryRecallExecutor({
-          coldStore: sidecar.coldStore,
-          resolveSessionId: () => sessionId,
-          onRecalled: (sid, payload) => sidecar.recordExplicitRecall(sid, payload),
+      if (step0TriggeredRecall && rewrittenQuery.length > 0) {
+        const stepUpdate = await recallExec.runLocalHandler({
+          actionId: `b1-${testCase.id}`,
+          toolName: "recall_memories",
+          args: { query: rewrittenQuery, sessionId },
+          signal: new AbortController().signal,
         });
-        localExec.register(
-          MEMORY_RECALL_HANDLER_KEY,
-          (input) => recallExec.runLocalHandler(input),
-          MEMORY_RECALL_TOOLS,
-        );
+        const projector = new MemoryRecallProjector();
+        const projected = projector.projectToFacts(stepUpdate);
+        verifiedFacts = projected.facts;
 
-        const plan = await withLiveRetry(`b1:plan:${testCase.id}`, () =>
-          llm.planToolCalls({
-            profile: "slow_planner",
-            systemPrompt: [
-              "你是 Chorus Bot 的长期记忆检索规划器。",
-              "用户提问中往往使用模糊代称，请先阅读工作记忆画布中的暗号/隐喻线索，通过常识推理还原真实实体名称，再用还原后的具体实体词作为 query 调用 recall_memories。",
-              "严禁直接照抄用户提问里的模糊泛词，否则会被干扰项淹没。",
-              `当前工作记忆画布：\n${projection.workingCanvas?.contentMarkdown ?? ""}`,
-            ].join("\n"),
-            messages: [{ role: "user", content: testCase.userQuestion }],
-            tools: MEMORY_RECALL_TOOLS.map((t) => ({
-              name: t.name,
-              description: t.description,
-              inputSchema: t.inputSchema,
-            })),
-          }),
-        );
-
-        const firstCall = plan.toolCalls.find((c) => c.name === "recall_memories");
-        rewrittenQuery =
-          typeof firstCall?.arguments["query"] === "string" ? firstCall.arguments["query"] : "";
-
-        if (rewrittenQuery.length > 0) {
-          // V2 实验组使用 MemoryRecallExecutor 默认 topK（5），对照组 Naive Single-Shot RAG 仍保持 topK=3。
-          const stepUpdate = await recallExec.runLocalHandler({
-            actionId: recallAction.actionId,
-            toolName: "recall_memories",
-            args: { query: rewrittenQuery, sessionId },
-            signal: new AbortController().signal,
-          });
-          const projector = new MemoryRecallProjector();
-          const projected = projector.projectToFacts(stepUpdate);
-          verifiedFacts = projected.facts;
-
-          const rawPayload = stepUpdate.rawPayload?.["memoryRecall"] as
-            | { nodes?: { nodeId: string }[] }
-            | undefined;
-          recalledTargetNode = (rawPayload?.nodes ?? []).some((n) => n.nodeId === targetNodeId);
-        }
+        const rawPayload = stepUpdate.rawPayload?.["memoryRecall"] as
+          | { nodes?: { nodeId: string }[] }
+          | undefined;
+        recalledTargetNode = (rawPayload?.nodes ?? []).some((n) => n.nodeId === targetNodeId);
       }
 
       // Talker 基于投影后的 verifiedFacts（含末端演进备注）生成最终回复
@@ -455,20 +427,23 @@ export async function runB1MultiHopSuite(options: SuiteRunOptions): Promise<B1Su
     options.mode === "live"
       ? options.liveLlm!
       : new FakeLlmClient({
-          onStructured: () => ({ posture: "DIRECT", intentNature: "CHAT_OR_VENT" }),
+          onToolPlan: () => ({ toolCalls: [], finalSummary: "直接回复即可" }),
         });
-  const controlStep0 = new DefaultStep0Router(controlLlm, { timeoutMs: 15_000 });
   for (let i = 0; i < FORBIDDEN_CHITCHAT_TURNS.length; i += 1) {
     const text = FORBIDDEN_CHITCHAT_TURNS[i]!;
-    const decision = await withLiveRetry(`b1:forbidden:${i}`, () =>
-      controlStep0.decide({
-        userText: text,
-        recentTurns: [],
-        routerCards,
-        activeActions: [],
+    const planned = await withLiveRetry(`b1:forbidden:${i}`, () =>
+      controlLlm.planToolCalls({
+        profile: "slow_planner",
+        systemPrompt: "仅在需要检索长期历史记忆时调用 recall_memories；普通闲聊不要调用工具。",
+        messages: [{ role: "user", content: text }],
+        tools: MEMORY_RECALL_TOOLS.map((t) => ({
+          name: t.name,
+          description: t.description,
+          inputSchema: t.inputSchema,
+        })),
       }),
     );
-    if (decision.actionsToSpawn.some((a) => a.capId === MEMORY_RECALL_CAP_ID)) {
+    if (planned.toolCalls.some((c) => c.name === "recall_memories")) {
       forbiddenFalseTriggers += 1;
     }
   }

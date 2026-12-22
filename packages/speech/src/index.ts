@@ -6,3 +6,4 @@ export * from "./talker.js";
 export * from "./output-gate/output-guard.js";
 export * from "./output-gate/streaming-output-guard.js";
 export * from "./speech-runner.js";
+export * from "./speech-queue.js";

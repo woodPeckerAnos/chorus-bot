@@ -1,20 +1,22 @@
+/**
+ * CLI 组合根（`createCliBot`）：使用 Freehand 事件化主循环 + 后台双轨任务 + 独立 Talker 队列。
+ */
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { EffectScope, type TurnDecisionObservation } from "@chorus-bot/contracts";
 import {
   DefaultCapabilityRegistry,
-  DefaultWorkerPool,
   LocalTsExecutor,
-  McpAdapter,
+  McpClientPool,
 } from "@chorus-bot/capabilities";
+import { EffectScope, type MindState } from "@chorus-bot/contracts";
 import {
-  DefaultSilentKernel,
-  DefaultSlowOrchestrator,
-  DefaultTurnDecisionGate,
-  type KernelEventSink,
+  BackgroundJobRegistry,
+  EpochFlipController,
+  FreehandExecutiveLoop,
 } from "@chorus-bot/kernel";
 import { EmotionSidecar } from "@chorus-bot/plugin-emotion";
 import {
+  CacheSafeForkConsolidator,
   MEMORY_RECALL_CAP_ID,
   MEMORY_RECALL_HANDLER_KEY,
   MEMORY_RECALL_TOOLS,
@@ -22,7 +24,7 @@ import {
   MemoryRecallProjector,
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechRunner, LlmTalker } from "@chorus-bot/speech";
+import { DecoupledSpeechQueue, LlmTalker } from "@chorus-bot/speech";
 import {
   LocalArtifactStore,
   openChorusDatabase,
@@ -37,19 +39,16 @@ export interface CliBotOptions {
   readonly dataDirectory: string;
   readonly write: (text: string) => void;
   readonly onError?: (error: unknown) => void;
-  /** 只读决策观测，供确定性报告记录每次重入；不反向影响策略。 */
-  readonly onTurnDecision?: (observation: TurnDecisionObservation) => void;
 }
 
 /** apps 是唯一组合根：双向回调在此连接，核心包仍保持编译期依赖边界。 */
 export async function createCliBot(options: CliBotOptions) {
   await mkdir(options.dataDirectory, { recursive: true });
   const rootScope = new EffectScope("app:bot-cli");
-  // fork 顺序的逆序即停机顺序：sessions → speech → plugins → capabilities。
   const capabilitiesScope = rootScope.fork("capabilities");
   const pluginsScope = rootScope.fork("plugins");
   const speechScope = rootScope.fork("speech");
-  const kernelScope = rootScope.fork("sessions");
+  const sessionsScope = rootScope.fork("sessions");
   const config = options.configDirectory;
   const reportError = options.onError ?? ((error: unknown) => console.error(error));
   const llm = await createModelRouter(resolve(config, "models.yaml"));
@@ -57,18 +56,29 @@ export async function createCliBot(options: CliBotOptions) {
   await registry.loadManifestFromYaml(resolve(config, "capabilities.yaml"));
   const database = openChorusDatabase(resolve(options.dataDirectory, "chorus.db"));
   rootScope.onDispose("sqlite-main", () => database.close());
+
   const memory = new MemorySidecar({
     database: database.raw,
     llmClient: llm,
+    consolidationStrategy: "talker_cache_safe_fork",
     onExtractionError: reportError,
     extractionSignal: pluginsScope.signal,
   });
   rootScope.onDispose("sidecar-memory", () => memory.dispose());
+  const forkConsolidator = new CacheSafeForkConsolidator({
+    llmClient: llm,
+    canvasManager: memory.canvasManager,
+    coldStore: memory.coldStore,
+    signal: pluginsScope.signal,
+    onExtractionError: reportError,
+  });
+  const emotionSidecar = new EmotionSidecar();
+  const epochController = new EpochFlipController();
 
-  const mcp = new McpAdapter();
-  registry.registerExecutor("mcp_stdio", mcp);
-  registry.registerExecutor("mcp_streamable_http", mcp);
-  registry.registerExecutor("mcp_sse", mcp);
+  const mcpPool = new McpClientPool({ parentScope: capabilitiesScope });
+  registry.registerExecutor("mcp_stdio", mcpPool);
+  registry.registerExecutor("mcp_streamable_http", mcpPool);
+  registry.registerExecutor("mcp_sse", mcpPool);
   const localExecutor = new LocalTsExecutor();
   const memoryRecallExecutor = new MemoryRecallExecutor({
     coldStore: memory.coldStore,
@@ -82,59 +92,161 @@ export async function createCliBot(options: CliBotOptions) {
   registry.registerExecutor("local_ts", localExecutor);
   registry.registerProjector(MEMORY_RECALL_CAP_ID, new MemoryRecallProjector());
 
-  registry.registerSidecar(memory);
-  registry.registerSidecar(new EmotionSidecar());
   const eventLog = new SqliteEventLog(database);
   const mindStates = new SqliteMindStateStore(database);
   const artifacts = new LocalArtifactStore({
     directory: resolve(options.dataDirectory, "artifacts"),
     database,
   });
-  const workers = new DefaultWorkerPool(registry, {
-    artifactStore: artifacts,
-    parentScope: capabilitiesScope,
-  });
-  const orchestrator = new DefaultSlowOrchestrator(llm, registry, workers);
   const gateway = new TextChannelGateway(options.write);
   const talker = new LlmTalker({
     client: llm,
     cacheableSystemPrefix: await readFile(resolve(config, "persona.md"), "utf8"),
   });
 
-  let gate: DefaultSpeechRunner;
-  const sink: KernelEventSink = {
-    onSpeechDirective: (request) => gate.startDirective(request),
-    onSpeechCancel: (sessionId, turnId, reason) => gate.cancelDirective(sessionId, turnId, reason),
-    // 主动 Spark 仍走既有通道；普通 worker 不再直接调用该入口。
-    onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
-  };
-  const kernel = new DefaultSilentKernel({
-    eventLog,
-    mindStates,
+  let executive!: FreehandExecutiveLoop;
+  const jobs = new BackgroundJobRegistry({
     registry,
-    orchestrator,
-    decisionGate: new DefaultTurnDecisionGate(llm, { onFallback: reportError }),
-    sink,
-    parentScope: kernelScope,
-    prefetchTimeoutMs: 80,
-    ...(options.onTurnDecision === undefined ? {} : { onTurnDecision: options.onTurnDecision }),
-    onBackgroundError: reportError,
+    artifactStore: artifacts,
+    parentScope: capabilitiesScope,
+    dataDirectory: options.dataDirectory,
+    onEvent: (sessionId, event) => executive.enqueueEvent(sessionId, event),
   });
-  gate = new DefaultSpeechRunner({
+
+  const speechQueue = new DecoupledSpeechQueue({
     gateway,
     talker,
-    recentTurns: (sessionId) => eventLog.listRecentTurns(sessionId, 3),
-    onBotSpoke: (delivery) => kernel.handleBotSpoke(delivery),
+    recentTurns: (sessionId) => eventLog.listRecentTurns(sessionId, 12),
+    onBotSpoke: async (delivery) => {
+      if (delivery.actualSpokenText.trim().length === 0) return;
+      await eventLog.append({
+        type: "BOT_SPOKE",
+        eventId: `bot:${delivery.turnId}:${Date.now()}`,
+        sessionId: delivery.sessionId,
+        timestamp: new Date().toISOString(),
+        turnId: delivery.turnId,
+        actualSpokenText: delivery.actualSpokenText,
+        wasInterrupted: delivery.wasInterrupted,
+        consumedSparkIds: delivery.consumedSparkIds,
+        speechKind: delivery.speechKind ?? "utter",
+      });
+    },
     onError: reportError,
     parentScope: speechScope,
   });
 
+  executive = new FreehandExecutiveLoop({
+    llmClient: llm,
+    parentScope: sessionsScope,
+    epochController,
+    jobBridge: jobs,
+    config: { dataDirectory: options.dataDirectory },
+    memoryBridge: {
+      search: async ({ sessionId, query, topK, signal }) => {
+        const payload = await memory.coldStore.recall({
+          sessionId,
+          query,
+          ...(topK === undefined ? {} : { topK }),
+          ...(signal === undefined ? {} : { signal }),
+        });
+        memory.recordExplicitRecall(sessionId, payload);
+        return {
+          mode: payload.mode,
+          nodes: payload.nodes.map((node) => ({
+            nodeId: node.nodeId,
+            content: node.content,
+            evidenceQuote: node.evidenceQuote,
+            ...(node.eventTime === undefined ? {} : { eventTime: node.eventTime }),
+            createdAt: node.createdAt,
+          })),
+        };
+      },
+      readChapter: async ({ sessionId, chapterIndex }) =>
+        memory.canvasManager.listChapters(sessionId).find((c) => c.chapterIndex === chapterIndex) ??
+        null,
+      getEpochHeaderContext: async (sessionId) => ({
+        ...memory.getSessionProjection(sessionId),
+        archivedChapters: memory.canvasManager.listChapters(sessionId),
+      }),
+    },
+    talkerBridge: {
+      speak: async (directive, signal) => {
+        const current = await mindStates.get(directive.sessionId);
+        const enriched: MindState = {
+          ...current,
+          emotionalState: {
+            ...current.emotionalState,
+            emotion: emotionSidecar.getState(directive.sessionId),
+          },
+        };
+        return await speechQueue.speak({
+          sessionId: directive.sessionId,
+          turnId: directive.turnId,
+          directive,
+          mindState: enriched,
+          ...(signal === undefined ? {} : { signal }),
+        });
+      },
+    },
+    onEpochConsolidate: async (input) => {
+      const res = await forkConsolidator.consolidate({
+        sessionId: input.sessionId,
+        stablePrefix: input.stablePrefix,
+        triggerSeq: input.triggerSeq,
+        triggerReason: input.triggerReason,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
+      return res.ok;
+    },
+    onTurnCommitted: async ({ sessionId, userText, spokenText }) => {
+      await emotionSidecar.onTurnCommitted({
+        sessionId,
+        userText,
+        actualBotSpokenText: spokenText,
+      });
+      await mindStates.update(sessionId, (current) => ({
+        ...current,
+        emotionalState: {
+          ...current.emotionalState,
+          emotion: emotionSidecar.getState(sessionId),
+        },
+      }));
+    },
+    onError: (error) => reportError(error),
+  });
+
+  const submitUserMessage = async (input: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly userText: string;
+    readonly modality: "text" | "voice";
+  }) => {
+    await eventLog.append({
+      type: "USER_SPOKE",
+      eventId: `user:${input.turnId}`,
+      sessionId: input.sessionId,
+      timestamp: new Date().toISOString(),
+      turnId: input.turnId,
+      text: input.userText,
+      modality: input.modality,
+    });
+    await speechQueue.notifyUserFollowUp(input.sessionId);
+    executive.enqueueEvent(input.sessionId, {
+      type: "USER_SPOKE",
+      turnId: input.turnId,
+      text: input.userText,
+    });
+    return { turnId: input.turnId, status: executive.getSessionState(input.sessionId).status };
+  };
+
   return {
-    kernel,
-    gate,
+    executive,
+    jobs,
+    speechQueue,
     gateway,
     mindStates,
     eventLog,
+    submitUserMessage,
     dispose: async () => {
       await rootScope.dispose("shutdown");
     },

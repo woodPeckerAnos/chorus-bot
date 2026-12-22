@@ -79,10 +79,25 @@ function SparkChip({ spark }: { spark: SparkItem }) {
   );
 }
 
+/** 从覆写式情绪槽位 `mindState.emotionalState.emotion` 提取可读单行摘要。 */
+function formatEmotionChip(emotionalState: Record<string, unknown>): string | null {
+  const raw = emotionalState["emotion"];
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const mood = typeof rec["mood"] === "string" ? rec["mood"] : null;
+  if (mood === null) return null;
+  const valence = typeof rec["valence"] === "number" ? rec["valence"].toFixed(2) : "0.00";
+  const arousal = typeof rec["arousal"] === "number" ? rec["arousal"].toFixed(2) : "0.00";
+  const affinity = typeof rec["affinity"] === "number" ? rec["affinity"].toFixed(2) : "0.00";
+  const band = typeof rec["affinityBand"] === "string" ? rec["affinityBand"] : "neutral";
+  return `${mood} · V=${valence} A=${arousal} · affinity=${affinity} (${band})`;
+}
+
 /** MindState 投影卡片：Memories / Pending Sparks（/ Verified Facts / Passthrough Slots）。 */
 export function MindStatePanel() {
   const { state } = useStore();
   const mindState = state.mindState;
+  const emotionText = mindState === null ? null : formatEmotionChip(mindState.emotionalState);
 
   return (
     <section className="rounded-card border border-line-card bg-surface px-[18px] py-4 shadow-card">
@@ -92,6 +107,27 @@ export function MindStatePanel() {
         <p className="mt-2 text-[12px] text-muted">Not loaded yet</p>
       ) : (
         <>
+          {emotionText !== null && (
+            <div className="mt-2.5" data-testid="emotion-overwrite-slot">
+              <SubHeading>Current Emotion (Slot)</SubHeading>
+              <Chip href={undefined} title={emotionText}>
+                {emotionText}
+              </Chip>
+            </div>
+          )}
+
+          {mindState.workingCanvas !== undefined &&
+            mindState.workingCanvas.contentMarkdown.trim().length > 0 && (
+              <div className="mt-2.5">
+                <SubHeading>
+                  {`Working Canvas (v${mindState.workingCanvas.canvasVersion})`}
+                </SubHeading>
+                <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap break-words rounded-chip border border-line bg-chip-soft px-2.5 py-2 font-mono text-[11px] leading-[1.45] text-body">
+                  {mindState.workingCanvas.contentMarkdown}
+                </pre>
+              </div>
+            )}
+
           <div className="mt-2.5">
             <SubHeading>Memories</SubHeading>
             {mindState.recalledMemories.length === 0 ? (

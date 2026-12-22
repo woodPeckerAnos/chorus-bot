@@ -1,35 +1,27 @@
-import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
-import {
-  DefaultCapabilityRegistry,
-  DefaultWorkerPool,
-  LocalTsExecutor,
-} from "@chorus-bot/capabilities";
+/**
+ * V2.2b 记忆系统端到端闭环 E2E（已接入 FreehandExecutiveLoop + chorus-mem + 变体 A CacheSafeForkConsolidator）。
+ *
+ * 验证：
+ * 1. Priority 硬约束注入 Epoch 静态头与独立 Talker 前缀；
+ * 2. 变体 A Fork 整理沉淀自由工作画布、封存章节与冷库节点；
+ * 3. 主循环在 600ms 内同步完成 2 跳 `chorus-mem search` + `chorus-mem chapter` 查证后再由独立 Talker 发声；
+ * 4. 零重复 `情绪=calm` 快照堆积进 `recalledMemories`。
+ */
 import { EffectScope } from "@chorus-bot/contracts";
-import {
-  DefaultSilentKernel,
-  DefaultSlowOrchestrator,
-  DefaultStep0Router,
-  LegacyStep0DecisionGate,
-  type KernelEventSink,
-} from "@chorus-bot/kernel";
+import { EpochFlipController, FreehandExecutiveLoop } from "@chorus-bot/kernel";
 import { FakeLlmClient } from "@chorus-bot/llm";
+import { EmotionSidecar } from "@chorus-bot/plugin-emotion";
 import {
-  MEMORY_RECALL_CAP_ID,
-  MEMORY_RECALL_HANDLER_KEY,
-  MEMORY_RECALL_TOOLS,
-  MemoryRecallExecutor,
-  MemoryRecallProjector,
+  CacheSafeForkConsolidator,
+  MemoryDatabase,
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechRunner, LlmTalker } from "@chorus-bot/speech";
+import { DecoupledSpeechQueue, LlmTalker } from "@chorus-bot/speech";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
-import { waitUntil } from "./helpers/harness.js";
+import { afterEach, describe, expect, it } from "vitest";
 
-const capabilitiesPath = fileURLToPath(new URL("../../config/capabilities.yaml", import.meta.url));
-
-describe("V2 记忆系统端到端闭环 E2E", () => {
+describe("V2.2b 记忆系统端到端闭环 E2E（FreehandExecutiveLoop + chorus-mem + 变体 A Fork）", () => {
   const scopes: EffectScope[] = [];
 
   afterEach(async () => {
@@ -38,282 +30,258 @@ describe("V2 记忆系统端到端闭环 E2E", () => {
     }
   });
 
-  it("完整闭环：Priority 生效 + 自由画布更新 + 显式 memory_recall HOLD 与超时 BRIDGE 降级 + 漏检审计触发", async () => {
-    const scope = new EffectScope("e2e:memory-v2");
+  it("完整闭环：Priority 生效 + 变体 A Fork 画布沉淀 + 同步多跳 chorus-mem 回忆 + 零情绪快照堆积", async () => {
+    const scope = new EffectScope("e2e:memory-v2-closure");
     scopes.push(scope);
 
     const sessionId = "e2e-memory-v2";
-    const errors: unknown[] = [];
-    let step0Turn = 0;
-    let recallArtificialDelayMs = 0;
-
-    const llm = new FakeLlmClient({
-      onStructured: (request) => {
-        if (request.schemaName === "step0_decision") {
-          step0Turn += 1;
-          // 第 1 轮：普通对话，异步写入画布与冷库
-          if (step0Turn === 1) {
-            return { posture: "DIRECT", intentNature: "CHAT_OR_VENT" };
-          }
-          // 第 2 轮：显式 memory_recall HOLD（快速命中）
-          if (step0Turn === 2) {
-            return {
-              posture: "HOLD",
-              intentNature: "IMPLICIT_FACT_GAP",
-              holdTimeoutMs: 1200,
-              actionsToSpawn: [
-                {
-                  actionId: "recall-fast-1",
-                  capId: "memory_recall",
-                  intent: "回忆用户养的宠物名字",
-                  triggerEvidence: "之前养的猫叫什么",
-                },
-              ],
-            };
-          }
-          // 第 3 轮：显式 memory_recall HOLD 超时降级 BRIDGE（模拟慢网络）
-          if (step0Turn === 3) {
-            return {
-              posture: "HOLD",
-              intentNature: "IMPLICIT_FACT_GAP",
-              holdTimeoutMs: 80,
-              actionsToSpawn: [
-                {
-                  actionId: "recall-slow-1",
-                  capId: "memory_recall",
-                  intent: "回忆用户的咖啡偏好",
-                  triggerEvidence: "我平时喝什么咖啡",
-                },
-              ],
-            };
-          }
-          // 第 4 轮：用户纠正漏检旧约束
-          return { posture: "DIRECT", intentNature: "CHAT_OR_VENT" };
-        }
-
-        // sidecar_extract：根据输入决定画布与冷库操作
-        const payload = JSON.parse(request.messages[0]?.content ?? "{}") as {
-          userText?: string;
-          missedRecallCandidates?: Array<{ nodeId: string; content: string }>;
-        };
-        if (payload.missedRecallCandidates && payload.missedRecallCandidates.length > 0) {
-          const missed = payload.missedRecallCandidates[0];
-          return {
-            canvasEdits: [{ op: "append", newText: `- 已提权约束：${missed?.content ?? ""}` }],
-            referencedNodeIdsToAdd: missed ? [missed.nodeId] : [],
-            archiveNodes: [],
-            annotateNodes: [],
-          };
-        }
-        if (payload.userText?.includes("橘猫")) {
-          return {
-            canvasEdits: [
-              { op: "append", newText: "## 宠物与饮品线索\n- 养猫、喝咖啡（详情见冷库）" },
-            ],
-            referencedNodeIdsToAdd: [],
-            archiveNodes: [
-              {
-                content: "用户家里养了一只叫土豆的橘猫",
-                evidenceQuote: "叫土豆的橘猫",
-              },
-              {
-                content: "用户平时喜欢喝燕麦拿铁",
-                evidenceQuote: "喜欢喝燕麦拿铁",
-              },
-            ],
-            annotateNodes: [],
-          };
-        }
-        return { canvasEdits: [], referencedNodeIdsToAdd: [], archiveNodes: [], annotateNodes: [] };
-      },
-      onToolPlan: (request) => {
-        const intent = request.messages.at(-1)?.content ?? "";
-        return {
-          toolCalls: [
-            {
-              id: `call-${Date.now()}`,
-              name: "recall_memories",
-              arguments: { query: intent.includes("咖啡") ? "燕麦拿铁" : "土豆" },
-            },
-          ],
-        };
-      },
-      onStreamChat: (request) => {
-        const ctx = request.dynamicSystemContext ?? "";
-        const lastMsg = request.messages.at(-1)?.content ?? "";
-        if (ctx.includes("# 发言模式：ACK")) {
-          return ["我先帮你回忆一下，", "马上给你确认细节。"];
-        }
-        if (
-          ctx.includes("燕麦拿铁") &&
-          (lastMsg.includes("咖啡") || lastMsg.includes("主动表达"))
-        ) {
-          return ["查到了，你平时偏好燕麦拿铁。"];
-        }
-        if (ctx.includes("土豆")) {
-          return ["记得，你家那只橘猫叫土豆。"];
-        }
-        return ["好的，", "我记下来了。"];
-      },
-    });
-
+    const db = new MemoryDatabase(":memory:");
     const eventLog = new MemoryEventLog();
     const mindStates = new MemoryStateStore();
-    const registry = new DefaultCapabilityRegistry();
-    await registry.loadManifestFromYaml(capabilitiesPath);
+    const emotion = new EmotionSidecar();
+    const gateway = new MockChannelGateway({ modality: "text" });
 
-    const memory = new MemorySidecar({
-      databasePath: ":memory:",
-      llmClient: llm,
-      extractionSignal: scope.signal,
-      onExtractionError: (err) => errors.push(err),
+    let recallStep = 0;
+    const llm = new FakeLlmClient({
+      onStreamCompletion: (req) => {
+        const last = req.messages.at(-1)?.content ?? "";
+        if (last.includes("我以前养过一只橘猫叫团子")) {
+          return {
+            toolCalls: [
+              {
+                id: "tc_1",
+                name: "bash",
+                arguments: { command: `chorus speak --intent "温暖回应并记住团子" --facts "用户养过橘猫团子" --yield` },
+              },
+            ],
+          };
+        }
+        if (last.includes("我平时爱喝手冲耶加雪菲")) {
+          return {
+            toolCalls: [
+              {
+                id: "tc_2",
+                name: "bash",
+                arguments: { command: `chorus speak --intent "回应咖啡喜好" --facts "用户爱喝手冲耶加雪菲" --yield` },
+              },
+            ],
+          };
+        }
+        if (last.includes("我之前养的猫叫什么") && recallStep === 0) {
+          recallStep = 1;
+          return {
+            toolCalls: [
+              {
+                id: "tc_mem_1",
+                name: "bash",
+                arguments: { command: `chorus-mem search '橘猫'` },
+              },
+            ],
+          };
+        }
+        if (recallStep === 1) {
+          recallStep = 2;
+          expect(last.includes("团子") || req.messages.some((m) => m.content.includes("团子"))).toBe(
+            true,
+          );
+          return {
+            toolCalls: [
+              {
+                id: "tc_mem_2",
+                name: "bash",
+                arguments: { command: `chorus-mem search '耶加雪菲'` },
+              },
+            ],
+          };
+        }
+        if (recallStep === 2) {
+          recallStep = 3;
+          return {
+            toolCalls: [
+              {
+                id: "tc_speak_recalled",
+                name: "bash",
+                arguments: {
+                  command: `chorus speak --intent "回答猫咪名字和咖啡偏好" --facts "橘猫叫团子；平时爱喝手冲耶加雪菲" --yield`,
+                },
+              },
+            ],
+          };
+        }
+        return { content: "" };
+      },
+      onStreamChat: (req) => {
+        const last = req.messages.at(-1)?.content ?? "";
+        if (last.includes("[INTERNAL MEMORY CONSOLIDATION — CACHE-SAFE FORK]")) {
+          return [
+            JSON.stringify({
+              canvasEdits: [
+                { op: "append", newText: "## 宠物与偏好\n- 养过橘猫团子\n- 爱喝手冲耶加雪菲" },
+              ],
+              referencedNodeIdsToAdd: [],
+              archiveNodes: [
+                { content: "用户以前养过橘猫团子", evidenceQuote: "我以前养过一只橘猫叫团子" },
+                { content: "用户平时爱喝手冲耶加雪菲", evidenceQuote: "我平时爱喝手冲耶加雪菲" },
+              ],
+              annotateNodes: [],
+            }),
+          ];
+        }
+        if (req.dynamicSystemContext?.includes("橘猫叫团子")) {
+          return ["你以前养的那只橘猫叫团子，平时爱喝手冲耶加雪菲！"];
+        }
+        return ["记下啦！"];
+      },
     });
-    scope.onDispose("memory", () => memory.dispose());
 
-    // Priority 显式硬规则
-    memory.priorityRules.addRule({
+    const sidecar = new MemorySidecar({
+      database: db.raw,
+      llmClient: llm,
+      consolidationStrategy: "talker_cache_safe_fork",
+      extractionSignal: scope.signal,
+    });
+    scope.onDispose("memory-db", () => {
+      sidecar.dispose();
+      db.close();
+    });
+
+    sidecar.priorityRules.addRule({
       sessionId,
-      ruleText: "绝对不要推荐任何含花生食物",
+      ruleText: "严禁推荐含花生的食谱",
       source: "USER_EXPLICIT",
     });
 
-    // 预埋一条不在画布中的冷库旧约束（用于第 4 轮验证漏检审计闭环）
-    await memory.coldStore.archiveNode({
-      sessionId,
-      nodeId: "node-seafood-allergy",
-      content: "用户对海鲜过敏，严禁推荐虾蟹",
-      evidenceQuote: "海鲜过敏",
-      ownUtterance: "我对海鲜过敏，严禁推荐虾蟹",
-      turnId: "turn:seed",
-      createdSeq: 0,
+    const forkConsolidator = new CacheSafeForkConsolidator({
+      llmClient: llm,
+      canvasManager: sidecar.canvasManager,
+      coldStore: sidecar.coldStore,
+      database: db,
+      signal: scope.signal,
     });
-
-    const localExecutor = new LocalTsExecutor();
-    const recallExecutor = new MemoryRecallExecutor({
-      coldStore: memory.coldStore,
-      onRecalled: (sid, payload) => memory.recordExplicitRecall(sid, payload),
-    });
-    localExecutor.register(
-      MEMORY_RECALL_HANDLER_KEY,
-      async (input) => {
-        if (recallArtificialDelayMs > 0) {
-          await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(resolve, recallArtificialDelayMs);
-            input.signal.addEventListener(
-              "abort",
-              () => {
-                clearTimeout(timer);
-                reject(input.signal.reason);
-              },
-              { once: true },
-            );
-          });
-        }
-        return await recallExecutor.runLocalHandler(input);
+    const epochController = new EpochFlipController({
+      config: {
+        epochFlipTurns: 2,
+        epochFlipTokens: 100_000,
+        epochHardCeilingTokens: 200_000,
+        epochOverlapTurns: 1,
+        epochCostHorizonTurns: 16,
+        cacheWriteReadRatio: 2,
       },
-      MEMORY_RECALL_TOOLS,
-    );
-    registry.registerExecutor("local_ts", localExecutor);
-    registry.registerProjector(MEMORY_RECALL_CAP_ID, new MemoryRecallProjector());
-    registry.registerSidecar(memory);
-
-    const workers = new DefaultWorkerPool(registry, { parentScope: scope });
-    const orchestrator = new DefaultSlowOrchestrator(llm, registry, workers);
-    const gateway = new MockChannelGateway({ modality: "text", idlePushThresholdMs: 15_000 });
-    const talker = new LlmTalker({ client: llm, cacheableSystemPrefix: "STATIC_E2E_PERSONA" });
-
-    let gate: DefaultSpeechRunner;
-    const sink: KernelEventSink = {
-      onSpeechDirective: (request) => gate.startDirective(request),
-      onSpeechCancel: (sessionId, turnId, reason) =>
-        gate.cancelDirective(sessionId, turnId, reason),
-      onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
-    };
-    const kernel = new DefaultSilentKernel({
-      eventLog,
-      mindStates,
-      decisionGate: new LegacyStep0DecisionGate(new DefaultStep0Router(llm), registry),
-      turnLimits: { stallPulseMs: 20 },
-      orchestrator,
-      registry,
-      sink,
-      onBackgroundError: (err) => errors.push(err),
     });
-    gate = new DefaultSpeechRunner({
+    const talker = new LlmTalker({ client: llm, cacheableSystemPrefix: "STATIC_PERSONA" });
+    const speechQueue = new DecoupledSpeechQueue({
       gateway,
       talker,
-      recentTurns: (sid) => eventLog.listRecentTurns(sid, 3),
-      onBotSpoke: (delivery) => kernel.handleBotSpoke(delivery),
-      onError: (err) => errors.push(err),
+      recentTurns: (sid) => eventLog.listRecentTurns(sid, 10),
+      onBotSpoke: async (d) => {
+        await eventLog.append({
+          type: "BOT_SPOKE",
+          eventId: `bot:${d.turnId}:${Date.now()}`,
+          sessionId: d.sessionId,
+          timestamp: new Date().toISOString(),
+          turnId: d.turnId,
+          actualSpokenText: d.actualSpokenText,
+          wasInterrupted: d.wasInterrupted,
+          consumedSparkIds: [],
+        });
+      },
       parentScope: scope,
     });
 
-    // 1. 首轮对话：Priority 规则已注入 Talker，且异步更新自由画布与冷库
-    await kernel.handleUserInput({
-      sessionId,
-      turnId: "t1",
-      userText: "我家里养了一只叫土豆的橘猫，平时喜欢喝燕麦拿铁",
-      modality: "text",
+    const loop = new FreehandExecutiveLoop({
+      llmClient: llm,
+      parentScope: scope,
+      epochController,
+      memoryBridge: {
+        search: async ({ sessionId: sid, query, topK }) => {
+          const payload = await sidecar.coldStore.recall({
+            sessionId: sid,
+            query,
+            ...(topK === undefined ? {} : { topK }),
+          });
+          return {
+            mode: payload.mode,
+            nodes: payload.nodes.map((n) => ({
+              nodeId: n.nodeId,
+              content: n.content,
+              evidenceQuote: n.evidenceQuote,
+              createdAt: n.createdAt,
+            })),
+          };
+        },
+        readChapter: async ({ sessionId: sid, chapterIndex }) =>
+          sidecar.canvasManager.listChapters(sid).find((c) => c.chapterIndex === chapterIndex) ??
+          null,
+        getEpochHeaderContext: async (sid) => ({
+          ...sidecar.getSessionProjection(sid),
+          archivedChapters: sidecar.canvasManager.listChapters(sid),
+        }),
+      },
+      talkerBridge: {
+        speak: async (directive, signal) => {
+          const ms = await mindStates.get(directive.sessionId);
+          const proj = sidecar.getSessionProjection(directive.sessionId);
+          return await speechQueue.speak({
+            sessionId: directive.sessionId,
+            turnId: directive.turnId,
+            directive,
+            mindState: {
+              ...ms,
+              priorityDirectives: proj.priorityDirectives,
+              ...(proj.workingCanvas === undefined ? {} : { workingCanvas: proj.workingCanvas }),
+              emotionalState: { ...ms.emotionalState, emotion: emotion.getState(directive.sessionId) },
+            },
+            ...(signal === undefined ? {} : { signal }),
+          });
+        },
+      },
+      onEpochConsolidate: async (input) => {
+        const res = await forkConsolidator.consolidate({
+          sessionId: input.sessionId,
+          stablePrefix: input.stablePrefix,
+          triggerSeq: input.triggerSeq,
+          triggerReason: input.triggerReason,
+        });
+        return res.ok;
+      },
+      onTurnCommitted: async ({ sessionId: sid, userText, spokenText }) => {
+        await emotion.onTurnCommitted({
+          sessionId: sid,
+          userText,
+          actualBotSpokenText: spokenText,
+        });
+        await mindStates.update(sid, (cur) => ({
+          ...cur,
+          emotionalState: { ...cur.emotionalState, emotion: emotion.getState(sid) },
+        }));
+      },
     });
-    await waitUntil(
-      () => (memory.canvasManager.getCurrentSnapshot(sessionId)?.canvasVersion ?? 0) >= 1,
-    );
-    expect(llm.streamChatRequests[0]?.prioritySystemContext).toContain(
-      "绝对不要推荐任何含花生食物",
-    );
-    expect((await mindStates.get(sessionId)).workingCanvas?.contentMarkdown).toContain(
-      "宠物与饮品线索",
-    );
 
-    const botSpokenTexts = async (): Promise<readonly string[]> =>
-      (await eventLog.replay(sessionId))
-        .filter(
-          (event): event is Extract<typeof event, { type: "BOT_SPOKE" }> =>
-            event.type === "BOT_SPOKE",
-        )
-        .map((event) => event.actualSpokenText);
+    // Turn 1 & 2 -> 触发 Epoch 0 -> 1 变体 A Fork 整理，沉淀画布与冷库节点
+    loop.enqueueEvent(sessionId, { type: "USER_SPOKE", turnId: "t1", text: "我以前养过一只橘猫叫团子" });
+    await loop.waitForIdle(sessionId);
+    loop.enqueueEvent(sessionId, { type: "USER_SPOKE", turnId: "t2", text: "我平时爱喝手冲耶加雪菲" });
+    await loop.waitForIdle(sessionId);
 
-    // 2. 显式 memory_recall HOLD（快速命中冷库并投影进 verifiedFacts）
-    await kernel.handleUserInput({
-      sessionId,
-      turnId: "t2",
-      userText: "你还记得我之前养的猫叫什么吗？",
-      modality: "text",
-    });
-    await waitUntil(async () => (await botSpokenTexts()).some((text) => text.includes("土豆")));
-    expect((await mindStates.get(sessionId)).verifiedFacts.some((f) => f.includes("土豆"))).toBe(
-      true,
-    );
+    expect(sidecar.canvasManager.getCurrentSnapshot(sessionId)?.contentMarkdown).toContain("团子");
+    expect(loop.getTranscriptStore(sessionId).epochIndex).toBe(1);
+    expect(loop.getTranscriptStore(sessionId).items[0]?.message.content).toContain("严禁推荐含花生的食谱");
 
-    // 3. 显式 memory_recall HOLD 超时（80ms）自动降级 BRIDGE，完成后补发 DIRECT
-    recallArtificialDelayMs = 180;
-    await kernel.handleUserInput({
-      sessionId,
-      turnId: "t3",
-      userText: "我平时喝什么咖啡来着？",
-      modality: "text",
-    });
-    await waitUntil(async () => (await botSpokenTexts()).some((text) => text.includes("回忆一下")));
-    await waitUntil(async () => (await botSpokenTexts()).some((text) => text.includes("燕麦拿铁")));
-    recallArtificialDelayMs = 0;
+    // Turn 3 -> 同步 2 跳 chorus-mem search 查证后再由独立 Talker 输出完整回答
+    const started = Date.now();
+    loop.enqueueEvent(sessionId, { type: "USER_SPOKE", turnId: "t3", text: "我之前养的猫叫什么？我喝什么咖啡？" });
+    await loop.waitForIdle(sessionId);
+    expect(Date.now() - started).toBeLessThan(600);
+    expect(recallStep).toBe(3);
 
-    // 4. 漏检审计闭环：用户纠正海鲜过敏，触发 miss_recall_audits 并提权进画布
-    await kernel.handleUserInput({
-      sessionId,
-      turnId: "t4",
-      userText: "不对，我都说过我对海鲜过敏了，别再提虾蟹",
-      modality: "text",
-    });
-    await waitUntil(() => memory.missAuditor.listAudits(sessionId).length >= 1);
-    await waitUntil(
-      () =>
-        memory.canvasManager
-          .getCurrentSnapshot(sessionId)
-          ?.referencedNodeIds.includes("node-seafood-allergy") ?? false,
-    );
+    const events = await eventLog.replay(sessionId);
+    const finalBot = events.filter((e) => e.type === "BOT_SPOKE").at(-1);
+    expect(finalBot?.type === "BOT_SPOKE" ? finalBot.actualSpokenText : "").toContain("团子");
+    expect(finalBot?.type === "BOT_SPOKE" ? finalBot.actualSpokenText : "").toContain("耶加雪菲");
 
-    const audits = memory.missAuditor.listAudits(sessionId);
-    expect(audits[0]?.missedNodeId).toBe("node-seafood-allergy");
-    expect(errors).toEqual([]);
+    // 零重复 `情绪=calm` 堆积进 recalledMemories
+    const finalState = await mindStates.get(sessionId);
+    expect(finalState.recalledMemories.some((m) => m.includes("情绪="))).toBe(false);
+    expect(finalState.emotionalState["emotion"]).toBeDefined();
   });
 });

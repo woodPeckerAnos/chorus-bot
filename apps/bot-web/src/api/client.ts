@@ -1,10 +1,12 @@
 import type {
   ActiveActionRef,
+  BackgroundJobSnapshot,
   CapabilitiesStatusSummary,
   CapabilityHealthState,
   CapabilityInfo,
   CharacterCardListResponse,
   DomainEvent,
+  ExecutiveLoopStateSnapshot,
   ExtensionsDebugSnapshot,
   InputAmbient,
   InputPart,
@@ -46,6 +48,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export interface HealthInfo {
   ok: boolean;
   llmConfigured: boolean;
+  embeddingStatus?: "configured" | "literal_fallback";
+  runtimeState?: "HEALTHY" | "DEGRADED_RUNTIME";
+  degradedReasons?: readonly string[];
   /** 各档位实际解析到的 provider/model/端点；后端启动时已 fail-fast 校验。 */
   llm: { profiles: LlmProfileInfo[] };
   /** 能力健康摘要：总数 / 各状态计数 / 最近一次重载时间与错误。 */
@@ -77,6 +82,13 @@ export function fetchEvents(sessionId: string): Promise<{ events: DomainEvent[] 
 
 export function fetchWorkers(sessionId: string): Promise<{ workers: ActiveActionRef[] }> {
   return request(`/api/sessions/${encodeURIComponent(sessionId)}/workers`);
+}
+
+export function fetchExecutiveSnapshot(sessionId: string): Promise<{
+  executive: ExecutiveLoopStateSnapshot | null;
+  jobs: BackgroundJobSnapshot[];
+}> {
+  return request(`/api/sessions/${encodeURIComponent(sessionId)}/executive`);
 }
 
 export function fetchPendingInteractions(
@@ -241,7 +253,7 @@ export function bargeIn(sessionId: string, actualSpokenText?: string): Promise<{
 }
 
 export function abortWorker(actionId: string): Promise<{ ok: boolean }> {
-  return request(`/api/workers/${encodeURIComponent(actionId)}/abort`, {
+  return request(`/api/jobs/${encodeURIComponent(actionId)}/abort`, {
     method: "POST",
     body: "{}",
   });

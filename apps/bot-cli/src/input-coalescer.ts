@@ -1,5 +1,10 @@
 import { performance } from "node:perf_hooks";
-import type { TurnAcceptance } from "@chorus-bot/kernel";
+
+export interface CoalescedTurnAcceptance {
+  readonly turnId: string;
+  readonly status?: string;
+  readonly state?: string;
+}
 
 export interface ChannelInput {
   readonly sessionId: string;
@@ -17,12 +22,15 @@ export interface LogicalTurnMetadata {
 }
 
 type DispatchInput = Omit<ChannelInput, "senderId">;
-type Dispatch = (input: DispatchInput, metadata: LogicalTurnMetadata) => Promise<TurnAcceptance>;
+type Dispatch = (
+  input: DispatchInput,
+  metadata: LogicalTurnMetadata,
+) => Promise<CoalescedTurnAcceptance>;
 
 interface PendingFragment {
   readonly input: ChannelInput;
   readonly arrivedAt: number;
-  readonly resolve: (acceptance: TurnAcceptance) => void;
+  readonly resolve: (acceptance: CoalescedTurnAcceptance) => void;
   readonly reject: (error: unknown) => void;
 }
 
@@ -60,7 +68,7 @@ export class InputCoalescer {
     return this.pending.size;
   }
 
-  public push(input: ChannelInput): Promise<TurnAcceptance> {
+  public push(input: ChannelInput): Promise<CoalescedTurnAcceptance> {
     if (this.windowMs === 0) {
       return this.dispatch(stripSender(input), {
         sourceTurnIds: [input.turnId],
@@ -72,7 +80,7 @@ export class InputCoalescer {
     const pending = this.pending.get(key) ?? { fragments: [], timer: undefined };
     this.pending.set(key, pending);
     if (pending.timer !== undefined) clearTimeout(pending.timer);
-    const result = new Promise<TurnAcceptance>((resolve, reject) => {
+    const result = new Promise<CoalescedTurnAcceptance>((resolve, reject) => {
       pending.fragments.push({ input, arrivedAt: this.now(), resolve, reject });
     });
     pending.timer = setTimeout(() => {

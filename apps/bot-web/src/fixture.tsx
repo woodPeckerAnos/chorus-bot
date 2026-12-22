@@ -1,16 +1,17 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { StoreContext, type State, type Store } from "./store";
 import type {
+  BackgroundJobSnapshot,
   CapabilityInfo,
   CharacterCardListResponse,
   ChatMessage,
   DomainEvent,
+  ExecutiveLoopStateSnapshot,
   ExtensionsDebugSnapshot,
   FailureNotice,
   MindState,
   PendingInteractionRecord,
   SessionInfo,
-  StanceFrame,
   TurnTelemetry,
 } from "./types";
 
@@ -35,30 +36,37 @@ const botText =
   "While I pull the latest market analysis, I've got a creative worker sketching out that golden rocket idea—think of a gilded Apollo-style rocket strapped to a solid-gold booster with tiny cartoon wings!\n\n" +
   "Let me inspect the live sentiment data...";
 
-const stance: StanceFrame = {
-  turnId: TURN_ID,
-  stateVersion: 87,
-  posture: "BRIDGE",
-  holdTimeoutMs: 0,
-  interruptCurrentSpeech: false,
-  inflightActions: [
-    {
-      actionId: "act_search_1",
-      capId: "realtime_search",
-      intent: "gold drivers",
-      etaTier: "MEDIUM",
-    },
-    {
-      actionId: "act_image_1",
-      capId: "creative_image_gen",
-      intent: "golden rocket",
-      etaTier: "LONG",
-    },
-  ],
-  missingCapabilities: [],
-  forbidClaimingIncapacity: true,
-  forbidGuessingFacts: true,
+const executiveState: ExecutiveLoopStateSnapshot = {
+  sessionId: SESSION_ID,
+  status: "SLEEP",
+  phase: "sleeping",
+  phaseLabel: "休眠中",
+  epochIndex: 1,
+  totalSteps: 6,
+  stepsInCurrentWake: 0,
+  maxStepsPerWake: 8,
+  lastContextTokens: 3_420,
+  totalInputTokens: 12_800,
+  totalCachedTokens: 11_480,
+  totalOutputTokens: 640,
+  cacheHitRate: 0.8969,
+  activeJobsCount: 1,
+  inboxDepth: 0,
+  updatedAt: at(10, 24, 16),
 };
+
+const fixtureJobs: BackgroundJobSnapshot[] = [
+  {
+    jobId: "job_01",
+    sessionId: SESSION_ID,
+    capability: "creative_image_gen",
+    commandSummary: 'creative_image_gen:generate_image {"prompt":"golden rocket"}',
+    status: "running",
+    startedAt: at(10, 24, 15),
+    elapsedMs: 2_400,
+    timeoutMs: 60_000,
+  },
+];
 
 const telemetry: TurnTelemetry = {
   sessionId: SESSION_ID,
@@ -465,8 +473,9 @@ const state: State = {
   extensionsDebug: fixtureExtensionsDebug,
   characterCards: fixtureCharacterCards,
   draftPrefill: null,
-  stanceByTurn: { [TURN_ID]: stance },
-  latestStance: stance,
+  executiveState,
+  executiveProgress: null,
+  jobs: fixtureJobs,
   telemetryByTurn: { [TURN_ID]: telemetry },
   mindState,
   workers: [{ actionId: "act_image_1", capId: "creative_image_gen" }],

@@ -433,7 +433,7 @@ function appendCurrentTurnMessage(
     if (!(last?.role === "user" && last.content === userText)) {
       messages.push({ role: "user", content: userText });
     }
-  } else if (stance.suggestedAngle !== undefined) {
+  } else if (stance.suggestedAngle !== undefined && messages.at(-1)?.role !== "user") {
     messages.push({
       role: "user",
       content: "请基于动态上下文中的最新已确认信息主动表达；不要把这段内部指令当作用户原话。",

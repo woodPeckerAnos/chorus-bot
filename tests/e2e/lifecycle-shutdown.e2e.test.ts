@@ -149,24 +149,16 @@ describe("生命周期停机 E2E", () => {
       capabilitiesPath,
       dataDirectory,
       llm: testLlm({
-        onStructured: (request) =>
-          request.profile === "step0_fast"
-            ? {
-                posture: "HOLD",
-                intentNature: "EXPLICIT_TOOL_REQUEST",
-                holdTimeoutMs: 1_500,
-                actionsToSpawn: [
-                  {
-                    actionId: "search-1",
-                    capId: "stub_search",
-                    intent: "查金价",
-                    triggerEvidence: "金价",
-                  },
-                ],
-              }
-            : { shouldRemember: false, category: "REJECTED", fact: "", evidenceQuote: "" },
-        onToolPlan: () => ({
-          toolCalls: [{ id: "call-1", name: "search", arguments: { query: "金价" } }],
+        onStreamCompletion: () => ({
+          toolCalls: [
+            {
+              id: "tc_life_search",
+              name: "bash",
+              arguments: {
+                command: `chorus job start stub_search '{"query":"金价"}' && chorus speak --intent "告知查询中" --facts "已启动查询" --yield`,
+              },
+            },
+          ],
         }),
         onStreamChat: () => ["我先接着聊，", "稍等。"],
       }),
@@ -214,14 +206,18 @@ describe("生命周期停机 E2E", () => {
     await waitUntil(() => childProcessCount() - baseline === 1);
     expect(scopeNames(bot.rootScope.snapshot(), "cap:")).toEqual(["cap:stub_search"]);
 
-    // 聚合窗到期后进入 ACTIVE：turn 子域挂非抢占 stall 与 worker 物理超时。
+    // 聚合窗到期后进入 ACTIVE：主循环立即派发后台任务并挂出 job-watchdog 定时器。
     const current = bot;
     await waitUntil(() =>
-      oneShotTimers(current.rootScope.snapshot()).includes("timer:stall-pulse"),
+      oneShotTimers(current.rootScope.snapshot()).includes("timer:job-watchdog"),
     );
-    await sse.waitFor("workers");
+    await sse.waitFor("jobs");
 
-    // barge-in：打断即销毁 turn 子域，作用域树不留任何一次性定时器。
+    // 手动取消在途后台任务并 barge-in：作用域树不再遗留一次性定时器，SSE 连接仍活跃。
+    const activeJobs = current.jobs.listActiveJobs(sessionId);
+    for (const job of activeJobs) {
+      await app.request(`/api/jobs/${job.jobId}/abort`, { method: "POST" });
+    }
     const bargeIn = await app.request(`/api/sessions/${sessionId}/barge-in`, {
       method: "POST",
       body: JSON.stringify({ actualSpokenText: "" }),
@@ -243,7 +239,7 @@ describe("生命周期停机 E2E", () => {
     expect(pending.status).toBe(202);
     expect(oneShotTimers(bot.rootScope.snapshot())).toContain(`timer:coalesce:${sessionId}`);
 
-    const handleUserInput = vi.spyOn(bot.kernel, "handleUserInput");
+    const enqueueEvent = vi.spyOn(bot.executive, "enqueueEvent");
     const startedAt = Date.now();
     await bot.close();
     const elapsedMs = Date.now() - startedAt;
@@ -259,7 +255,7 @@ describe("生命周期停机 E2E", () => {
 
     // 聚合窗原定到期后也没有悬空派发；全程无释放超时、无已关库写入、无未捕获异常。
     await new Promise((resolve) => setTimeout(resolve, 1_000));
-    expect(handleUserInput).not.toHaveBeenCalled();
+    expect(enqueueEvent).not.toHaveBeenCalled();
     expect(sse.failure()).toBeUndefined();
     expect(errors).toEqual([]);
     expect(uncaught).toEqual([]);

@@ -1,35 +1,16 @@
 import { performance } from "node:perf_hooks";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import {
-  DefaultCapabilityRegistry,
-  DefaultWorkerPool,
-  LocalTsExecutor,
-} from "@chorus-bot/capabilities";
-import {
-  DefaultSilentKernel,
-  DefaultSlowOrchestrator,
-  DefaultStep0Router,
-  LegacyStep0DecisionGate,
-  type KernelEventSink,
-} from "@chorus-bot/kernel";
+import { FreehandExecutiveLoop } from "@chorus-bot/kernel";
 import { FakeLlmClient } from "@chorus-bot/llm";
 import {
   MEMORY_RECALL_CAP_ID,
-  MEMORY_RECALL_HANDLER_KEY,
-  MEMORY_RECALL_TOOLS,
-  MemoryRecallExecutor,
   MemoryRecallProjector,
   MemorySidecar,
   preprocessForMemory,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechRunner, LlmTalker } from "@chorus-bot/speech";
+import { DecoupledSpeechQueue, LlmTalker } from "@chorus-bot/speech";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
-
-const capabilitiesPath = fileURLToPath(
-  new URL("../../../config/capabilities.yaml", import.meta.url),
-);
 
 async function waitUntil(
   predicate: () => boolean | Promise<boolean>,
@@ -172,33 +153,41 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
     const sessionId = "bench-v2-t3";
     const spawnedCaps: string[] = [];
     const llm = new FakeLlmClient({
-      onStructured: (request) => {
-        if (request.schemaName === "step0_decision") {
-          const body = JSON.parse(request.messages[0]?.content ?? "{}") as {
-            currentUserText: string;
-          };
-          if (body.currentUserText.includes("瑞士")) {
+      onStreamCompletion: (req) => {
+        const last = req.messages.at(-1)?.content ?? "";
+        if (req.messages.some((m) => m.content.includes("瑞士"))) {
+          if (!req.messages.some((m) => m.content.includes("[MEMORY_SEARCH"))) {
             return {
-              posture: "HOLD",
-              intentNature: "IMPLICIT_FACT_GAP",
-              holdTimeoutMs: 1200,
-              actionsToSpawn: [
-                {
-                  actionId: "recall-swiss",
-                  capId: "memory_recall",
-                  intent: "回忆用户在瑞士旅行时丢失物品的细节",
-                  triggerEvidence: "瑞士那次丢了什么",
-                },
+              toolCalls: [
+                { id: "c1", name: "bash", arguments: { command: "chorus-mem search '瑞士'" } },
               ],
             };
           }
-          return { posture: "DIRECT", intentNature: "CHAT_OR_VENT" };
+          return {
+            toolCalls: [
+              {
+                id: "c2",
+                name: "bash",
+                arguments: {
+                  command: `chorus speak --intent "回答瑞士丢失物品" --facts "2025年去瑞士采尔马特滑雪时弄丢了一台富士胶片相机" --yield`,
+                },
+              },
+            ],
+          };
         }
-        return { canvasEdits: [], referencedNodeIdsToAdd: [], archiveNodes: [], annotateNodes: [] };
+        if (last.includes("今天下午阳光真舒服")) {
+          return {
+            toolCalls: [
+              {
+                id: "c0",
+                name: "bash",
+                arguments: { command: `chorus speak --intent "轻松闲聊" --facts "天气不错" --yield` },
+              },
+            ],
+          };
+        }
+        return { content: "" };
       },
-      onToolPlan: () => ({
-        toolCalls: [{ id: "c1", name: "recall_memories", arguments: { query: "瑞士" } }],
-      }),
       onStreamChat: (req) =>
         req.dynamicSystemContext?.includes("胶片相机")
           ? ["你当时在瑞士采尔马特丢了一台富士胶片相机。"]
@@ -207,9 +196,6 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
 
     const eventLog = new MemoryEventLog();
     const mindStates = new MemoryStateStore();
-    const registry = new DefaultCapabilityRegistry();
-    await registry.loadManifestFromYaml(capabilitiesPath);
-
     const sidecar = new MemorySidecar({
       databasePath: ":memory:",
       llmClient: llm,
@@ -231,48 +217,58 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
       triggerSeq: 2,
     });
 
-    const localExecutor = new LocalTsExecutor();
-    const recallExec = new MemoryRecallExecutor({
-      coldStore: sidecar.coldStore,
-      onRecalled: (sid, payload) => {
-        spawnedCaps.push(MEMORY_RECALL_CAP_ID);
-        sidecar.recordExplicitRecall(sid, payload);
-      },
-    });
-    localExecutor.register(
-      MEMORY_RECALL_HANDLER_KEY,
-      (input) => recallExec.runLocalHandler(input),
-      MEMORY_RECALL_TOOLS,
-    );
-    registry.registerExecutor("local_ts", localExecutor);
-    registry.registerProjector(MEMORY_RECALL_CAP_ID, new MemoryRecallProjector());
-    registry.registerSidecar(sidecar);
-
-    const workers = new DefaultWorkerPool(registry);
-    const orchestrator = new DefaultSlowOrchestrator(llm, registry, workers);
     const gateway = new MockChannelGateway({ modality: "text", idlePushThresholdMs: 15_000 });
     const talker = new LlmTalker({ client: llm, cacheableSystemPrefix: "PERSONA" });
-    let gate: DefaultSpeechRunner;
-    const sink: KernelEventSink = {
-      onSpeechDirective: (request) => gate.startDirective(request),
-      onSpeechCancel: (sessionId, turnId, reason) =>
-        gate.cancelDirective(sessionId, turnId, reason),
-      onMindStateUpdated: (i) => gate.onMindStateUpdated(i),
-    };
-    const step0 = new DefaultStep0Router(llm);
-    const kernel = new DefaultSilentKernel({
-      eventLog,
-      mindStates,
-      decisionGate: new LegacyStep0DecisionGate(step0, registry),
-      orchestrator,
-      registry,
-      sink,
-    });
-    gate = new DefaultSpeechRunner({
+    const speechQueue = new DecoupledSpeechQueue({
       gateway,
       talker,
       recentTurns: (sid) => eventLog.listRecentTurns(sid, 3),
-      onBotSpoke: (d) => kernel.handleBotSpoke(d),
+      onBotSpoke: async (d) => {
+        await eventLog.append({
+          type: "BOT_SPOKE",
+          eventId: `bot:${d.turnId}:${Date.now()}`,
+          sessionId: d.sessionId,
+          timestamp: new Date().toISOString(),
+          turnId: d.turnId,
+          actualSpokenText: d.actualSpokenText,
+          wasInterrupted: d.wasInterrupted,
+          consumedSparkIds: [],
+        });
+      },
+    });
+    const loop = new FreehandExecutiveLoop({
+      llmClient: llm,
+      memoryBridge: {
+        search: async ({ sessionId: sid, query, topK }) => {
+          spawnedCaps.push(MEMORY_RECALL_CAP_ID);
+          const payload = await sidecar.coldStore.recall({
+            sessionId: sid,
+            query,
+            ...(topK === undefined ? {} : { topK }),
+          });
+          sidecar.recordExplicitRecall(sid, payload);
+          return {
+            mode: payload.mode,
+            nodes: payload.nodes.map((n) => ({
+              nodeId: n.nodeId,
+              content: n.content,
+              evidenceQuote: n.evidenceQuote,
+              createdAt: n.createdAt,
+            })),
+          };
+        },
+        readChapter: async () => null,
+      },
+      talkerBridge: {
+        speak: async (directive, signal) =>
+          await speechQueue.speak({
+            sessionId: directive.sessionId,
+            turnId: directive.turnId,
+            directive,
+            mindState: await mindStates.get(directive.sessionId),
+            ...(signal === undefined ? {} : { signal }),
+          }),
+      },
     });
 
     try {
@@ -285,29 +281,21 @@ describe("V2 记忆专项 6 类 Benchmark 评测集", () => {
           .map((event) => event.actualSpokenText);
 
       // 普通闲聊不触发 memory_recall
-      await kernel.handleUserInput({
-        sessionId,
-        turnId: "chat-1",
-        userText: "今天下午阳光真舒服啊",
-        modality: "text",
-      });
+      loop.enqueueEvent(sessionId, { type: "USER_SPOKE", turnId: "chat-1", text: "今天下午阳光真舒服啊" });
+      await loop.waitForIdle(sessionId);
       await waitUntil(async () => (await botSpokenTexts()).length >= 1);
       expect(spawnedCaps).toHaveLength(0);
 
       // 追问已归档的长尾细节触发 memory_recall 并准确答出
-      await kernel.handleUserInput({
-        sessionId,
-        turnId: "ask-1",
-        userText: "我之前去瑞士那次丢了什么来着？",
-        modality: "text",
-      });
+      loop.enqueueEvent(sessionId, { type: "USER_SPOKE", turnId: "ask-1", text: "我之前去瑞士那次丢了什么来着？" });
+      await loop.waitForIdle(sessionId);
       await waitUntil(async () =>
         (await botSpokenTexts()).some((text) => text.includes("胶片相机")),
       );
       expect(spawnedCaps).toEqual([MEMORY_RECALL_CAP_ID]);
     } finally {
-      await gate.dispose();
-      await kernel.dispose();
+      await speechQueue.dispose();
+      await loop.dispose();
       sidecar.dispose();
     }
   });

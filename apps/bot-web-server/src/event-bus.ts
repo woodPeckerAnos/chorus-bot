@@ -1,12 +1,25 @@
+/**
+ * Web 调试台进程内 SSE 事件总线定义（`EventBus` + `ServerEvent`）。
+ *
+ * 已全面替换为 Freehand 常驻控制面事件集：
+ * - `executive.progress`：全阶段实时步进状态（`思考中…` -> `检索记忆中…` -> `已派发后台任务` -> `组织回复中…`）；
+ * - `executive.state`：Inspector `Executive Loop` 面板实时状态快照（ACTIVE/SLEEP、Epoch、步数、缓存命中率）；
+ * - `jobs`：实时后台任务列表（`BackgroundJobSnapshot[]`，支持手动 Abort）；
+ * - `utterance.discard`：首字前静默回收未出字占位气泡，彻底消除 `No speech delivered` 残骸。
+ */
+import type { ActiveActionRef } from "@chorus-bot/capabilities";
 import type {
   DomainEvent,
   FailureNotice,
   MindState,
   PendingInteractionRecord,
   SpeechDeliveryResult,
-  StanceFrame,
 } from "@chorus-bot/contracts";
-import type { ActiveActionRef } from "@chorus-bot/capabilities";
+import type {
+  BackgroundJobSnapshot,
+  ExecutiveLoopProgressEvent,
+  ExecutiveLoopStateSnapshot,
+} from "@chorus-bot/kernel";
 import type { TurnTelemetryPayload } from "./telemetry.js";
 
 /** 经 SSE 下发给前端的事件全集；全部携带 sessionId 便于多会话复用一条连接。 */
@@ -26,6 +39,21 @@ export type ServerEvent =
       readonly utteranceId: string;
       readonly deltaText: string;
       readonly chunkIndex: number;
+    }
+  | {
+      readonly type: "executive.progress";
+      readonly sessionId: string;
+      readonly progress: ExecutiveLoopProgressEvent;
+    }
+  | {
+      readonly type: "executive.state";
+      readonly sessionId: string;
+      readonly state: ExecutiveLoopStateSnapshot;
+    }
+  | {
+      readonly type: "jobs";
+      readonly sessionId: string;
+      readonly jobs: readonly BackgroundJobSnapshot[];
     }
   | {
       readonly type: "interaction.requested";
@@ -53,6 +81,13 @@ export type ServerEvent =
       readonly utteranceId: string;
     }
   | {
+      readonly type: "utterance.discard";
+      readonly sessionId: string;
+      readonly turnId: string;
+      readonly utteranceId: string;
+      readonly reason: string;
+    }
+  | {
       readonly type: "utterance.finish" | "utterance.abort";
       readonly sessionId: string;
       readonly reason?: string;
@@ -63,18 +98,11 @@ export type ServerEvent =
       readonly type: "turn.error";
       readonly sessionId: string;
       readonly turnId: string;
-      /**
-       * ingress：聚合窗到期后派发失败（本轮不会有真实回复）；
-       * step0：快核调用失败，已降级为确定性 DIRECT（本轮仍会回复）；
-       * speech：Talker 生成或渠道交付失败（本轮不会有真实回复）。
-       */
-      readonly stage: "ingress" | "step0" | "speech";
+      readonly stage: "ingress" | "executive" | "speech";
       readonly message: string;
-      /** 上游响应体 / 模型原始输出 / cause 链，已截断；可能缺省。 */
       readonly detail?: string;
       readonly utteranceId?: string;
     }
-  | { readonly type: "stance"; readonly sessionId: string; readonly stance: StanceFrame }
   | {
       readonly type: "mindstate";
       readonly sessionId: string;

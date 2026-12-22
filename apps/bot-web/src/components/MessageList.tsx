@@ -29,11 +29,23 @@ export function MessageList() {
     state.turnErrors,
     state.failureNotices,
   );
+  const activeProgress = state.executiveProgress;
+  const hasStreamingBotBubble = state.messages.some(
+    (message) => message.role === "bot" && message.streaming,
+  );
+  // 发送后 500ms 内主循环一旦唤醒且尚未开启独立 Talker 流，立即渲染实时进度占位气泡。
+  const showStandaloneProgressBubble =
+    activeProgress !== null && activeProgress.status === "ACTIVE" && !hasStreamingBotBubble;
 
   useEffect(() => {
-    if (state.messages.length === 0) return;
+    if (state.messages.length === 0 && !showStandaloneProgressBubble) return;
     bottomRef.current?.scrollIntoView({ behavior: "instant", block: "end" });
-  }, [state.messages, silentSettledNotice?.turnId]);
+  }, [
+    state.messages,
+    showStandaloneProgressBubble,
+    activeProgress?.label,
+    silentSettledNotice?.turnId,
+  ]);
 
   if (state.messages.length === 0) {
     return (
@@ -45,7 +57,7 @@ export function MessageList() {
             className="mx-auto h-14 w-14 object-contain opacity-90"
           />
           <p className="mt-3 text-[13px] text-muted">
-            Send a message to watch the dual-speed kernel respond.
+            Send a message to watch the event-driven executive loop respond.
           </p>
         </div>
       </div>
@@ -135,12 +147,22 @@ export function MessageList() {
             message.turnId === undefined
               ? undefined
               : state.turnErrors.find(
-                  (error) => error.turnId === message.turnId && error.stage === "speech",
+                  (error) =>
+                    error.turnId === message.turnId &&
+                    (error.stage === "speech" || error.stage === "executive"),
                 );
           const taxonomyNotice =
             message.turnId === undefined
               ? undefined
               : state.failureNotices.find((notice) => notice.turnId === message.turnId);
+          // 彻底消除 No speech delivered 空壳：既无正文也无错误/隔离说明的空结束气泡静默跳过。
+          if (empty && !quarantined && taxonomyNotice === undefined && failure === undefined) {
+            return null;
+          }
+          const progressLabel =
+            message.streaming && activeProgress !== null && activeProgress.status === "ACTIVE"
+              ? activeProgress.label
+              : "正在整理回复…";
           return (
             <div key={message.id} className="flex items-start gap-3">
               <img
@@ -182,13 +204,14 @@ export function MessageList() {
                           </pre>
                         )}
                       </div>
-                    ) : (
-                      <p className="italic text-muted">No speech delivered</p>
-                    )
+                    ) : null
                   ) : message.streaming && message.text.length === 0 ? (
-                    <p className="flex items-center gap-2 text-[13px] text-muted">
+                    <p
+                      data-testid="live-loop-progress"
+                      className="flex items-center gap-2 text-[13px] text-muted"
+                    >
                       <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-aegean" />
-                      <span>正在整理回复…</span>
+                      <span>{progressLabel}</span>
                       <span className="inline-block animate-pulse text-aegean">▍</span>
                     </p>
                   ) : (
@@ -213,6 +236,26 @@ export function MessageList() {
             </div>
           );
         })}
+        {showStandaloneProgressBubble && (
+          <div className="flex items-start gap-3" data-testid="live-loop-progress-bubble">
+            <img
+              src="/assets/bot-avatar.png"
+              alt=""
+              className="mt-1 h-8 w-8 shrink-0 object-contain"
+            />
+            <div className="rounded-bubble border border-line-card bg-surface px-[22px] py-[14px] text-[13px] text-muted shadow-bubble">
+              <div className="flex items-center gap-2" data-testid="live-loop-progress">
+                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-aegean" />
+                <span className="font-medium text-soft">{activeProgress.label}</span>
+                {activeProgress.step > 0 && (
+                  <span className="font-mono text-[11px] text-muted">
+                    step {activeProgress.step}/{activeProgress.maxStepsPerWake}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
         {silentSettledNotice !== null && (
           <div
             data-testid="silent-settled-notice"

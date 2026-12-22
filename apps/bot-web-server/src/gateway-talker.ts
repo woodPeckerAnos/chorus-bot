@@ -188,6 +188,9 @@ export class GatewayDecoratedTalker implements Talker {
       cacheableSystemPrefix: decorated.result.systemPrompt,
       ...(tailSections.length > 0 ? { dynamicSystemContext: tailSections.join("\n\n") } : {}),
       dynamicContextAtTail: true,
+      // 独立 Talker 亦绑定会话级前缀缓存亲和键，最大化角色卡 + constant 世界书 + 近期对话前缀命中率。
+      promptCacheKey: `talker:${sessionId}`,
+      sessionId: `talker:${sessionId}`,
     };
   }
 }

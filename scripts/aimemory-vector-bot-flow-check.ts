@@ -214,7 +214,6 @@ async function main(): Promise<void> {
 
   let 流式文本 = "";
   const errors: unknown[] = [];
-  const decisions: TurnDecisionObservation[] = [];
   const bot = await createCliBot({
     configDirectory: configDir,
     dataDirectory: dataDir,
@@ -226,16 +225,18 @@ async function main(): Promise<void> {
       errors.push(error);
       console.error("\n[bot error]", error instanceof Error ? error.message : error);
     },
-    onTurnDecision: (observation) => decisions.push(structuredClone(observation)),
   });
 
   const turnId = randomUUID();
   const 请求发起时间 = performance.now();
-  await bot.kernel.handleUserInput({ sessionId, turnId, userText: 用户消息, modality: "text" });
+  await bot.submitUserMessage({ sessionId, turnId, userText: 用户消息, modality: "text" });
   const 等到完结 = await 等直到(
     async () => {
       const events = await bot.eventLog.replay(sessionId);
-      return events.some((event) => event.type === "TURN_SETTLED" && event.turnId === turnId);
+      return (
+        events.some((event) => event.type === "BOT_SPOKE" && event.turnId === turnId) &&
+        bot.executive.getSessionState(sessionId).status === "SLEEP"
+      );
     },
     120_000,
     100,
@@ -264,25 +265,26 @@ async function main(): Promise<void> {
   );
   const utterEvents = botSpokeEvents.filter((event) => (event.speechKind ?? "utter") === "utter");
   const 最终回复 = utterEvents.map((event) => event.actualSpokenText).join("\n");
-  const trace = bot.kernel.getTurnTrace(sessionId, turnId);
+  const execState = bot.executive.getSessionState(sessionId);
+  const transcriptText = bot.executive
+    .getTranscriptStore(sessionId)
+    .items.map((item) => item.message.content)
+    .join("\n");
   const 断言 = {
     含红色招财猫: 最终回复.includes("红色招财猫"),
     含底座: 最终回复.includes("底座"),
     回合已完结: 等到完结,
-    派发memory_recall: decisions.some((observation) =>
-      observation.decision.work.some((work) => work.kind === "MEMORY_RECALL"),
-    ),
+    派发memory_recall: transcriptText.includes("MEMORY_SEARCH"),
     // 原关键词断言不弱化；新增完结条件防止提前抽样造成假阳性。
     通过: 等到完结 && 最终回复.includes("红色招财猫") && 最终回复.includes("底座"),
   };
   const 耗时 = Math.round(performance.now() - 请求发起时间);
   const 诊断 = [
     `前台已完结=${等到完结}；后台画布稳定=${已稳定}；错误数=${errors.length}。`,
-    `实际决策重入=${decisions.length}；recall wave=${trace?.recallHops.length ?? 0}；UTTER=${utterEvents.length}；ACK=${botSpokeEvents.length - utterEvents.length}。`,
+    `主循环总步数=${execState.totalSteps}；Epoch=${execState.epochIndex}；UTTER=${utterEvents.length}。`,
     `流式输出总字符（含 ACK）=${Array.from(流式文本).length}；汇总 UTTER 字符=${Array.from(最终回复).length}。`,
   ];
-  if (!等到完结) 诊断.push("120s 内未观察到同 turnId 的 TURN_SETTLED。");
-  if (trace === undefined) 诊断.push("未读到完成回合的 TurnLatencyTrace。");
+  if (!等到完结) 诊断.push("120s 内未观察到同 turnId 的 BOT_SPOKE + SLEEP 收敛。");
 
   const 报告 = {
     scenario: "lsby-lab/ai-memory agent-memory-vector.integration.ts → chorus-bot Freehand",
@@ -292,9 +294,7 @@ async function main(): Promise<void> {
     config说明: 配置备注.备注,
     冷库: { path: dbPath, count: 冷库条数, embedding: 向量概况 },
     耗时ms: 耗时,
-    reentries: decisions,
-    recallHops: trace?.recallHops ?? [],
-    trace,
+    executiveState: execState,
     events: events.map(摘要事件),
     bot最终回复: 最终回复,
     botSpeaks: botSpokeEvents.length,

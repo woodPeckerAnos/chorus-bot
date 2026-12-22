@@ -44,8 +44,6 @@ export async function replayScenario(
   };
   const replay = (rawMs: number): number =>
     replayDelay(rawMs, config.longGapThresholdMs, config.compressedGapMs);
-  const stopIdleTicker = startIdleTicker();
-
   try {
     const items = buildReplayItems(scenario, config.coalesceMs);
     for (const item of items) {
@@ -76,14 +74,7 @@ export async function replayScenario(
     }
 
     await Promise.all(inputs);
-    // tailIdleMs 从最后一条消息起算；周期 ticker 会在静默达到阈值后自行推送 Spark。
-    const tailIdleMs = scenario.tailIdleMs ?? 0;
-    if (tailIdleMs > 0) await sleep(replay(tailIdleMs));
     await waitForQuiescence();
-    // 再给 ticker 一个完整周期，确保收尾阶段才产生的 Spark 也有机会被推送。
-    await sleep(config.idleTickIntervalMs * 1.5);
-    await waitForQuiescence();
-    stopIdleTicker();
     if (config.llmMode === "annotated" && harness.annotated.remainingDecisionCount !== 0) {
       reportLocalError(
         new Error(
@@ -92,7 +83,6 @@ export async function replayScenario(
       );
     }
   } finally {
-    stopIdleTicker();
     clearFragmentTimers();
     try {
       await harness.dispose();
@@ -197,8 +187,8 @@ export async function replayScenario(
       });
     }
     // 不 await：后续消息必须能在本次 handleUserInput 完成前到达，才能保留真实连发竞态。
-    const input = harness.kernel
-      .handleUserInput({
+    const input = harness
+      .submitUserInput({
         sessionId: scenario.sessionId,
         turnId,
         userText,
@@ -240,47 +230,14 @@ export async function replayScenario(
     });
   }
 
-  /** 与生产 bot-cli 一致的周期 idle ticker：每 interval 读取静默时长并交给 SpeechGate。 */
-  function startIdleTicker(): () => void {
-    let stopped = false;
-    let busy = false;
-    let timer: NodeJS.Timeout | undefined;
-    const tick = (): void => {
-      if (stopped) return;
-      timer = setTimeout(tick, config.idleTickIntervalMs);
-      if (busy) return;
-      const idleMs = recorder.idleMs();
-      if (idleMs < config.idlePushThresholdMs) return;
-      busy = true;
-      void idleTick(scenario.sessionId, idleMs)
-        .catch((error: unknown) => reportLocalError(error))
-        .finally(() => {
-          busy = false;
-        });
-    };
-    timer = setTimeout(tick, config.idleTickIntervalMs);
-    return () => {
-      stopped = true;
-      if (timer !== undefined) clearTimeout(timer);
-    };
-  }
-
-  async function idleTick(sessionId: string, idleMs: number): Promise<void> {
-    const mindState = await harness.mindStates.get(sessionId);
-    recorder.record("IDLE_TICK", {
-      payload: { idleMs, pendingSparkIds: mindState.pendingSparks.map((spark) => spark.sparkId) },
-    });
-    await harness.gate.onIdleTick(sessionId, idleMs, mindState);
-  }
-
   async function waitForQuiescence(): Promise<void> {
     const timeoutMs = options.settleTimeoutMs ?? (config.workerMode === "e2e" ? 60_000 : 15_000);
     const deadline = Date.now() + timeoutMs;
     let emptySince: number | undefined;
     while (Date.now() < deadline) {
       if (
-        harness.workers.listActiveActions(scenario.sessionId).length === 0 &&
-        harness.orchestrator.pendingForSession(scenario.sessionId) === 0 &&
+        harness.jobs.listActiveJobs(scenario.sessionId).length === 0 &&
+        harness.executive.getSessionState(scenario.sessionId).status === "SLEEP" &&
         harness.gateway.openUtteranceCount === 0
       ) {
         emptySince ??= Date.now();

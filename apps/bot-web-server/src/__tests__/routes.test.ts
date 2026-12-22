@@ -76,18 +76,22 @@ interface StubOptions {
   readonly reloadCapabilities?: WebBot["reloadCapabilities"];
   readonly read?: WebBot["artifacts"]["read"];
   readonly enqueue?: WebBot["ingress"]["enqueue"];
-  readonly handleUserInput?: WebBot["kernel"]["handleUserInput"];
-  readonly onUserBargeIn?: WebBot["gate"]["onUserBargeIn"];
+  readonly submitGatewayTurn?: WebBot["submitGatewayTurn"];
+  readonly bargeIn?: WebBot["bargeIn"];
   readonly defaultCoalesceMs?: number;
 }
 
 /** 路由只依赖这些能力面；其余成员在测试中不会被触达。 */
 function stubBot(options: StubOptions = {}): WebBot {
   const enqueue = options.enqueue ?? vi.fn(() => ({ messageId: "message-1" }));
-  const handleUserInput =
-    options.handleUserInput ??
-    vi.fn(async () => ({ turnId: "turn-1", state: "DECIDING" }) as never);
-  const onUserBargeIn = options.onUserBargeIn ?? vi.fn(async () => undefined);
+  const submitGatewayTurn =
+    options.submitGatewayTurn ??
+    vi.fn(async (params) => ({
+      duplicated: false,
+      turnId: params.turnId ?? "turn-1",
+      status: "ACTIVE" as const,
+    }));
+  const bargeIn = options.bargeIn ?? vi.fn(async () => undefined);
   const reloadCapabilities =
     options.reloadCapabilities ?? vi.fn(async () => ({ ok: true, changed: true }));
   const read = options.read ?? vi.fn(async () => null);
@@ -115,8 +119,16 @@ function stubBot(options: StubOptions = {}): WebBot {
     mindStates: { get: async () => mindState },
     eventLog: { replay: async () => [] },
     workers: { listActiveActions: () => [{ actionId: "a1", capId: "realtime_search" }] },
-    kernel: { handleUserInput, handleUserBargeIn: vi.fn(async () => undefined) },
-    gate: { onUserBargeIn },
+    submitGatewayTurn,
+    bargeIn,
+    executive: {
+      enqueueEvent: vi.fn(),
+      getSessionState: vi.fn(() => ({ status: "SLEEP" })),
+    },
+    jobs: {
+      listJobs: vi.fn(() => []),
+      cancelJob: vi.fn(async () => true),
+    },
     registry: {
       getSpec: (capId: string) => ({
         capId,
@@ -190,6 +202,9 @@ describe("GET /api/health", () => {
     expect(body).toEqual({
       ok: true,
       llmConfigured: true,
+      embeddingStatus: "literal_fallback",
+      runtimeState: "DEGRADED_RUNTIME",
+      degradedReasons: ["embedding:literal_fallback", "capability:creative_image_gen:DEGRADED"],
       llm: llmStatus,
       capabilities: capabilitiesStatus,
     });
@@ -344,11 +359,11 @@ describe("GET /api/artifacts/:id", () => {
 describe("POST /api/sessions/:id/messages", () => {
   it("默认聚合窗下立即返回 202，并把消息交给 ingress", async () => {
     const enqueue = vi.fn(() => ({ messageId: "message-9" }));
-    const handleUserInput = vi.fn();
+    const submitGatewayTurn = vi.fn();
     const app = createHttpApp(
       stubBot({
         enqueue,
-        handleUserInput: handleUserInput as unknown as WebBot["kernel"]["handleUserInput"],
+        submitGatewayTurn: submitGatewayTurn as unknown as WebBot["submitGatewayTurn"],
       }),
     );
     const response = await app.request("/api/sessions/s1/messages", {
@@ -369,7 +384,7 @@ describe("POST /api/sessions/:id/messages", () => {
       modality: "text",
       coalesceMs: 900,
     });
-    expect(handleUserInput).not.toHaveBeenCalled();
+    expect(submitGatewayTurn).not.toHaveBeenCalled();
   });
 
   it("显式 coalesceMs 覆盖默认值，非法值回退到默认值", async () => {
@@ -391,14 +406,17 @@ describe("POST /api/sessions/:id/messages", () => {
     expect(((await invalid.json()) as { coalesceMs: number }).coalesceMs).toBe(900);
   });
 
-  it("coalesceMs 为 0 时走同步 handleUserInput 并返回 200", async () => {
-    const acceptance = { turnId: "turn-1", state: "DECIDING" };
-    const handleUserInput = vi.fn(async () => acceptance);
+  it("coalesceMs 为 0 时走 submitGatewayTurn 并返回 200", async () => {
+    const submitGatewayTurn = vi.fn(async (params: { turnId?: string }) => ({
+      duplicated: false,
+      turnId: params.turnId ?? "turn-1",
+      status: "ACTIVE" as const,
+    }));
     const enqueue = vi.fn();
     const app = createHttpApp(
       stubBot({
         enqueue,
-        handleUserInput: handleUserInput as unknown as WebBot["kernel"]["handleUserInput"],
+        submitGatewayTurn: submitGatewayTurn as unknown as WebBot["submitGatewayTurn"],
       }),
     );
     const response = await app.request("/api/sessions/s1/messages", {
@@ -407,13 +425,13 @@ describe("POST /api/sessions/:id/messages", () => {
     });
 
     expect(response.status).toBe(200);
-    const body = (await response.json()) as { turnId: string; state: unknown };
-    expect(body.state).toEqual(acceptance.state);
-    expect(handleUserInput).toHaveBeenCalledWith({
+    const body = (await response.json()) as { turnId: string; status: unknown; duplicated: boolean };
+    expect(body.status).toBe("ACTIVE");
+    expect(body.duplicated).toBe(false);
+    expect(submitGatewayTurn).toHaveBeenCalledWith({
       sessionId: "s1",
       turnId: body.turnId,
       userText: "查一下金价",
-      modality: "text",
     });
     expect(enqueue).not.toHaveBeenCalled();
   });
@@ -427,9 +445,9 @@ describe("POST /api/sessions/:id/messages", () => {
 
     const failing = createHttpApp(
       stubBot({
-        handleUserInput: (async () => {
+        submitGatewayTurn: (async () => {
           throw new Error("upstream down");
-        }) as unknown as WebBot["kernel"]["handleUserInput"],
+        }) as unknown as WebBot["submitGatewayTurn"],
       }),
     );
     const response = await failing.request("/api/sessions/s1/messages", {
@@ -445,8 +463,8 @@ describe("POST /api/sessions/:id/messages", () => {
 
 describe("POST /api/sessions/:id/barge-in", () => {
   it("把渠道实际已播文本透传给表达层", async () => {
-    const onUserBargeIn = vi.fn(async () => undefined);
-    const app = createHttpApp(stubBot({ onUserBargeIn }));
+    const bargeIn = vi.fn(async () => undefined);
+    const app = createHttpApp(stubBot({ bargeIn }));
     const response = await app.request("/api/sessions/s1/barge-in", {
       method: "POST",
       body: JSON.stringify({ actualSpokenText: "只播出前半句" }),
@@ -454,19 +472,19 @@ describe("POST /api/sessions/:id/barge-in", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
-    expect(onUserBargeIn).toHaveBeenCalledWith("s1", "只播出前半句");
+    expect(bargeIn).toHaveBeenCalledWith("s1", "只播出前半句");
   });
 
   it("未传 actualSpokenText 时回退到服务端缓冲", async () => {
-    const onUserBargeIn = vi.fn(async () => undefined);
-    const app = createHttpApp(stubBot({ onUserBargeIn }));
+    const bargeIn = vi.fn(async () => undefined);
+    const app = createHttpApp(stubBot({ bargeIn }));
     const response = await app.request("/api/sessions/s1/barge-in", {
       method: "POST",
       body: "{}",
     });
 
     expect(response.status).toBe(200);
-    expect(onUserBargeIn).toHaveBeenCalledWith("s1", undefined);
+    expect(bargeIn).toHaveBeenCalledWith("s1", undefined);
   });
 });
 

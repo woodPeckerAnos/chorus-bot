@@ -11,6 +11,7 @@ artifacts/
 .chorus/
 # CHORUS_DATA_DIR 默认目录：chorus.db / memory.db / artifacts/
 data/
+logs/
 *.db
 *.db-shm
 *.db-wal

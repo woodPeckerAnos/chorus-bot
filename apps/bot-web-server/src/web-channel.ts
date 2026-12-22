@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import {
+  createTurnLatencyTrace,
   getCurrentTurnTrace,
   type ChannelGateway,
   type OutboundSpeechChunk,
@@ -55,6 +56,8 @@ export class WebChannelGateway implements ChannelGateway {
   public async beginUtterance(utteranceId: string, turnId: string): Promise<void> {
     const trace = getCurrentTurnTrace();
     const sessionId = trace?.sessionId ?? this.#parseSessionId(utteranceId);
+    const effectiveTrace = trace ?? createTurnLatencyTrace(sessionId, turnId);
+    this.#rememberTrace(turnId, effectiveTrace);
     this.#utterances.set(utteranceId, {
       turnId,
       sessionId,
@@ -71,7 +74,7 @@ export class WebChannelGateway implements ChannelGateway {
   }
 
   public async pushChunk(chunk: OutboundSpeechChunk): Promise<void> {
-    const trace = getCurrentTurnTrace();
+    const trace = getCurrentTurnTrace() ?? this.#traceByTurn.get(chunk.turnId);
     if (trace !== undefined && chunk.deltaText.length > 0) {
       trace.tGatewayFirstChunk ??= performance.now();
       this.#rememberTrace(chunk.turnId, trace);
@@ -120,6 +123,25 @@ export class WebChannelGateway implements ChannelGateway {
     this.#publishTelemetry(utterance);
     this.#dispose(utteranceId, utterance);
     return result;
+  }
+
+  /**
+   * 首字前静默回收未出字的占位气泡：发布 `utterance.discard` 让前端直接摘除该占位气泡，
+   * 绝不留下 `No speech delivered` 墓碑。
+   */
+  public async discardUtterance(utteranceId: string, reason: string): Promise<void> {
+    const utterance = this.#utterances.get(utteranceId);
+    if (utterance === undefined) return;
+    utterance.interrupted = true;
+    utterance.finished = true;
+    this.#bus.publish(utterance.sessionId, {
+      type: "utterance.discard",
+      sessionId: utterance.sessionId,
+      turnId: utterance.turnId,
+      utteranceId,
+      reason,
+    });
+    this.#dispose(utteranceId, utterance);
   }
 
   public async finishUtterance(utteranceId: string): Promise<SpeechDeliveryResult> {

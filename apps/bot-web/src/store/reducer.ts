@@ -3,6 +3,7 @@ import {
   applyQuarantineToMessages,
   attachArtifacts,
   collectSparkArtifacts,
+  discardBotPlaceholder,
   ensureStreamingBot,
   mergeMessages,
   messagesFromEvents,
@@ -12,11 +13,14 @@ import {
 } from "./messages";
 import type {
   ActiveActionRef,
+  BackgroundJobSnapshot,
   CapabilitiesStatusSummary,
   CapabilityInfo,
   CharacterCardListResponse,
   ChatMessage,
   DomainEvent,
+  ExecutiveLoopProgressEvent,
+  ExecutiveLoopStateSnapshot,
   ExtensionsDebugSnapshot,
   FailureNotice,
   InputEnvelope,
@@ -24,7 +28,6 @@ import type {
   PendingInteractionRecord,
   ServerEvent,
   SessionInfo,
-  StanceFrame,
   TurnError,
   TurnTelemetry,
 } from "../types";
@@ -53,8 +56,12 @@ export interface State {
   readonly characterCards: CharacterCardListResponse | null;
   /** “换个说法重试”回填草稿提示；Composer 消费后清除。 */
   readonly draftPrefill: string | null;
-  readonly stanceByTurn: Readonly<Record<string, StanceFrame>>;
-  readonly latestStance: StanceFrame | null;
+  /** 常驻控制面实时状态快照（ACTIVE/SLEEP、Epoch、步数、缓存命中率）。 */
+  readonly executiveState: ExecutiveLoopStateSnapshot | null;
+  /** 常驻控制面最近一条实时阶段进度（供进行中气泡顶部 500ms 内实时 Loading 展示）。 */
+  readonly executiveProgress: ExecutiveLoopProgressEvent | null;
+  /** 实时后台任务列表（支持手动 Abort 与状态/耗时追踪）。 */
+  readonly jobs: readonly BackgroundJobSnapshot[];
   readonly telemetryByTurn: Readonly<Record<string, TurnTelemetry>>;
   readonly mindState: MindState | null;
   readonly workers: readonly ActiveActionRef[];
@@ -89,8 +96,9 @@ export const initialState: State = {
   extensionsDebug: null,
   characterCards: null,
   draftPrefill: null,
-  stanceByTurn: {},
-  latestStance: null,
+  executiveState: null,
+  executiveProgress: null,
+  jobs: [],
   telemetryByTurn: {},
   mindState: null,
   workers: [],
@@ -120,6 +128,8 @@ export type Action =
       mindState: MindState;
       events: readonly DomainEvent[];
       workers: readonly ActiveActionRef[];
+      jobs?: readonly BackgroundJobSnapshot[];
+      executiveState?: ExecutiveLoopStateSnapshot | null;
       pendingInteractions?: readonly PendingInteractionRecord[];
     }
   | { type: "sse"; connected: boolean }
@@ -129,6 +139,8 @@ export type Action =
       mindState: MindState;
       events: readonly DomainEvent[];
       workers: readonly ActiveActionRef[];
+      jobs?: readonly BackgroundJobSnapshot[];
+      executiveState?: ExecutiveLoopStateSnapshot | null;
       pendingInteractions?: readonly PendingInteractionRecord[];
     }
   | { type: "server-event"; event: ServerEvent }
@@ -157,6 +169,30 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
           event.deltaText,
         ),
       };
+    case "executive.progress":
+      return {
+        ...state,
+        executiveProgress: event.progress.status === "SLEEP" ? null : event.progress,
+      };
+    case "executive.state":
+      return {
+        ...state,
+        executiveState: event.state,
+        ...(event.state.status === "SLEEP" ? { executiveProgress: null } : {}),
+      };
+    case "jobs":
+      return {
+        ...state,
+        jobs: event.jobs,
+      };
+    case "utterance.discard": {
+      const { [event.turnId]: _removed, ...restThoughts } = state.thoughtsByTurn;
+      return {
+        ...state,
+        messages: discardBotPlaceholder(state.messages, event.utteranceId),
+        thoughtsByTurn: restThoughts,
+      };
+    }
     case "thought.delta": {
       const prev = state.thoughtsByTurn[event.turnId];
       return {
@@ -239,12 +275,6 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
         turnErrors: [...state.turnErrors, event].slice(-MAX_TURN_ERRORS),
         turnError: event,
       };
-    case "stance":
-      return {
-        ...state,
-        stanceByTurn: { ...state.stanceByTurn, [event.stance.turnId]: event.stance },
-        latestStance: event.stance,
-      };
     case "mindstate":
       return {
         ...state,
@@ -296,6 +326,8 @@ function reduceServerEvent(state: State, event: ServerEvent): State {
         ...state,
         mindState: event.mindState,
         workers: event.workers,
+        ...(event.jobs === undefined ? {} : { jobs: event.jobs }),
+        ...(event.executiveState === undefined ? {} : { executiveState: event.executiveState }),
         ...(event.pendingInteractions === undefined
           ? {}
           : { pendingInteractions: event.pendingInteractions }),
@@ -364,8 +396,10 @@ export function reducer(state: State, action: Action): State {
         mindState: action.mindState,
         events: action.events.slice(-MAX_EVENTS),
         workers: action.workers,
+        jobs: action.jobs ?? [],
+        executiveState: action.executiveState ?? null,
+        executiveProgress: null,
         sparkArtifactUrls,
-        latestStance: null,
         sendError: null,
         turnErrors: [],
         turnError: null,
@@ -385,6 +419,8 @@ export function reducer(state: State, action: Action): State {
         ...(action.pendingInteractions === undefined
           ? {}
           : { pendingInteractions: action.pendingInteractions }),
+        ...(action.jobs === undefined ? {} : { jobs: action.jobs }),
+        ...(action.executiveState === undefined ? {} : { executiveState: action.executiveState }),
         mindState: action.mindState,
         events: action.events.slice(-MAX_EVENTS),
         workers: action.workers,

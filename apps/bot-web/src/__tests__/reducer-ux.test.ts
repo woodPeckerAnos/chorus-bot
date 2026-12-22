@@ -440,4 +440,78 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
     expect(threadOnly.text).toBe("");
     expect(threadOnly.mutedFallback).toContain("聊天记录");
   });
+
+  it("实时追踪 executive.progress / jobs，并在 utterance.discard 与空打断时静默移除空占位气泡（零 No speech delivered）", () => {
+    let state = reducer(initialState, {
+      type: "server-event",
+      event: {
+        type: "executive.progress",
+        sessionId: "s1",
+        progress: {
+          sessionId: "s1",
+          turnId: "t1",
+          status: "ACTIVE",
+          phase: "dispatching_job",
+          label: "已派发后台任务 #job_01 (realtime_search)",
+          step: 1,
+          maxStepsPerWake: 8,
+          epochIndex: 0,
+          activeJobsCount: 1,
+          jobId: "job_01",
+          capability: "realtime_search",
+          timestamp: "2026-12-22T00:00:00.000Z",
+        },
+      },
+    });
+    expect(state.executiveProgress?.label).toContain("#job_01");
+
+    // 挂载未出字占位气泡后收到 utterance.discard -> 必须彻底移除，不残留空壳
+    state = reducer(state, {
+      type: "server-event",
+      event: {
+        type: "utterance.begin",
+        sessionId: "s1",
+        turnId: "t1",
+        utteranceId: "u-empty",
+      },
+    });
+    expect(state.messages).toHaveLength(1);
+    state = reducer(state, {
+      type: "server-event",
+      event: {
+        type: "utterance.discard",
+        sessionId: "s1",
+        turnId: "t1",
+        utteranceId: "u-empty",
+        reason: "superseded_before_first_speech_char",
+      },
+    });
+    expect(state.messages).toHaveLength(0);
+
+    // 即使收到空文本的 utterance.abort 也应静默移除占位气泡
+    state = reducer(state, {
+      type: "server-event",
+      event: {
+        type: "utterance.begin",
+        sessionId: "s1",
+        turnId: "t2",
+        utteranceId: "u-abort-empty",
+      },
+    });
+    state = reducer(state, {
+      type: "server-event",
+      event: {
+        type: "utterance.abort",
+        sessionId: "s1",
+        reason: "interrupted",
+        result: {
+          utteranceId: "u-abort-empty",
+          turnId: "t2",
+          actualSpokenText: "",
+          wasInterrupted: true,
+        },
+      },
+    });
+    expect(state.messages).toHaveLength(0);
+  });
 });

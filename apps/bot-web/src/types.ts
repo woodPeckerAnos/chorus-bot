@@ -381,6 +381,74 @@ export interface ActiveActionRef {
   capId: string;
 }
 
+export type ExecutiveLoopStatus = "SLEEP" | "ACTIVE";
+
+export type ExecutiveLoopPhase =
+  | "waking"
+  | "thinking"
+  | "memory_search"
+  | "dispatching_job"
+  | "running_command"
+  | "speaking"
+  | "interacting"
+  | "epoch_flipping"
+  | "sleeping"
+  | "error";
+
+export interface ExecutiveLoopProgressEvent {
+  readonly sessionId: string;
+  readonly turnId?: string;
+  readonly status: ExecutiveLoopStatus;
+  readonly phase: ExecutiveLoopPhase;
+  readonly label: string;
+  readonly detail?: string;
+  readonly step: number;
+  readonly maxStepsPerWake: number;
+  readonly epochIndex: number;
+  readonly contextTokensEst?: number;
+  readonly cacheHitRate?: number;
+  readonly activeJobsCount: number;
+  readonly jobId?: string;
+  readonly capability?: string;
+  readonly timestamp: string;
+}
+
+export interface ExecutiveLoopStateSnapshot {
+  readonly sessionId: string;
+  readonly status: ExecutiveLoopStatus;
+  readonly phase: ExecutiveLoopPhase;
+  readonly phaseLabel: string;
+  readonly epochIndex: number;
+  readonly totalSteps: number;
+  readonly stepsInCurrentWake: number;
+  readonly maxStepsPerWake: number;
+  readonly lastContextTokens: number;
+  readonly totalInputTokens: number;
+  readonly totalCachedTokens: number;
+  readonly totalOutputTokens: number;
+  readonly cacheHitRate: number | null;
+  readonly activeJobsCount: number;
+  readonly inboxDepth: number;
+  readonly updatedAt: string;
+}
+
+export type BackgroundJobStatus = "running" | "finished" | "failed" | "timeout" | "cancelled";
+
+export interface BackgroundJobSnapshot {
+  readonly jobId: string;
+  readonly sessionId: string;
+  readonly capability: string;
+  readonly commandSummary: string;
+  readonly status: BackgroundJobStatus;
+  readonly startedAt: string;
+  readonly settledAt?: string;
+  readonly elapsedMs: number;
+  readonly timeoutMs: number;
+  readonly exitCode?: number;
+  readonly error?: string;
+  readonly fullOutputPath?: string;
+}
+
 export type CapabilityHealthState = "HEALTHY" | "DEGRADED" | "DISABLED";
 
 /**
@@ -469,7 +537,7 @@ export interface LlmProfileInfo {
 export interface TurnError {
   sessionId: string;
   turnId: string;
-  stage: "step0" | "speech" | "ingress";
+  stage: "step0" | "executive" | "speech" | "ingress";
   message: string;
   detail?: string;
   utteranceId?: string;
@@ -491,6 +559,28 @@ export type ServerEvent =
       utteranceId: string;
       deltaText: string;
       chunkIndex: number;
+    }
+  | {
+      type: "executive.progress";
+      sessionId: string;
+      progress: ExecutiveLoopProgressEvent;
+    }
+  | {
+      type: "executive.state";
+      sessionId: string;
+      state: ExecutiveLoopStateSnapshot;
+    }
+  | {
+      type: "jobs";
+      sessionId: string;
+      jobs: readonly BackgroundJobSnapshot[];
+    }
+  | {
+      type: "utterance.discard";
+      sessionId: string;
+      turnId: string;
+      utteranceId: string;
+      reason: string;
     }
   | {
       type: "interaction.requested";
@@ -536,6 +626,8 @@ export type ServerEvent =
       stateVersion: number;
       mindState: MindState;
       workers: readonly ActiveActionRef[];
+      jobs?: readonly BackgroundJobSnapshot[];
+      executiveState?: ExecutiveLoopStateSnapshot | null;
       pendingInteractions?: readonly PendingInteractionRecord[];
       at: string;
     };

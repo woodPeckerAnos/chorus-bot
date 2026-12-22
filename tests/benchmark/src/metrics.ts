@@ -42,14 +42,14 @@ export function evaluateScenarioMetrics(
   const turnTtftSamples: TurnTtftSample[] = [];
   const coalesceWaitSamplesMs: number[] = [];
   for (const [turnId, input] of inputs) {
-    const stance = stances.get(turnId);
-    if (stance === undefined || stance.index < input.index) continue;
-    const step0 = stance.event.tMs - input.event.tMs;
-    if (Number.isFinite(step0) && step0 >= 0) step0SamplesMs.push(step0);
     // 用户视角的到达时刻：有聚合分片时取首片到达，否则就是 INPUT_STARTED。
     const arrival = arrivals.get(turnId) ?? input;
     const wait = input.event.tMs - arrival.event.tMs;
     if (Number.isFinite(wait) && wait > 0) coalesceWaitSamplesMs.push(wait);
+    const stance = stances.get(turnId);
+    if (stance === undefined || stance.index < input.index) continue;
+    const step0 = stance.event.tMs - input.event.tMs;
+    if (Number.isFinite(step0) && step0 >= 0) step0SamplesMs.push(step0);
     const chunk = run.timeline.find(
       (event, index) =>
         index > input.index &&

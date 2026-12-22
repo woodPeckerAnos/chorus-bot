@@ -5,7 +5,9 @@ import { serve } from "@hono/node-server";
 import type { ExtensionProcessSpec } from "@chorus-bot/kernel";
 import { Hono } from "hono";
 import { createWebBot } from "./app.js";
+import { loadRootEnvFile } from "./env-loader.js";
 import { formatErrorForConsole } from "./errors.js";
+import { installServerFileLogger } from "./logger.js";
 import { LlmConfigError } from "./model-router.js";
 import { createHttpApp } from "./routes.js";
 
@@ -28,6 +30,14 @@ function resolveRepoRoot(): string {
 }
 
 const repoRoot = resolveRepoRoot();
+// 启动即自动加载仓库根 .env（严格不覆盖进程已显式传入的环境变量），并开启 ISO 时间戳轮转日志落盘。
+const loadedEnv = loadRootEnvFile(repoRoot);
+installServerFileLogger({ logFilePath: resolve(repoRoot, "logs/bot-web-server.log") });
+if (loadedEnv.found) {
+  console.log(
+    `[env] 已加载 ${loadedEnv.path}（新注入 ${loadedEnv.loadedKeys.length} 项，保留进程已有 ${loadedEnv.skippedExistingKeys.length} 项）`,
+  );
+}
 const configDirectory = resolve(process.env["CHORUS_CONFIG_DIR"] ?? resolve(repoRoot, "config"));
 // SQLite 主库 chorus.db、产物目录 artifacts/ 与长期记忆 memory.db 都落在这里。
 const dataDirectory = resolve(process.env["CHORUS_DATA_DIR"] ?? resolve(repoRoot, "data"));
@@ -84,9 +94,7 @@ try {
   if (error instanceof LlmConfigError) {
     // 配置错误必须停在启动阶段：带着残缺路由继续跑只会把“配错了”伪装成“模型挂了”。
     console.error(`[启动失败] ${error.message}`);
-    console.error(
-      "提示：bot-web-server 不会自动加载 .env，请先 `set -a; source .env; set +a` 再启动。",
-    );
+    console.error("提示：请检查仓库根目录 .env 或进程环境变量中的 LLM 端点与密钥配置。");
     process.exit(1);
   }
   throw error;
@@ -99,6 +107,14 @@ const server = serve({ fetch: app.fetch, port }, (info) => {
   console.log(`chorus-bot Web 调试台后端已就绪：http://localhost:${info.port}`);
   console.log(`前端开发服务器：pnpm dev:web（默认 http://localhost:5173，已代理 /api）`);
   console.log(`数据目录：${dataDirectory}（chorus.db / memory.db / artifacts/）`);
+  const health = bot.runtimeHealth?.();
+  if (health !== undefined) {
+    console.log(
+      `运行态健康：${health.runtimeState} | embeddingStatus=${health.embeddingStatus}${
+        health.degradedReasons.length > 0 ? ` | degraded=[${health.degradedReasons.join(", ")}]` : ""
+      }`,
+    );
+  }
   const status = bot.llm.status();
   console.log(
     `LLM 路由（${status.source}${status.watching ? "，保存即热重载" : ""}；密钥只在启动时读取，密钥只显示变量名）：`,

@@ -19,6 +19,7 @@ const COALESCE_OPTIONS = [
 
 const TURN_ERROR_TITLE = {
   step0: "Step 0 fell back to DIRECT",
+  executive: "Executive loop failed",
   speech: "Reply failed",
   ingress: "Turn dispatch failed",
 } as const;

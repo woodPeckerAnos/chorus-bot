@@ -1,20 +1,25 @@
+/**
+ * Web 调试台组合根公共类型契约（`WebBot` / `WebBotOptions` / `HealthRuntimeStatus`）。
+ */
 import type { CapabilityRegistry, WorkerPool } from "@chorus-bot/capabilities";
 import type {
   CapabilitiesStatusSummary,
   EffectScope,
   InputEnvelope,
-  TurnPhysicalState,
 } from "@chorus-bot/contracts";
 import type {
+  BackgroundJobRegistry,
   EgressEventStream,
+  EpochFlipConfigInput,
+  EpochFlipController,
   ExtensionProcessSpec,
   ExtensionSupervisor,
+  FreehandExecutiveLoop,
   InteractionManager,
   Ring0Gateway,
-  SilentKernel,
 } from "@chorus-bot/kernel";
 import type { LlmClient } from "@chorus-bot/llm";
-import type { SpeechGate } from "@chorus-bot/speech";
+import type { DecoupledSpeechQueue } from "@chorus-bot/speech";
 import type {
   ArtifactStore,
   EventLogStore,
@@ -40,9 +45,18 @@ export interface WebLlm extends LlmClient {
 export interface GatewayTurnSubmitResult {
   readonly duplicated: boolean;
   readonly turnId: string;
-  readonly state?: TurnPhysicalState;
+  readonly status?: "ACTIVE" | "SLEEP";
   readonly cachedResponse?: unknown;
   readonly preprocessFallbackUsed?: boolean;
+}
+
+export type EmbeddingStatus = "configured" | "literal_fallback";
+export type RuntimeHealthState = "HEALTHY" | "DEGRADED_RUNTIME";
+
+export interface RuntimeHealthSummary {
+  readonly embeddingStatus: EmbeddingStatus;
+  readonly runtimeState: RuntimeHealthState;
+  readonly degradedReasons: readonly string[];
 }
 
 export interface WebBotOptions {
@@ -71,6 +85,10 @@ export interface WebBotOptions {
   readonly builtinCardsDirectory?: string;
   /** 可选覆盖 Talker 推理流开关；缺省按 ChannelCapabilities.thinkingChannel 与 CHORUS_DISABLE_REASONING 决定。 */
   readonly disableReasoning?: boolean;
+  /** 可选覆盖主循环推理开关（默认 false 即开启思考，并与变体 A Fork 整理 100% 一致）。 */
+  readonly executiveDisableReasoning?: boolean;
+  /** 可选 Epoch 翻页物理参数覆盖（便于测试与调优）。 */
+  readonly epochConfig?: EpochFlipConfigInput;
 }
 
 export interface WebBot {
@@ -78,21 +96,28 @@ export interface WebBot {
   readonly sessions: SessionRegistry;
   readonly mindStates: MindStateStore;
   readonly eventLog: EventLogStore;
+  /** 兼容视图：映射自 `jobs`（运行中后台任务列表与手动 Abort）。 */
   readonly workers: WorkerPool;
-  readonly kernel: SilentKernel;
-  readonly gate: SpeechGate;
+  /** Freehand 事件化常驻控制面主循环（取代旧 Step 0 + TurnCoordinator）。 */
+  readonly executive: FreehandExecutiveLoop;
+  /** 会话级后台任务注册表与 600ms 快慢双轨调度器。 */
+  readonly jobs: BackgroundJobRegistry;
+  /** 独立 Talker 温和排程队列（零 `No speech delivered` 墓碑）。 */
+  readonly speechQueue: DecoupledSpeechQueue;
+  /** 前台 Epoch 原子工具组翻页控制器。 */
+  readonly epochController: EpochFlipController;
   readonly registry: CapabilityRegistry;
   readonly bus: EventBus;
   /** 进程根作用域；停机与诊断（/api/debug/scopes）的唯一入口。 */
   readonly rootScope: EffectScope;
-  /** 会话域：输入聚合窗定时器与每条 SSE 长连接都挂在这里。 */
+  /** 会话域：输入聚合窗定时器、主循环与每条 SSE 长连接都挂在这里。 */
   readonly sessionsScope: EffectScope;
   readonly gateway?: Ring0Gateway;
   readonly egressStream?: EgressEventStream;
   readonly interactions?: InteractionManager;
   readonly extensions?: ExtensionSupervisor;
   readonly extensionsDebugSnapshot?: () => ExtensionsDebugPayload;
-  /** 统一经 Ring0Gateway（幂等去重 + preprocess_input + ContextCompiler）受理一轮实时对话。 */
+  /** 统一经 Ring0Gateway（幂等去重 + preprocess_input + ContextCompiler）受理一轮实时对话并投递 EventInbox。 */
   readonly submitGatewayTurn?: (params: {
     readonly sessionId: string;
     readonly turnId?: string;
@@ -100,6 +125,8 @@ export interface WebBot {
     readonly idempotencyKey?: string;
     readonly envelope?: InputEnvelope;
   }) => Promise<GatewayTurnSubmitResult>;
+  /** 用户打断当前正在播报的回复（未出字则静默回收占位气泡，已出字则做截断对账）。 */
+  readonly bargeIn?: (sessionId: string, actualSpokenText?: string) => Promise<void>;
   readonly listCharacterCards?: () => Promise<CharacterCardListResponse>;
   readonly activateCharacterCard?: (
     input: ActivateCharacterCardInput,
@@ -122,6 +149,8 @@ export interface WebBot {
     }): { readonly messageId: string };
   };
   capabilitiesStatus(): CapabilitiesStatusSummary;
+  /** 计算包含 embeddingStatus 与能力/扩展降级状态的运行态健康摘要。 */
+  runtimeHealth?: () => RuntimeHealthSummary;
   reloadCapabilities(): Promise<{
     readonly ok: boolean;
     readonly changed?: boolean;
@@ -129,7 +158,7 @@ export interface WebBot {
   }>;
   /** 立即驱动一次冷场心跳（定时器之外的手动入口，测试与运维用）。 */
   runIdleTick(): Promise<void>;
-  /** 幂等停机：销毁根作用域，由 LIFO 决定停定时器、取消 Worker、关 MCP、关 SQLite 的顺序。 */
+  /** 幂等停机：销毁根作用域，由 LIFO 决定停定时器、取消后台任务、关 MCP、关 SQLite 的顺序。 */
   close(): Promise<void>;
 }
 

@@ -1,37 +1,40 @@
+/**
+ * Web 调试台组合根（`createWebBot`）。
+ *
+ * 控制面已完全重构为 Freehand 事件化常驻控制面 + 独立 Talker + V2.2b 变体 A 热缓存记忆侧车：
+ * 1. `FreehandExecutiveLoop` + `EventInbox` + `EventizedBashRunner`：彻底替代旧 Step 0 + TurnCoordinator；
+ * 2. `BackgroundJobRegistry`：600ms 快慢双轨分流、单一清晰看门狗超时预算与 MCP 60s 迟到响应墓碑表；
+ * 3. `DecoupledSpeechQueue` + `GatewayDecoratedTalker`：大脑与嘴巴物理分离，温和排队不腰斩正文，
+ *    首字前静默回收占位气泡，彻底消除 `No speech delivered` 残骸；
+ * 4. `EpochFlipController` + `CacheSafeForkConsolidator`（变体 A）：原子工具调用组翻页与热缓存整理；
+ * 5. `EmotionSidecar` 改为覆写式当前情绪槽位写入 `MindState.emotionalState.emotion`，不再刷屏 Memories。
+ */
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { performance } from "node:perf_hooks";
 import {
   DefaultCapabilityRegistry,
-  DefaultWorkerPool,
   LocalTsExecutor,
   McpClientPool,
   type CapabilityRegistryOptions,
-  type DefaultWorkerPoolOptions,
   type McpClientPoolOptions,
   type SubmitActionInput,
   type WorkerPool,
 } from "@chorus-bot/capabilities";
 import {
   EffectScope,
-  getCurrentTurnTrace,
   type ChannelCapabilities,
-  type CognitiveSidecar,
   type DomainEvent,
-  type InflightActionRef,
   type MindState,
-  type Posture,
-  type StanceFrame,
-  type TurnDecisionObservation,
 } from "@chorus-bot/contracts";
 import {
-  DefaultSilentKernel,
-  DefaultSlowOrchestrator,
-  DefaultTurnDecisionGate,
-  type KernelEventSink,
+  BackgroundJobRegistry,
+  EpochFlipController,
+  FreehandExecutiveLoop,
+  type BackgroundJobSnapshot,
 } from "@chorus-bot/kernel";
 import { EmotionSidecar } from "@chorus-bot/plugin-emotion";
 import {
+  CacheSafeForkConsolidator,
   MEMORY_RECALL_CAP_ID,
   MEMORY_RECALL_HANDLER_KEY,
   MEMORY_RECALL_TOOLS,
@@ -39,7 +42,7 @@ import {
   MemoryRecallProjector,
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechRunner, type DefaultSpeechGateOptions } from "@chorus-bot/speech";
+import { DecoupledSpeechQueue } from "@chorus-bot/speech";
 import {
   LocalArtifactStore,
   openChorusDatabase,
@@ -49,9 +52,16 @@ import {
   type EventLogStore,
   type MindStateStore,
 } from "@chorus-bot/store";
-import { logCapabilityHealth, type WebBot, type WebBotOptions, type WebLlm } from "./app-types.js";
-import { EventBus } from "./event-bus.js";
+import {
+  logCapabilityHealth,
+  type EmbeddingStatus,
+  type RuntimeHealthSummary,
+  type WebBot,
+  type WebBotOptions,
+  type WebLlm,
+} from "./app-types.js";
 import { describeError, formatErrorForConsole } from "./errors.js";
+import { EventBus } from "./event-bus.js";
 import { createGatewayLiveBridge, createWebGatewayRuntime } from "./gateway-runtime.js";
 import { GatewayDecoratedTalker } from "./gateway-talker.js";
 import { WebIngress } from "./ingress.js";
@@ -61,24 +71,16 @@ import { WebChannelGateway } from "./web-channel.js";
 
 export type { WebBot, WebBotOptions, WebLlm } from "./app-types.js";
 
-/**
- * 协作者的可选 parentScope 契约（capabilities / speech 包）。
- *
- * 用交叉类型按结构声明，而不是直接写进对象字面量：对方 dist 尚未重建时
- * typecheck 也不被阻塞；对方的类型与此不一致时会在这里直接报错。
- */
 type WithParentScope<T> = T & { readonly parentScope?: EffectScope };
 
 const DEFAULT_SESSION_ID = "web-dev";
 const PREFETCH_BUDGET_MS = 80;
 const DEFAULT_IDLE_TICK_MS = 1_000;
-/** 无 SSE 订阅且超过该窗口没有活动的会话不再参与冷场心跳。 */
 const ACTIVE_SESSION_WINDOW_MS = 10 * 60 * 1_000;
 
 /**
- * 解析 Talker 是否禁用上游推理流（思维链）：
+ * 解析独立 Talker 是否禁用上游推理流（思维链）：
  * 优先级：显式构造选项 > 环境变量 `CHORUS_DISABLE_REASONING` > 通道能力矩阵 `thinkingChannel`。
- * Web 端声明 `thinkingChannel: "collapsible"` 时默认返回 `false` 以打通实时思维链。
  */
 function resolveTalkerDisableReasoning(
   thinkingChannel: ChannelCapabilities["thinkingChannel"],
@@ -87,105 +89,21 @@ function resolveTalkerDisableReasoning(
 ): boolean {
   if (explicit !== undefined) return explicit;
   const raw = env["CHORUS_DISABLE_REASONING"]?.trim().toLowerCase();
-  if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") {
-    return true;
-  }
-  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") {
-    return false;
-  }
+  if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
   return thinkingChannel !== "collapsible";
 }
 
-/**
- * 将事件驱动回合决策门（TurnDecisionGate）的实时决策投影为前端可观测的 StanceFrame：
- * - 正在发言且有后台任务/ACK 过渡 -> `BRIDGE`；
- * - 保持静默并等待记忆检索或工具 Worker -> `HOLD`；
- * - 直接回答且无在途工作 -> `DIRECT`（若同回合先前已进入 HOLD/BRIDGE，完结发言时保留该真实姿态）；
- * - 发言结束后无工作且保持静默（SPEECH_FINISHED 收尾）返回 `null`，避免覆盖已展示姿态。
- */
-function projectDecisionToStanceFrame(
-  observation: TurnDecisionObservation,
-  stateVersion: number,
-  previousPosture: Posture | undefined,
-  resolveEtaTier: (capId: string) => InflightActionRef["etaTier"],
-): StanceFrame | null {
-  const { decision, meter, turnId } = observation;
-  const hasNewWork = decision.work.length > 0;
-  const hasActiveWork = hasNewWork || meter.activeWorkers.length > 0;
-
-  if (decision.speech.kind === "SILENT" && !hasActiveWork) {
-    return null;
-  }
-
-  let posture: Posture;
-  if (decision.speech.kind === "ACK" || (decision.speech.kind === "UTTER" && hasActiveWork)) {
-    posture = "BRIDGE";
-  } else if (decision.speech.kind === "SILENT" && hasActiveWork) {
-    posture = "HOLD";
-  } else {
-    posture = previousPosture ?? "DIRECT";
-  }
-
-  const inflightActions: InflightActionRef[] = [
-    ...meter.activeWorkers.map((worker) => ({
-      actionId: worker.workerId,
-      capId: worker.kind === "memory_recall" ? "memory_recall" : worker.querySummary,
-      intent: worker.querySummary,
-      etaTier: resolveEtaTier(
-        worker.kind === "memory_recall" ? "memory_recall" : worker.querySummary,
-      ),
-    })),
-    ...decision.work.map((work, idx) =>
-      work.kind === "MEMORY_RECALL"
-        ? {
-            actionId: `${turnId}:recall:${idx + 1}`,
-            capId: "memory_recall",
-            intent: work.queries.join(" | "),
-            etaTier: resolveEtaTier("memory_recall"),
-          }
-        : {
-            actionId: `${turnId}:spawn:${idx + 1}`,
-            capId: work.capability,
-            intent:
-              typeof work.input["intent"] === "string"
-                ? work.input["intent"]
-                : JSON.stringify(work.input),
-            etaTier: resolveEtaTier(work.capability),
-          },
-    ),
-  ];
-
-  return {
-    turnId,
-    stateVersion,
-    posture,
-    holdTimeoutMs: posture === "HOLD" ? 4_500 : 0,
-    interruptCurrentSpeech: false,
-    inflightActions,
-    missingCapabilities: [],
-    forbidClaimingIncapacity: posture === "BRIDGE" || decision.speech.kind === "ACK",
-    forbidGuessingFacts: true,
-    suggestedAngle: decision.rationale,
-  };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/**
- * Web 调试台的组合根。
- *
- * 与 apps/bot-cli 的区别：所有内核协作者都被包了一层只读观测（EventBus 发布 /
- * 遥测打点），并且外部 MCP 走常驻连接池 + fail-soft 探活——缺密钥、超时或
- * 不可达只会把能力标为 DEGRADED，绝不阻断进程启动。
- *
- * 资源归属交给 EffectScope 树：底层持久化最先登记（停机时最后关闭），业务子域
- * 与后台循环随后派生/登记，停机顺序因此由 LIFO 决定，不再依赖手写的 close 序列。
- */
 export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
   await mkdir(options.dataDirectory, { recursive: true });
   const config = options.configDirectory;
   const reportError =
     options.onError ?? ((error: unknown) => console.error(formatErrorForConsole(error)));
 
-  // 单步抛错/超时只记入 DisposeReport 并上报，绝不中断其余释放。
   const rootScope = new EffectScope("app:bot-web", {
     defaultStepTimeoutMs: 3_000,
     onCleanupError: (entry) => {
@@ -198,7 +116,6 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
   });
 
   try {
-    // 启动时 fail-fast；运行期 models.yaml 变更后整体替换路由快照（见 ReloadableModelRouter）。
     const modelsPath = resolve(config, "models.yaml");
     const llm: WebLlm =
       options.llm ??
@@ -218,28 +135,35 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
           );
         },
       }));
-    // llm 早于数据库创建（配置 fail-fast），释放却必须排在两个数据库之后：
-    // 先占位登记，保证下面任何一步抛错都不漏掉文件监听，随后按最终顺序重排。
     const releaseLlmEarly = rootScope.onDispose("llm", () => llm.dispose());
 
-    // ② 业务子域：fork 顺序即停机逆序（sessions → speech → plugins → capabilities）。
-    // fork 只做记账不触碰资源，可以提前：memory 需要 pluginsScope.signal 中止在途提取。
+    // 业务子域：fork 顺序的逆序即 LIFO 停机顺序（sessions → speech → plugins → capabilities）。
     const capabilitiesScope = rootScope.fork("capabilities");
     const pluginsScope = rootScope.fork("plugins");
     const speechScope = rootScope.fork("speech");
     const sessionsScope = rootScope.fork("sessions");
 
     const database = openChorusDatabase(resolve(options.dataDirectory, "chorus.db"));
-    // V2 记忆 6 张表直接落在主库 chorus.db，避免跨库连接与孤立文件。
     const memory = new MemorySidecar({
       database: database.raw,
       llmClient: llm,
+      consolidationStrategy: "talker_cache_safe_fork",
       onExtractionError: reportError,
-      // 停机时中止在途整理与在线 Embedding 请求，drain-commits 绝不傻等网络。
       extractionSignal: pluginsScope.signal,
     });
+    const forkConsolidator = new CacheSafeForkConsolidator({
+      llmClient: llm,
+      canvasManager: memory.canvasManager,
+      coldStore: memory.coldStore,
+      signal: pluginsScope.signal,
+      onExtractionError: reportError,
+    });
+    const emotionSidecar = new EmotionSidecar();
+    const epochController = new EpochFlipController(
+      options.epochConfig === undefined ? undefined : { config: options.epochConfig },
+    );
 
-    // ① 底层持久化资源最先登记：停机时最后关闭，子域与后台循环不会写进已关闭的库。
+    // 底层持久化最先登记（停机时最后关闭）。
     rootScope.onDispose("sqlite-main", () => database.close());
     rootScope.onDispose("sidecar-memory-db", () => memory.dispose());
     releaseLlmEarly();
@@ -288,70 +212,10 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
     const sessions = new SqliteSessionRegistry(database);
     sessions.ensure(process.env["CHORUS_SESSION_ID"] ?? DEFAULT_SESSION_ID);
 
-    // 侧车包装：只测 prefetch 实际耗时，记录进 TelemetryRecorder（按 trace 关联 turn）。
-    const timedSidecar = (sidecar: CognitiveSidecar): CognitiveSidecar => ({
-      sidecarId: sidecar.sidecarId,
-      prefetch: async (input) => {
-        const trace = getCurrentTurnTrace();
-        const start = performance.now();
-        try {
-          return await sidecar.prefetch(input);
-        } finally {
-          if (trace !== undefined) {
-            telemetry.recordPrefetch(trace, sidecar.sidecarId, performance.now() - start);
-          }
-        }
-      },
-      onTurnCommitted: (input) => sidecar.onTurnCommitted(input),
-    });
-
-    /**
-     * 记忆侧车的 onTurnCommitted 在内核里是 fire-and-forget：它先写 memory.db，
-     * 内核随后还会把补丁写回主库。停机必须等这些在途写入落定，否则会撞上已关闭
-     * 的连接。追踪一个晚一拍 settle 的影子 Promise，让内核的下游写入也进入等待窗口。
-     */
-    const inFlightCommits = new Set<Promise<void>>();
-    const memorySidecar: CognitiveSidecar & {
-      getSessionProjection: MemorySidecar["getSessionProjection"];
-    } = {
-      ...timedSidecar(memory),
-      getSessionProjection: (sessionId) => memory.getSessionProjection(sessionId),
-      onTurnCommitted: (input) => {
-        const commit = memory.onTurnCommitted(input);
-        const settled = commit
-          .then(
-            () => undefined,
-            () => undefined,
-          )
-          .then(
-            () =>
-              new Promise<void>((resolve) => {
-                setImmediate(resolve);
-              }),
-          );
-        inFlightCommits.add(settled);
-        void settled.then(() => {
-          inFlightCommits.delete(settled);
-        });
-        return commit;
-      },
-    };
-    registry.registerSidecar(memorySidecar);
-    registry.registerSidecar(timedSidecar(new EmotionSidecar()));
-    // 侧车后台写入在 DB 关闭前落定；等待期间新登记的提交也要等到集合为空为止。
-    pluginsScope.onDispose("drain-commits", async () => {
-      while (inFlightCommits.size > 0) await Promise.all([...inFlightCommits]);
-    });
-
-    /**
-     * 表达链路的失败既进终端也进 SSE：Step 0 静默降级与 Talker 抛错原本都只
-     * 留在后端日志里，前端只能看到一个空气泡。这里把原因（含量上游响应体）
-     * 推给对应会话，让调试台直接显示“本轮为什么没有回复”。
-     */
     const publishTurnError = (input: {
       readonly sessionId: string;
       readonly turnId: string;
-      readonly stage: "ingress" | "step0" | "speech";
+      readonly stage: "ingress" | "executive" | "speech";
       readonly error: unknown;
       readonly utteranceId?: string;
     }): void => {
@@ -368,16 +232,6 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       });
     };
 
-    const publishWorkers = (sessionId: string): void => {
-      bus.publish(sessionId, {
-        type: "workers",
-        sessionId,
-        workers: workers.listActiveActions(sessionId),
-      });
-    };
-
-    // EventLog 包装：追加成功后向 SSE 扇出；WORKER_UPDATE 附带最新 Worker 列表
-    // （WorkerPool 在回调 onUpdate 之前已清理 active，此处读到的是终态后的真实列表）。
     const innerEventLog = new SqliteEventLog(database);
     const eventLog: EventLogStore = {
       append: async (event: DomainEvent) => {
@@ -387,7 +241,6 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
           sessionId: event.sessionId,
           event,
         });
-        if (event.type === "WORKER_UPDATE") publishWorkers(event.sessionId);
         return seqId;
       },
       listRecentTurns: (sessionId, limit) => innerEventLog.listRecentTurns(sessionId, limit),
@@ -408,18 +261,11 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       onError: reportError,
     });
 
-    // MindState 包装：任何权威更新（含侧车补丁、Spark 消费）都实时投影到前端。
     const innerMindStates = new SqliteMindStateStore(database);
-    const latestStateVersionBySession = new Map<string, number>();
     const mindStates: MindStateStore = {
-      get: async (sessionId) => {
-        const current = await innerMindStates.get(sessionId);
-        latestStateVersionBySession.set(sessionId, current.stateVersion);
-        return current;
-      },
+      get: (sessionId) => innerMindStates.get(sessionId),
       update: async (sessionId, updater, expectedVersion) => {
         const next = await innerMindStates.update(sessionId, updater, expectedVersion);
-        latestStateVersionBySession.set(sessionId, next.stateVersion);
         bus.publish(sessionId, { type: "mindstate", sessionId, mindState: next });
         return next;
       },
@@ -429,29 +275,87 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       directory: resolve(options.dataDirectory, "artifacts"),
       database,
     });
-    // 预创建产物目录，避免首次产出前目录不存在。
     await mkdir(resolve(options.dataDirectory, "artifacts"), { recursive: true });
-    const workerPoolOptions: WithParentScope<DefaultWorkerPoolOptions> = {
+
+    const publishJobs = (sessionId: string, snapshotList: readonly BackgroundJobSnapshot[]): void => {
+      bus.publish(sessionId, {
+        type: "jobs",
+        sessionId,
+        jobs: snapshotList,
+      });
+      bus.publish(sessionId, {
+        type: "workers",
+        sessionId,
+        workers: snapshotList
+          .filter((job) => job.status === "running")
+          .map((job) => ({ actionId: job.jobId, capId: job.capability })),
+      });
+    };
+
+    // 声明延迟绑定引用：jobs 完成后直接唤醒 executive。
+    let executive!: FreehandExecutiveLoop;
+    const jobs = new BackgroundJobRegistry({
+      registry,
       artifactStore: artifacts,
       parentScope: capabilitiesScope,
-    };
-    const innerWorkers = new DefaultWorkerPool(registry, workerPoolOptions);
+      dataDirectory: options.dataDirectory,
+      onEvent: (sessionId, event) => {
+        sessions.touch(sessionId);
+        // 同步写入 WORKER_UPDATE 领域事件供 EventLog 审计面板观测。
+        if (
+          event.type === "JOB_FINISHED" ||
+          event.type === "JOB_FAILED" ||
+          event.type === "JOB_TIMEOUT"
+        ) {
+          void eventLog
+            .append({
+              type: "WORKER_UPDATE",
+              eventId: `job:${event.jobId}:${event.type}`,
+              sessionId,
+              timestamp: new Date().toISOString(),
+              actionId: event.jobId,
+              capId: event.capability,
+              status: event.type === "JOB_FINISHED" ? "DONE" : "FAILED",
+              summary:
+                event.type === "JOB_FINISHED"
+                  ? event.output.slice(0, 200)
+                  : event.type === "JOB_FAILED"
+                    ? event.error.slice(0, 200)
+                    : `Timed out after ${event.timeoutMs}ms`,
+              ...(event.type === "JOB_TIMEOUT" ? { errorCode: "TIMEOUT" } : {}),
+            })
+            .catch(reportError);
+        }
+        executive.enqueueEvent(sessionId, event);
+      },
+      onJobsChanged: publishJobs,
+    });
+
+    // 向后兼容 WorkerPool 视图：全部映射到 BackgroundJobRegistry。
     const workers: WorkerPool = {
       submit: (input: SubmitActionInput) => {
         sessions.ensure(input.sessionId);
-        innerWorkers.submit(input);
-        publishWorkers(input.sessionId);
+        void jobs
+          .startCapabilityJob({
+            sessionId: input.sessionId,
+            capability: input.capId,
+            toolName: input.toolName,
+            args: input.args,
+          })
+          .catch(reportError);
       },
       cancel: async (actionId: string, reason: string) => {
-        await innerWorkers.cancel(actionId, reason);
-        for (const session of sessions.list()) publishWorkers(session.sessionId);
+        await jobs.cancelJob(actionId, reason);
       },
-      isCancelled: (actionId) => innerWorkers.isCancelled(actionId),
-      listActiveActions: (sessionId) => innerWorkers.listActiveActions(sessionId),
+      isCancelled: (actionId: string) => jobs.getJob(actionId)?.status === "cancelled",
+      listActiveActions: (sessionId: string) =>
+        jobs.listActiveJobs(sessionId).map((job) => ({
+          actionId: job.jobId,
+          capId: job.capability,
+        })),
     };
 
-    const orchestrator = new DefaultSlowOrchestrator(llm, registry, workers);
-    const gateway = new WebChannelGateway({
+    const webChannel = new WebChannelGateway({
       bus,
       telemetry,
       prefetchBudgetMs: PREFETCH_BUDGET_MS,
@@ -476,94 +380,38 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       disableReasoning,
     });
 
-    // 将真实决策门产出的姿态（DIRECT / BRIDGE / HOLD）实时推送为 `type: "stance"` SSE 事件，
-    // 供 Inspector 的 StanceFrame 与 Bot 气泡下方 MicroLabels 展示。
-    const postureByTurn = new Map<string, Posture>();
-    const resolveEtaTier = (capId: string): InflightActionRef["etaTier"] => {
-      try {
-        return registry.getSpec(capId).latencyTier;
-      } catch {
-        return "MEDIUM";
+    const inFlightSidecarCommits = new Set<Promise<void>>();
+    pluginsScope.onDispose("drain-sidecar-commits", async () => {
+      while (inFlightSidecarCommits.size > 0) {
+        await Promise.all([...inFlightSidecarCommits]);
       }
-    };
-    const handleTurnDecision = (observation: TurnDecisionObservation): void => {
-      const key = `${observation.sessionId}\u0000${observation.turnId}`;
-      const stateVersion = latestStateVersionBySession.get(observation.sessionId) ?? 0;
-      const stance = projectDecisionToStanceFrame(
-        observation,
-        stateVersion,
-        postureByTurn.get(key),
-        resolveEtaTier,
-      );
-      if (stance === null) return;
-      if (postureByTurn.size >= 128) {
-        const oldest = postureByTurn.keys().next().value;
-        if (oldest !== undefined) postureByTurn.delete(oldest);
-      }
-      postureByTurn.set(key, stance.posture);
-      bus.publish(observation.sessionId, {
-        type: "stance",
-        sessionId: observation.sessionId,
-        stance,
-      });
-    };
-
-    let gate: DefaultSpeechRunner;
-    const sink: KernelEventSink = {
-      onSpeechDirective: (request) => gate.startDirective(request),
-      onSpeechCancel: (sessionId, turnId, reason) =>
-        gate.cancelDirective(sessionId, turnId, reason),
-      onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
-    };
-    const kernel = new DefaultSilentKernel({
-      eventLog,
-      mindStates,
-      registry,
-      orchestrator,
-      egressStream: gatewayRuntime.egressStream,
-      decisionGate: new DefaultTurnDecisionGate(llm, {
-        onFallback: (error) => {
-          const trace = getCurrentTurnTrace();
-          if (trace === undefined) {
-            reportError(error);
-            return;
-          }
-          publishTurnError({
-            sessionId: trace.sessionId,
-            turnId: trace.turnId,
-            stage: "step0",
-            error,
-          });
-        },
-      }),
-      onTurnDecision: handleTurnDecision,
-      sink,
-      parentScope: sessionsScope,
-      prefetchTimeoutMs: PREFETCH_BUDGET_MS,
-      onBackgroundError: reportError,
-    });
-    const liveBridge = createGatewayLiveBridge({
-      runtime: gatewayRuntime,
-      eventLog,
-      kernel,
-      telemetry,
-      touchSession: (sessionId) => sessions.touch(sessionId),
     });
 
-    const gateOptions: WithParentScope<DefaultSpeechGateOptions> = {
-      gateway,
+    // 先声明桥接对象，随后在 executive 实例化后完整就位。
+    let liveBridge!: ReturnType<typeof createGatewayLiveBridge>;
+
+    const speechQueue = new DecoupledSpeechQueue({
+      gateway: webChannel,
       talker,
-      recentTurns: liveBridge.compileRecentTurns,
-      onBotSpoke: liveBridge.commitBotSpoke,
+      recentTurns: (sessionId) => liveBridge.compileRecentTurns(sessionId),
+      onBotSpoke: (delivery) => liveBridge.commitBotSpoke(delivery),
+      onDiscardPlaceholder: ({ sessionId, turnId, utteranceId, reason }) => {
+        bus.publish(sessionId, {
+          type: "utterance.discard",
+          sessionId,
+          turnId,
+          utteranceId,
+          reason,
+        });
+      },
       onTurnFailure: async (failure) => {
-        const quarantinedNodeIds =
-          (await kernel.handleTurnFailure?.({
-            sessionId: failure.sessionId,
-            turnId: failure.turnId,
-            code: failure.code,
-            retryable: failure.retryable,
-            userHint: failure.userHint,
-          })) ?? [];
+        const outcome = await gatewayRuntime.gateway.recordTurnFailure({
+          sessionId: failure.sessionId,
+          turnId: failure.turnId,
+          code: failure.code,
+          retryable: failure.retryable,
+          userHint: failure.userHint,
+        });
         bus.publish(failure.sessionId, {
           type: "failure.notice",
           sessionId: failure.sessionId,
@@ -572,9 +420,9 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
             turnId: failure.turnId,
             retryable: failure.retryable,
             userHint: failure.userHint,
-            ...(quarantinedNodeIds.length === 0
+            ...(outcome.quarantinedNodeIds.length === 0
               ? {}
-              : { quarantinedNodeIds: [...quarantinedNodeIds] }),
+              : { quarantinedNodeIds: [...outcome.quarantinedNodeIds] }),
           },
         });
       },
@@ -592,8 +440,239 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
         });
       },
       parentScope: speechScope,
-    };
-    gate = new DefaultSpeechRunner(gateOptions);
+    });
+
+    executive = new FreehandExecutiveLoop({
+      llmClient: llm,
+      parentScope: sessionsScope,
+      epochController,
+      jobBridge: jobs,
+      config: {
+        profile: "slow_planner",
+        disableReasoning: options.executiveDisableReasoning ?? false,
+        dataDirectory: options.dataDirectory,
+      },
+      listAvailableCapabilities: () =>
+        registry.listRouterCards().map((card) => {
+          let tools: readonly string[] = [];
+          try {
+            tools = registry.getSpec(card.capId).transport.allowedTools;
+          } catch {
+            tools = [];
+          }
+          return {
+            capId: card.capId,
+            domain: card.domain,
+            summary: card.summaryForRouter,
+            tools,
+          };
+        }),
+      memoryBridge: {
+        search: async ({ sessionId, query, topK, signal }) => {
+          const payload = await memory.coldStore.recall({
+            sessionId,
+            query,
+            ...(topK === undefined ? {} : { topK }),
+            ...(signal === undefined ? {} : { signal }),
+          });
+          memory.recordExplicitRecall(sessionId, payload);
+          return {
+            mode: payload.mode,
+            nodes: payload.nodes.map((node) => ({
+              nodeId: node.nodeId,
+              content: node.content,
+              evidenceQuote: node.evidenceQuote,
+              ...(node.eventTime === undefined ? {} : { eventTime: node.eventTime }),
+              createdAt: node.createdAt,
+              annotations: node.annotations.map((ann) => ({
+                note: ann.note,
+                createdAt: ann.createdAt,
+              })),
+            })),
+          };
+        },
+        readChapter: async ({ sessionId, chapterIndex }) => {
+          const chapters = memory.canvasManager.listChapters(sessionId);
+          return chapters.find((ch) => ch.chapterIndex === chapterIndex) ?? null;
+        },
+        getEpochHeaderContext: async (sessionId) => {
+          const projection = memory.getSessionProjection(sessionId);
+          const archivedChapters = memory.canvasManager.listChapters(sessionId);
+          return {
+            priorityDirectives: projection.priorityDirectives,
+            ...(projection.workingCanvas === undefined
+              ? {}
+              : { workingCanvas: projection.workingCanvas }),
+            archivedChapters,
+          };
+        },
+      },
+      talkerBridge: {
+        speak: async (directive, signal) => {
+          const mindState = await mindStates.get(directive.sessionId);
+          // 同步最新画布、Priority 规则与覆写式情绪槽位（绝不写入 recalledMemories 刷屏）。
+          const projection = memory.getSessionProjection(directive.sessionId);
+          const currentEmotion = emotionSidecar.getState(directive.sessionId);
+          const enrichedMindState: MindState = {
+            ...mindState,
+            priorityDirectives: projection.priorityDirectives,
+            ...(projection.workingCanvas === undefined
+              ? {}
+              : { workingCanvas: projection.workingCanvas }),
+            pragmaticTelemetry: projection.pragmaticTelemetry,
+            emotionalState: {
+              ...mindState.emotionalState,
+              emotion: currentEmotion,
+            },
+          };
+          const result = await speechQueue.speak({
+            sessionId: directive.sessionId,
+            turnId: directive.turnId,
+            directive: {
+              intent: directive.intent,
+              facts: directive.facts,
+              ...(directive.tone === undefined ? {} : { tone: directive.tone }),
+              ...(directive.replyTo === undefined ? {} : { replyTo: directive.replyTo }),
+            },
+            mindState: enrichedMindState,
+            ...(directive.artifactUrls === undefined ? {} : { artifactUrls: directive.artifactUrls }),
+            ...(signal === undefined ? {} : { signal }),
+          });
+          return result;
+        },
+      },
+      interactionBridge: {
+        requestInteraction: async (spec) => {
+          const ttlMs = spec.ttlMs ?? 120_000;
+          const { record } = gatewayRuntime.interactions.requestInteraction({
+            sessionId: spec.sessionId,
+            turnId: spec.turnId,
+            kind: spec.kind,
+            title: spec.title,
+            prompt: spec.prompt,
+            ...(spec.options === undefined ? {} : { options: spec.options }),
+            ...(spec.schema === undefined ? {} : { schema: spec.schema }),
+            expiresAt: Date.now() + ttlMs,
+            onResolved: (resolvedRecord, response) => {
+              executive.enqueueEvent(resolvedRecord.sessionId, {
+                type: "INTERACTION_RESOLVED",
+                interactionId: resolvedRecord.interactionId,
+                turnId: resolvedRecord.turnId,
+                status: "resolved",
+                response,
+              });
+            },
+          });
+          bus.publish(spec.sessionId, {
+            type: "interaction.requested",
+            sessionId: spec.sessionId,
+            turnId: spec.turnId,
+            interaction: record,
+          });
+          return { interactionId: record.interactionId };
+        },
+      },
+      onEpochConsolidate: async (input) => {
+        const task = (async (): Promise<boolean> => {
+          const result = await forkConsolidator.consolidate({
+            sessionId: input.sessionId,
+            stablePrefix: input.stablePrefix,
+            triggerSeq: input.triggerSeq,
+            triggerReason: input.triggerReason,
+            ...(input.signal === undefined ? {} : { signal: input.signal }),
+          });
+          if (result.ok) {
+            const projection = memory.getSessionProjection(input.sessionId);
+            await mindStates.update(input.sessionId, (current) => ({
+              ...current,
+              priorityDirectives: projection.priorityDirectives,
+              ...(projection.workingCanvas === undefined
+                ? {}
+                : { workingCanvas: projection.workingCanvas }),
+              pragmaticTelemetry: projection.pragmaticTelemetry,
+            }));
+          }
+          return result.ok;
+        })();
+        const tracked = task.then(
+          () => undefined,
+          () => undefined,
+        );
+        inFlightSidecarCommits.add(tracked);
+        void tracked.finally(() => inFlightSidecarCommits.delete(tracked));
+        return await task;
+      },
+      onTurnCommitted: ({ sessionId, userText, spokenText }) => {
+        // 仅以覆写式单槽位更新情绪状态并同步记忆画布投影；绝不往 recalledMemories 追加 `情绪=calm` 快照。
+        const commit = (async () => {
+          const emotionPatch = await emotionSidecar.onTurnCommitted({
+            sessionId,
+            userText,
+            actualBotSpokenText: spokenText,
+          });
+          const emotionSlot = isRecord(emotionPatch["emotionalState"])
+            ? emotionPatch["emotionalState"]["emotion"]
+            : emotionSidecar.getState(sessionId);
+          const projection = memory.getSessionProjection(sessionId);
+          await mindStates.update(sessionId, (current) => ({
+            ...current,
+            priorityDirectives: projection.priorityDirectives,
+            ...(projection.workingCanvas === undefined
+              ? {}
+              : { workingCanvas: projection.workingCanvas }),
+            pragmaticTelemetry: projection.pragmaticTelemetry,
+            emotionalState: {
+              ...current.emotionalState,
+              emotion: emotionSlot,
+            },
+          }));
+        })();
+        const tracked = commit.then(
+          () => undefined,
+          () => undefined,
+        );
+        inFlightSidecarCommits.add(tracked);
+        void tracked.finally(() => inFlightSidecarCommits.delete(tracked));
+        return commit;
+      },
+      onProgress: (progress) => {
+        bus.publish(progress.sessionId, {
+          type: "executive.progress",
+          sessionId: progress.sessionId,
+          progress,
+        });
+      },
+      onStateChange: (state) => {
+        bus.publish(state.sessionId, {
+          type: "executive.state",
+          sessionId: state.sessionId,
+          state,
+        });
+      },
+      onError: (error, context) => {
+        if (context.turnId === undefined) {
+          reportError(error);
+          return;
+        }
+        publishTurnError({
+          sessionId: context.sessionId,
+          turnId: context.turnId,
+          stage: "executive",
+          error,
+        });
+      },
+    });
+
+    liveBridge = createGatewayLiveBridge({
+      runtime: gatewayRuntime,
+      eventLog,
+      executive,
+      onUserFollowUp: async (sessionId) => {
+        await speechQueue.notifyUserFollowUp(sessionId);
+      },
+      telemetry,
+      touchSession: (sessionId) => sessions.touch(sessionId),
+    });
 
     const ingress = new WebIngress({
       ...(options.defaultCoalesceMs === undefined
@@ -612,9 +691,9 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       },
     });
 
-    // 活跃会话的冷场心跳：驱动 SpeechGate 的 IDLE_PUSH / Spark 破冰路径。
-    // 只遍历有 SSE 订阅或近期活跃的会话，避免为早已离开的会话反复读状态。
-    // rootScope.signal 是闸栏：停机一旦开始就不再发起新的读库与表达。
+    // 活跃会话冷场心跳：若有待推送的 IDLE_PUSH Spark 且冷场超过阈值，投递 SCHEDULED_TICK 唤醒主循环。
+    const pushedIdleSparks = new Set<string>();
+    const idleThresholdMs = options.idlePushThresholdMs ?? 15_000;
     const inFlightTicks = new Set<Promise<void>>();
     const runIdleTickOnce = async (): Promise<void> => {
       if (rootScope.signal.aborted) return;
@@ -625,9 +704,27 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
         if (idleMs > ACTIVE_SESSION_WINDOW_MS && bus.subscriberCount(session.sessionId) === 0) {
           continue;
         }
+        if (idleMs < idleThresholdMs) continue;
         const state: MindState = await mindStates.get(session.sessionId);
         if (rootScope.signal.aborted) return;
-        await gate.onIdleTick(session.sessionId, idleMs, state);
+        const pendingIdleSpark = state.pendingSparks.find(
+          (spark) => spark.urgency === "IDLE_PUSH" && !pushedIdleSparks.has(spark.sparkId),
+        );
+        if (pendingIdleSpark !== undefined) {
+          pushedIdleSparks.add(pendingIdleSpark.sparkId);
+          executive.enqueueEvent(session.sessionId, {
+            type: "SCHEDULED_TICK",
+            triggerId: `idle:${pendingIdleSpark.sparkId}`,
+            source: pendingIdleSpark.capId,
+            payload: {
+              sparkId: pendingIdleSpark.sparkId,
+              summary: pendingIdleSpark.summary,
+              ...(pendingIdleSpark.artifactUrl === undefined
+                ? {}
+                : { artifactUrl: pendingIdleSpark.artifactUrl }),
+            },
+          });
+        }
       }
     };
     const runIdleTick = async (): Promise<void> => {
@@ -639,7 +736,6 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
         inFlightTicks.delete(running);
       }
     };
-    // ③ 后台驱动循环最后登记：interval 由作用域销毁时自动清除。
     const idleIntervalMs = options.idleTickIntervalMs ?? DEFAULT_IDLE_TICK_MS;
     if (idleIntervalMs > 0) {
       rootScope.setInterval(
@@ -648,15 +744,40 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
         idleIntervalMs,
       );
     }
-    // 登记在 interval 之后 → LIFO 下最先执行：等在途 tick 落定，
-    // 避免它们在 SQLite 关闭后继续写入。
     rootScope.onDispose("drain-idle-ticks", async () => {
       while (inFlightTicks.size > 0) await Promise.all([...inFlightTicks]);
     });
 
+    const runtimeHealth = (): RuntimeHealthSummary => {
+      const embeddingStatus: EmbeddingStatus =
+        llm.isEmbeddingConfigured?.() === true ? "configured" : "literal_fallback";
+      const degradedReasons: string[] = [];
+      if (embeddingStatus === "literal_fallback") {
+        degradedReasons.push("embedding:literal_fallback");
+      }
+      const capStatus = registry.status();
+      for (const item of capStatus.items) {
+        if (item.enabled && item.state === "DEGRADED") {
+          degradedReasons.push(`capability:${item.capId}:DEGRADED`);
+        }
+      }
+      for (const ext of gatewayRuntime.extensions.snapshots()) {
+        if (ext.state === "OPEN" || ext.state === "ROLLBACK") {
+          degradedReasons.push(`extension:${ext.extensionId}:${ext.state}`);
+        }
+      }
+      if (llm.status().reloadError !== null) {
+        degradedReasons.push("llm:reload_error");
+      }
+      return {
+        embeddingStatus,
+        runtimeState: degradedReasons.length === 0 ? "HEALTHY" : "DEGRADED_RUNTIME",
+        degradedReasons,
+      };
+    };
+
     const close = async (): Promise<void> => {
       const report = await rootScope.dispose("shutdown");
-      // 单项失败已在 onCleanupError 里逐条上报；这里只留一句摘要便于发现。
       if (report.errors.length > 0) {
         reportError(
           new Error(`[scope:${report.scopeName}] 停机释放有 ${report.errors.length} 项失败或超时`),
@@ -665,8 +786,10 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
     };
 
     return {
-      kernel,
-      gate,
+      executive,
+      jobs,
+      speechQueue,
+      epochController,
       bus,
       sessions,
       llm,
@@ -684,9 +807,11 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       extensions: gatewayRuntime.extensions,
       extensionsDebugSnapshot: gatewayRuntime.debugSnapshot,
       submitGatewayTurn: liveBridge.submitGatewayTurn,
+      bargeIn: (sessionId, actualSpokenText) => speechQueue.bargeIn(sessionId, actualSpokenText),
       listCharacterCards: gatewayRuntime.listCharacterCards,
       activateCharacterCard: gatewayRuntime.activateCharacterCard,
       capabilitiesStatus: () => registry.status(),
+      runtimeHealth,
       reloadCapabilities: async () => {
         const outcome = await registry.reloadFromYaml(capabilitiesPath);
         return outcome.ok
@@ -697,7 +822,6 @@ export async function createWebBot(options: WebBotOptions): Promise<WebBot> {
       close,
     };
   } catch (error) {
-    // 半成品组合根不能留下常驻连接、文件监听与数据库句柄。
     await rootScope.dispose("bootstrap failed");
     throw error;
   }

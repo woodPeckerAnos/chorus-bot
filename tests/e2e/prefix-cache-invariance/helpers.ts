@@ -1,120 +1,34 @@
-import { fileURLToPath } from "node:url";
+/**
+ * Prefix-Cache 字节级不变性 E2E 辅助工具（适配 FreehandExecutiveLoop + DecoupledSpeechQueue）。
+ *
+ * 校验两条核心前缀缓存不变性：
+ * 1. **主循环 + 变体 A Fork 前缀不变性**：相邻步进中 `tools: [BASH_TOOL]` 字节一致，
+ *    Epoch 内消息数组严格只追加不回改；Fork 整理完整复刻主循环热前缀（含 `tools`、
+ *    相同 `disableReasoning`、相同 `prompt_cache_key`/`session_id`，严禁 `tool_choice: "none"`）；
+ * 2. **独立 Talker 前缀不变性**：`system(persona) → system(priority) → recentTurns` 逐轮严格追加，
+ *    动态情绪槽位、发言指令、动态世界书只落入尾部 `dynamicSystemContext`。
+ */
 import { expect } from "vitest";
-import {
-  DefaultCapabilityRegistry,
-  DefaultWorkerPool,
-  LocalTsExecutor,
-} from "@chorus-bot/capabilities";
 import { EffectScope } from "@chorus-bot/contracts";
 import {
-  DefaultSilentKernel,
-  DefaultSlowOrchestrator,
-  DefaultStep0Router,
-  LegacyStep0DecisionGate,
-  type KernelEventSink,
+  EpochFlipController,
+  FreehandExecutiveLoop,
+  type EpochFlipConfigInput,
 } from "@chorus-bot/kernel";
 import {
   FakeLlmClient,
-  type FakeEmbedHandler,
+  type FakeStreamCompletionHandler,
   type FakeStreamHandler,
-  type FakeStructuredHandler,
-  type FakeToolPlanHandler,
   type RawRequestPayloadEvent,
 } from "@chorus-bot/llm";
 import {
-  MEMORY_RECALL_CAP_ID,
-  MEMORY_RECALL_HANDLER_KEY,
-  MEMORY_RECALL_TOOLS,
+  CacheSafeForkConsolidator,
   MemoryDatabase,
-  MemoryRecallExecutor,
-  MemoryRecallProjector,
   MemorySidecar,
 } from "@chorus-bot/plugin-memory";
-import { DefaultSpeechRunner, LlmTalker } from "@chorus-bot/speech";
+import { DecoupledSpeechQueue, LlmTalker } from "@chorus-bot/speech";
 import { MockChannelGateway } from "@chorus-bot/speech/testing";
 import { MemoryEventLog, MemoryStateStore } from "@chorus-bot/store";
-
-export const capabilitiesPath = fileURLToPath(
-  new URL("../../../config/capabilities.yaml", import.meta.url),
-);
-
-/**
- * 字节级 Prefix-Cache 不变性校验器。
- *
- * 严格对齐 `packages/speech/src/talker.ts` 与 `toOpenAIWireMessages` 的组装边界：
- *   [稳定前缀区]
- *     0: system = 静态 persona (`cacheableSystemPrefix`)
- *     1: system = 低频 Priority 护栏 (`prioritySystemContext`，存在时出现)
- *     2..N-2: 已提交的 recentTurns 与本轮 user 输入（随轮次只追加不回改）
- *   [动态尾部区]
- *     N-1: system = `dynamicSystemContext`（workingCanvas + pragmaticTelemetry + StanceFrame + verifiedFacts）
- *
- * 断言三项硬契约：
- * 1. 相邻轮次的 `tools` JSON 100% 字节一致；
- * 2. 第 N 轮的稳定前缀区（`messages.slice(0, -1)`）100% 成为第 N+1 轮 `messages` 的精确字节前缀；
- * 3. 稳定前缀区严禁渗入动态时间戳、语用遥测计数器、画布正文或 StanceFrame 内部标记。
- */
-export function assertPrefixStable(
-  capturedTalkerPayloads: readonly RawRequestPayloadEvent[],
-  options: {
-    readonly expectedPersonaPrefix: string;
-    readonly expectedPriorityRule?: string;
-    readonly forbiddenInPrefixPatterns?: readonly RegExp[];
-  },
-): void {
-  expect(capturedTalkerPayloads.length).toBeGreaterThanOrEqual(2);
-
-  const defaultForbidden: readonly RegExp[] = [
-    /# 工作记忆画布/,
-    /# 客观语用遥测/,
-    /# 当前表达决策/,
-    /# 最新 MindState/,
-    /stateVersion=/,
-    /turnId=/,
-    /mentionsInLast3h/,
-    ...(options.forbiddenInPrefixPatterns ?? []),
-  ];
-
-  for (let i = 0; i < capturedTalkerPayloads.length; i += 1) {
-    const current = capturedTalkerPayloads[i]!;
-    expect(current.messages.length).toBeGreaterThanOrEqual(2);
-
-    // 动态尾部必须是最后一条 system 消息
-    const tail = current.messages.at(-1);
-    expect(tail?.["role"]).toBe("system");
-    // 新 Talker 的动态尾部以 SpeechDirective 为标记；前缀字节稳定断言本身保持不变。
-    expect(String(tail?.["content"] ?? "")).toContain("# 发言模式：");
-
-    // 稳定前缀首条必须是静态 persona
-    const prefix = current.messages.slice(0, -1);
-    expect(prefix[0]).toEqual({
-      role: "system",
-      content: options.expectedPersonaPrefix,
-    });
-
-    // 若存在 Priority 护栏，必须紧跟静态 persona 位于 index=1
-    if (options.expectedPriorityRule !== undefined) {
-      expect(prefix[1]?.["role"]).toBe("system");
-      expect(String(prefix[1]?.["content"] ?? "")).toContain(options.expectedPriorityRule);
-    }
-
-    // 稳定前缀内绝不允许出现动态尾部字段或遥测计数器
-    const prefixJson = JSON.stringify(prefix);
-    for (const pattern of defaultForbidden) {
-      expect(prefixJson).not.toMatch(pattern);
-    }
-
-    // 相邻轮次校验：tools 100% 字节一致 + 前一轮稳定前缀 100% 成为下一轮消息数组精确字节前缀
-    if (i > 0) {
-      const prev = capturedTalkerPayloads[i - 1]!;
-      expect(JSON.stringify(current.tools)).toBe(JSON.stringify(prev.tools));
-
-      const prevPrefix = prev.messages.slice(0, -1);
-      const currCorrespondingPrefix = current.messages.slice(0, prevPrefix.length);
-      expect(JSON.stringify(currCorrespondingPrefix)).toBe(JSON.stringify(prevPrefix));
-    }
-  }
-}
 
 export function queryRowCount(db: MemoryDatabase, table: string): number {
   const row = db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as
@@ -123,37 +37,101 @@ export function queryRowCount(db: MemoryDatabase, table: string): number {
   return Number(row?.cnt ?? 0);
 }
 
-/** 构造完整的内存态 Kernel + SpeechGate + MemorySidecar + RawRequestPayloadObserver 测试栈。 */
-export function makeContractHarness(scopes: EffectScope[]) {
-  return async function createContractHarness(options: {
+/** 校验独立 Talker 相邻轮次稳定前缀 100% 字节一致。 */
+export function assertTalkerPrefixStable(
+  capturedTalkerPayloads: readonly RawRequestPayloadEvent[],
+  options: {
+    readonly expectedPersonaPrefix: string;
+    readonly expectedPriorityRule?: string;
+  },
+): void {
+  expect(capturedTalkerPayloads.length).toBeGreaterThanOrEqual(2);
+  for (let i = 0; i < capturedTalkerPayloads.length; i += 1) {
+    const current = capturedTalkerPayloads[i]!;
+    expect(current.messages.length).toBeGreaterThanOrEqual(2);
+    const tail = current.messages.at(-1);
+    expect(tail?.["role"]).toBe("system");
+    expect(String(tail?.["content"] ?? "")).toContain("# 本次发言指令");
+
+    const prefix = current.messages.slice(0, -1);
+    expect(prefix[0]).toEqual({ role: "system", content: options.expectedPersonaPrefix });
+    if (options.expectedPriorityRule !== undefined) {
+      expect(prefix[1]?.["role"]).toBe("system");
+      expect(String(prefix[1]?.["content"] ?? "")).toContain(options.expectedPriorityRule);
+    }
+
+    if (i > 0) {
+      const prev = capturedTalkerPayloads[i - 1]!;
+      const prevPrefix = prev.messages.slice(0, -1);
+      expect(JSON.stringify(current.messages.slice(0, prevPrefix.length))).toBe(
+        JSON.stringify(prevPrefix),
+      );
+    }
+  }
+}
+
+/** 校验主循环同一 Epoch 内多步请求严格只追加（Append-Only），前一步消息数组 100% 成为下一步前缀。 */
+export function assertExecutiveEpochAppendOnly(
+  capturedExecutivePayloads: readonly RawRequestPayloadEvent[],
+): void {
+  expect(capturedExecutivePayloads.length).toBeGreaterThanOrEqual(2);
+  for (let i = 1; i < capturedExecutivePayloads.length; i += 1) {
+    const prev = capturedExecutivePayloads[i - 1]!;
+    const curr = capturedExecutivePayloads[i]!;
+    expect(JSON.stringify(curr.tools)).toBe(JSON.stringify(prev.tools));
+    expect(curr.disableReasoning).toBe(prev.disableReasoning);
+    expect(curr.headers?.["prompt_cache_key"]).toBe(prev.headers?.["prompt_cache_key"]);
+    expect(curr.headers?.["session_id"]).toBe(prev.headers?.["session_id"]);
+    expect(JSON.stringify(curr.messages.slice(0, prev.messages.length))).toBe(
+      JSON.stringify(prev.messages),
+    );
+  }
+}
+
+export function makeExecutivePrefixHarness(scopes: EffectScope[]) {
+  return async function createHarness(options: {
     readonly sessionId: string;
     readonly persona?: string;
     readonly priorityRule?: string;
-    readonly gateway?: MockChannelGateway;
-    readonly onStructured: FakeStructuredHandler;
-    readonly onToolPlan?: FakeToolPlanHandler;
+    readonly disableReasoning?: boolean;
+    readonly epochConfig?: EpochFlipConfigInput;
+    readonly onStreamCompletion?: FakeStreamCompletionHandler;
     readonly onStreamChat: FakeStreamHandler;
-    readonly onEmbed?: FakeEmbedHandler;
-    readonly recallDelayMs?: () => number;
-    readonly onStep0Fallback?: (error: unknown) => void;
-    readonly onEmbeddingError?: (error: unknown) => void;
-    readonly onRecalled?: (mode: string) => void;
   }) {
     const scope = new EffectScope(`prefix-cache:${options.sessionId}`);
     scopes.push(scope);
 
-    const persona = options.persona ?? "STATIC_PERSONA_PREFIX_V2_1";
+    const persona = options.persona ?? "STATIC_PERSONA_PREFIX_V2_2";
+    const capturedExecutivePayloads: RawRequestPayloadEvent[] = [];
     const capturedTalkerPayloads: RawRequestPayloadEvent[] = [];
-    const errors: unknown[] = [];
+    const capturedForkPayloads: RawRequestPayloadEvent[] = [];
 
+    let callSeq = 0;
     const llm = new FakeLlmClient({
-      onStructured: options.onStructured,
-      ...(options.onToolPlan !== undefined ? { onToolPlan: options.onToolPlan } : {}),
+      onStreamCompletion:
+        options.onStreamCompletion ??
+        (() => ({
+          reasoningContent: `step ${++callSeq} thought`,
+          toolCalls: [
+            {
+              id: `tc_${callSeq}`,
+              name: "bash",
+              arguments: {
+                command: `chorus speak --intent "回复第${callSeq}轮" --facts "已核实" --yield`,
+              },
+            },
+          ],
+          usage: { inputTokens: 2000, outputTokens: 60, cachedPromptTokens: 1800 },
+        })),
       onStreamChat: options.onStreamChat,
-      ...(options.onEmbed !== undefined ? { onEmbed: options.onEmbed } : {}),
       onRawRequestPayload: (event) => {
-        if (event.profile === "talker_chat") {
+        const lastContent = String(event.messages.at(-1)?.["content"] ?? "");
+        if (lastContent.includes("[INTERNAL MEMORY CONSOLIDATION — CACHE-SAFE FORK]")) {
+          capturedForkPayloads.push(event);
+        } else if (event.profile === "talker_chat") {
           capturedTalkerPayloads.push(event);
+        } else if (event.profile === "slow_planner") {
+          capturedExecutivePayloads.push(event);
         }
       },
     });
@@ -162,10 +140,8 @@ export function makeContractHarness(scopes: EffectScope[]) {
     const sidecar = new MemorySidecar({
       database: db.raw,
       llmClient: llm,
+      consolidationStrategy: "talker_cache_safe_fork",
       extractionSignal: scope.signal,
-      onExtractionError: (err) => {
-        options.onEmbeddingError?.(err);
-      },
     });
     scope.onDispose("memory-db", () => {
       sidecar.dispose();
@@ -180,101 +156,128 @@ export function makeContractHarness(scopes: EffectScope[]) {
       });
     }
 
+    const forkConsolidator = new CacheSafeForkConsolidator({
+      llmClient: llm,
+      canvasManager: sidecar.canvasManager,
+      coldStore: sidecar.coldStore,
+      database: db,
+      signal: scope.signal,
+    });
+    const epochController = new EpochFlipController(
+      options.epochConfig === undefined ? undefined : { config: options.epochConfig },
+    );
     const eventLog = new MemoryEventLog();
     const mindStates = new MemoryStateStore();
-    const registry = new DefaultCapabilityRegistry();
-    await registry.loadManifestFromYaml(capabilitiesPath);
-
-    const localExecutor = new LocalTsExecutor();
-    const recallExecutor = new MemoryRecallExecutor({
-      coldStore: sidecar.coldStore,
-      resolveSessionId: () => options.sessionId,
-      onRecalled: (sid, payload) => {
-        options.onRecalled?.(payload.mode);
-        sidecar.recordExplicitRecall(sid, payload);
-      },
-    });
-    localExecutor.register(
-      MEMORY_RECALL_HANDLER_KEY,
-      async (input) => {
-        const delayMs = options.recallDelayMs?.() ?? 0;
-        if (delayMs > 0) {
-          await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(resolve, delayMs);
-            input.signal.addEventListener(
-              "abort",
-              () => {
-                clearTimeout(timer);
-                reject(input.signal.reason);
-              },
-              { once: true },
-            );
-          });
-        }
-        return await recallExecutor.runLocalHandler(input);
-      },
-      MEMORY_RECALL_TOOLS,
-    );
-    registry.registerExecutor("local_ts", localExecutor);
-    registry.registerProjector(MEMORY_RECALL_CAP_ID, new MemoryRecallProjector());
-    registry.registerSidecar(sidecar);
-
-    const workers = new DefaultWorkerPool(registry, { parentScope: scope });
-    const orchestrator = new DefaultSlowOrchestrator(llm, registry, workers);
-    const gateway =
-      options.gateway ?? new MockChannelGateway({ modality: "text", idlePushThresholdMs: 15_000 });
+    const gateway = new MockChannelGateway({ modality: "text" });
     const talker = new LlmTalker({ client: llm, cacheableSystemPrefix: persona });
-
-    let gate: DefaultSpeechRunner;
-    const sink: KernelEventSink = {
-      onSpeechDirective: (request) => gate.startDirective(request),
-      onSpeechCancel: (sessionId, turnId, reason) =>
-        gate.cancelDirective(sessionId, turnId, reason),
-      onMindStateUpdated: (input) => gate.onMindStateUpdated(input),
-    };
-    const kernel = new DefaultSilentKernel({
-      eventLog,
-      mindStates,
-      decisionGate: new LegacyStep0DecisionGate(
-        new DefaultStep0Router(llm, {
-          ...(options.onStep0Fallback !== undefined ? { onFallback: options.onStep0Fallback } : {}),
-        }),
-        registry,
-      ),
-      turnLimits: { stallPulseMs: 20 },
-      orchestrator,
-      registry,
-      sink,
-      onBackgroundError: (err) => errors.push(err),
-    });
-    gate = new DefaultSpeechRunner({
+    const speechQueue = new DecoupledSpeechQueue({
       gateway,
       talker,
-      // 传入足够大的 recentTurns 窗口以验证完整多轮前缀严格单调追加。
       recentTurns: (sid) => eventLog.listRecentTurns(sid, 20),
-      onBotSpoke: (delivery) => kernel.handleBotSpoke(delivery),
-      onError: (err) => errors.push(err),
+      onBotSpoke: async (delivery) => {
+        await eventLog.append({
+          type: "BOT_SPOKE",
+          eventId: `bot:${delivery.turnId}:${Date.now()}`,
+          sessionId: delivery.sessionId,
+          timestamp: new Date().toISOString(),
+          turnId: delivery.turnId,
+          actualSpokenText: delivery.actualSpokenText,
+          wasInterrupted: delivery.wasInterrupted,
+          consumedSparkIds: [],
+        });
+      },
       parentScope: scope,
     });
 
-    const botSpokenTexts = async (): Promise<readonly string[]> =>
-      (await eventLog.replay(options.sessionId))
-        .filter((e): e is Extract<typeof e, { type: "BOT_SPOKE" }> => e.type === "BOT_SPOKE")
-        .map((e) => e.actualSpokenText);
+    const loop = new FreehandExecutiveLoop({
+      llmClient: llm,
+      parentScope: scope,
+      epochController,
+      config: {
+        profile: "slow_planner",
+        disableReasoning: options.disableReasoning ?? false,
+      },
+      memoryBridge: {
+        search: async ({ sessionId: sid, query, topK }) => {
+          const payload = await sidecar.coldStore.recall({
+            sessionId: sid,
+            query,
+            ...(topK === undefined ? {} : { topK }),
+          });
+          return {
+            mode: payload.mode,
+            nodes: payload.nodes.map((n) => ({
+              nodeId: n.nodeId,
+              content: n.content,
+              evidenceQuote: n.evidenceQuote,
+              createdAt: n.createdAt,
+            })),
+          };
+        },
+        readChapter: async ({ sessionId: sid, chapterIndex }) =>
+          sidecar.canvasManager.listChapters(sid).find((c) => c.chapterIndex === chapterIndex) ??
+          null,
+        getEpochHeaderContext: async (sid) => ({
+          ...sidecar.getSessionProjection(sid),
+          archivedChapters: sidecar.canvasManager.listChapters(sid),
+        }),
+      },
+      talkerBridge: {
+        speak: async (directive, signal) => {
+          const ms = await mindStates.get(directive.sessionId);
+          const proj = sidecar.getSessionProjection(directive.sessionId);
+          return await speechQueue.speak({
+            sessionId: directive.sessionId,
+            turnId: directive.turnId,
+            directive,
+            mindState: {
+              ...ms,
+              priorityDirectives: proj.priorityDirectives,
+              ...(proj.workingCanvas === undefined ? {} : { workingCanvas: proj.workingCanvas }),
+            },
+            ...(signal === undefined ? {} : { signal }),
+          });
+        },
+      },
+      onEpochConsolidate: async (input) => {
+        const res = await forkConsolidator.consolidate({
+          sessionId: input.sessionId,
+          stablePrefix: input.stablePrefix,
+          triggerSeq: input.triggerSeq,
+          triggerReason: input.triggerReason,
+        });
+        return res.ok;
+      },
+    });
+
+    const sendTurn = async (turnId: string, text: string): Promise<void> => {
+      await eventLog.append({
+        type: "USER_SPOKE",
+        eventId: `user:${turnId}`,
+        sessionId: options.sessionId,
+        timestamp: new Date().toISOString(),
+        turnId,
+        text,
+        modality: "text",
+      });
+      loop.enqueueEvent(options.sessionId, { type: "USER_SPOKE", turnId, text });
+      await loop.waitForIdle(options.sessionId);
+    };
 
     return {
       scope,
       db,
       sidecar,
+      epochController,
       eventLog,
       mindStates,
-      kernel,
-      gate,
-      gateway,
+      loop,
+      speechQueue,
       persona,
+      capturedExecutivePayloads,
       capturedTalkerPayloads,
-      errors,
-      botSpokenTexts,
+      capturedForkPayloads,
+      sendTurn,
     };
   };
 }

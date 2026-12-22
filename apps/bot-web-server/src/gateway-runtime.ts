@@ -1,3 +1,14 @@
+/**
+ * Web 服务端 Ring 0 隔离 I/O 运行时与 Freehand 主循环对话桥接模块。
+ *
+ * 职责：
+ * 1. 组装 `EgressEventStream`、`InteractionManager`、`ExtensionSupervisor`、`Ring0Gateway` 与 `CharacterCardManager`；
+ * 2. 提供 `createGatewayLiveBridge`：
+ *    - 上行统一经 `Ring0Gateway.submitIngress`（幂等去重 + `hook.preprocess_input` + `ContextCompiler`）
+ *      后直接将结构化 `USER_SPOKE` 投递给 `FreehandExecutiveLoop` 的 `EventInbox`（零阻塞）；
+ *    - 下行完结经 `Ring0Gateway.commitSpeech`（`hook.render_egress` + `BOT_SPOKE` + `egress_events` + `web-ui` 游标推进）；
+ *    - 历史只读读取统一经 `ContextCompiler` 净视图供独立 `Talker` 消费。
+ */
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type {
@@ -9,14 +20,15 @@ import type {
   InputEnvelope,
 } from "@chorus-bot/contracts";
 import {
+  buildMediaTickets,
   EgressEventStream,
   ExtensionSupervisor,
   InteractionManager,
   Ring0Gateway,
   type CompiledContextView,
   type ExtensionProcessSpec,
+  type FreehandExecutiveLoop,
   type IngressSubmitOutcome,
-  type SilentKernel,
 } from "@chorus-bot/kernel";
 import type { BotSpokeDelivery, SpeechConversationTurn } from "@chorus-bot/speech";
 import {
@@ -26,13 +38,13 @@ import {
   type EventLogStore,
   type SqliteDatabase,
 } from "@chorus-bot/store";
+import type { GatewayTurnSubmitResult } from "./app-types.js";
 import {
   CharacterCardManager,
   type ActivateCharacterCardInput,
   type ActivateCharacterCardOutcome,
   type CharacterCardListResponse,
 } from "./card-manager.js";
-import type { GatewayTurnSubmitResult } from "./app-types.js";
 import type { StyleTelemetrySnapshot, TelemetryRecorder } from "./telemetry.js";
 
 /**
@@ -97,8 +109,7 @@ const WEB_UI_CONSUMER_ID = "web-ui";
 const DEFAULT_EXTENSION_PING_INTERVAL_MS = 15_000;
 
 /**
- * 从 ContextCompiler 产出的 LlmMessage[] 投影为内核/表达层共用的净历史视图与当前轮编译文本。
- * 保证 quarantined 毒丸墓碑、thread_log 只读边界、历史思维链剥离全部在实时链路生效。
+ * 从 ContextCompiler 产出的 LlmMessage[] 投影为净历史视图与当前轮编译文本。
  */
 export function extractCompiledTurnView(outcome: IngressSubmitOutcome): {
   readonly compiledUserText: string;
@@ -169,19 +180,17 @@ export function buildWebInputEnvelope(params: {
 }
 
 /**
- * 组合根与 Ring0Gateway 的实时对话主链路桥接：
- * 1. 上行统一走 `Ring0Gateway.submitIngress`（幂等去重 + `hook.preprocess_input` + `ContextCompiler`）；
- * 2. 实时历史读取统一走 `ContextCompiler` 净视图；
- * 3. 下行完结统一走 `Ring0Gateway.commitSpeech`（`hook.render_egress` + `egress_events` 落盘 + `web-ui` 游标推进）。
+ * 组合根与 Ring0Gateway + FreehandExecutiveLoop 的实时对话主链路桥接。
  */
 export function createGatewayLiveBridge(deps: {
   readonly runtime: WebGatewayRuntime;
   readonly eventLog: EventLogStore;
-  readonly kernel: SilentKernel;
+  readonly executive: FreehandExecutiveLoop;
+  readonly onUserFollowUp?: (sessionId: string) => Promise<void>;
   readonly telemetry?: TelemetryRecorder;
   readonly touchSession: (sessionId: string) => void;
 }) {
-  const { runtime, eventLog, kernel, telemetry, touchSession } = deps;
+  const { runtime, eventLog, executive, onUserFollowUp, telemetry, touchSession } = deps;
 
   const compileRecentTurns = async (
     sessionId: string,
@@ -198,29 +207,21 @@ export function createGatewayLiveBridge(deps: {
 
   const commitBotSpoke = async (delivery: BotSpokeDelivery): Promise<void> => {
     touchSession(delivery.sessionId);
-    const shouldCommitThroughGateway =
-      delivery.visibility !== "quarantined" &&
-      delivery.speechKind !== "ack" &&
-      delivery.actualSpokenText.trim().length > 0;
-    if (shouldCommitThroughGateway) {
-      const committed = await runtime.gateway.commitSpeech({
-        sessionId: delivery.sessionId,
-        turnId: delivery.turnId,
-        text: delivery.actualSpokenText,
-        capabilities: runtime.capabilities,
-        wasInterrupted: delivery.wasInterrupted,
-        ...(delivery.speechKind === undefined ? {} : { speechKind: delivery.speechKind }),
-        skipEventLogAppend: true,
-      });
-      runtime.ackWebConsumer(committed.event.seq);
-      await kernel.handleBotSpoke({
-        ...delivery,
-        actualSpokenText: committed.render.result.text,
-        skipEgressPublish: true,
-      });
+    if (
+      delivery.visibility === "quarantined" ||
+      delivery.actualSpokenText.trim().length === 0
+    ) {
       return;
     }
-    await kernel.handleBotSpoke(delivery);
+    const committed = await runtime.gateway.commitSpeech({
+      sessionId: delivery.sessionId,
+      turnId: delivery.turnId,
+      text: delivery.actualSpokenText,
+      capabilities: runtime.capabilities,
+      wasInterrupted: delivery.wasInterrupted,
+      ...(delivery.speechKind === undefined ? {} : { speechKind: delivery.speechKind }),
+    });
+    runtime.ackWebConsumer(committed.event.seq);
   };
 
   const submitGatewayTurn = async (params: {
@@ -258,23 +259,29 @@ export function createGatewayLiveBridge(deps: {
         fallbackUsed: outcome.preprocessFallbackUsed === true,
       });
     }
-    const { compiledUserText, compiledHistory } = extractCompiledTurnView(outcome);
-    const acceptance = await kernel.handleUserInput({
-      sessionId: outcome.envelope.sessionId,
+
+    // 若之前存在尚未吐出正文首字的占位气泡，静默回收之，绝不残留 No speech delivered 墓碑。
+    await onUserFollowUp?.(outcome.envelope.sessionId);
+
+    const { compiledUserText } = extractCompiledTurnView(outcome);
+    const mediaTickets = buildMediaTickets(outcome.envelope.parts);
+    const ambientNotes = outcome.compiledContext?.ambientNotes;
+
+    executive.enqueueEvent(outcome.envelope.sessionId, {
+      type: "USER_SPOKE",
       turnId: outcome.turnId,
-      userText: compiledUserText,
-      modality: "text",
-      inputEnvelope: outcome.envelope,
-      skipUserEventAppend: true,
-      precompiledHistory: compiledHistory,
-      ...(outcome.compiledContext !== undefined && outcome.compiledContext.ambientNotes.length > 0
-        ? { ambientNotes: outcome.compiledContext.ambientNotes }
-        : {}),
+      text: compiledUserText,
+      envelope: outcome.envelope,
+      compiledText: compiledUserText,
+      ...(mediaTickets.length > 0 ? { mediaTickets } : {}),
+      ...(ambientNotes !== undefined && ambientNotes.length > 0 ? { ambientNotes } : {}),
     });
+
+    const state = executive.getSessionState(outcome.envelope.sessionId);
     return {
       duplicated: false,
       turnId: outcome.turnId,
-      state: acceptance.state,
+      status: state.status,
       ...(outcome.preprocessFallbackUsed === undefined
         ? {}
         : { preprocessFallbackUsed: outcome.preprocessFallbackUsed }),
@@ -287,7 +294,6 @@ export function createGatewayLiveBridge(deps: {
 /**
  * 组装 Web 服务端对应的 Ring 0 隔离 I/O 运行时（游标事件流、强交互状态机、
  * 外层子进程托管器、编译上下文缓存与角色卡热切管理器）。
- * 全部子进程与清理项均挂载在 rootScope 子域下，保证停机时一致回收。
  */
 export async function createWebGatewayRuntime(
   options: CreateWebGatewayRuntimeOptions,
@@ -314,7 +320,6 @@ export async function createWebGatewayRuntime(
 
   if (options.extensionSpecs !== undefined && options.extensionSpecs.length > 0) {
     for (const rawSpec of options.extensionSpecs) {
-      // 为 style-pipeline 注入持久化角色卡目录环境变量，保证子进程崩溃重建后仍可读取已上传卡片。
       const spec: ExtensionProcessSpec =
         rawSpec.extensionId === "style-pipeline"
           ? {
@@ -331,15 +336,12 @@ export async function createWebGatewayRuntime(
       try {
         await extensions.register(spec);
       } catch (error: unknown) {
-        // 单个外层扩展启动失败不影响核心 Web 进程存活（Fail-Open）。
         options.onError(error);
       }
     }
-    // 启动后做一次轻量 ping 采集初始 RSS，让 Inspector [Extensions] 面板立即可见真实内存占用。
     await extensions.pingAll().catch(options.onError);
   }
 
-  // 注册 Web 主消费者游标，并挂载在 extensions 子域下，停机时自动注销且不污染 rootScope 标签。
   const unregisterWebConsumer = egressStream.registerConsumer({
     consumerId: WEB_UI_CONSUMER_ID,
     onHint: (hint) => {
@@ -365,7 +367,6 @@ export async function createWebGatewayRuntime(
   });
 
   const cardManager = new CharacterCardManager({ gateway });
-  // 启动期预同步一次当前激活角色卡元数据，保证首轮即可在遥测与调试面板暴露真实文件名。
   if (options.extensionSpecs?.some((spec) => spec.extensionId === "style-pipeline")) {
     await cardManager.listCards().catch(() => undefined);
   }

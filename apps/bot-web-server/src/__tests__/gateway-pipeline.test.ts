@@ -87,14 +87,17 @@ function createCapturingLlm(captured: StreamChatRequest[]): WebLlm {
   let callIndex = 0;
 
   const fake = new FakeLlmClient({
-    onStructured: (request) =>
-      request.profile === "step0_fast"
-        ? {
-            speech: { kind: "UTTER", mode: "initial", requiredFactIds: [] },
-            work: [],
-            rationale: "direct reply for gateway integration test",
-          }
-        : { shouldRemember: false, category: "REJECTED", fact: "", evidenceQuote: "" },
+    onStreamCompletion: () => ({
+      toolCalls: [
+        {
+          id: `exec_speak_${callIndex + 1}`,
+          name: "bash",
+          arguments: {
+            command: `chorus speak --intent "结合上下文与角色卡自然回应" --facts "已核实上下文" --yield`,
+          },
+        },
+      ],
+    }),
     onStreamChat: (request) => {
       captured.push(request);
       const events = scriptedTurns[callIndex++] ?? [{ type: "speech", text: "默认回复。" }];
@@ -226,14 +229,14 @@ describe("Web 实时对话主链路（Ring0Gateway + ContextCompiler + 外层扩
     await waitUntil(() => {
       const joined = sseEvents.join("");
       return (
-        joined.includes("event: stance") &&
+        joined.includes("event: executive.progress") &&
         joined.includes("event: thought.delta") &&
         joined.includes("event: speech.chunk") &&
         joined.includes("event: turn.telemetry")
       );
     });
     const sseTextAfterTurn1 = sseEvents.join("");
-    expect(sseTextAfterTurn1).toContain('"posture":"DIRECT"');
+    expect(sseTextAfterTurn1).toContain('"status":"ACTIVE"');
     expect(sseTextAfterTurn1).toContain('"extensionCalls":[');
     expect(sseTextAfterTurn1).toContain('"matchedLorebookEntries":[');
 
