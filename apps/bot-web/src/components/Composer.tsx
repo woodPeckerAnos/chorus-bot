@@ -1,9 +1,10 @@
-import { Mic, Paperclip, RotateCcw, Send, ShieldAlert, Square, Timer, X } from "lucide-react";
+import { MapPin, Paperclip, RotateCcw, Send, ShieldAlert, Square, Timer, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   buildOutboundMessageFromDraft,
   countFeedAttachments,
   EMPTY_CONTEXT_FEED_DRAFT,
+  isLocationOnlyDraft,
   type ContextFeedDraft,
 } from "../lib/context-feed";
 import { useStore } from "../store";
@@ -29,7 +30,7 @@ const FAILURE_TAXONOMY_LABEL: Record<FailureTaxonomy, string> = {
   TOOL_OR_SCHEMA_FAIL: "工具或数据格式校验失败",
 };
 
-/** 底部悬浮胶囊输入区：Mic / 聚合窗开关 / 附件 / 发送（圆角方块），流式期间可一键打断。 */
+/** 底部悬浮胶囊输入区：输入框 / 聚合窗开关 / 情景投喂入口 / 发送（圆角方块），流式期间可一键打断。 */
 export function Composer() {
   const {
     state,
@@ -48,10 +49,28 @@ export function Composer() {
   const anyStreaming = state.messages.some((m) => m.streaming);
   const disabled = state.activeSessionId === null || state.sending;
   const stagedCount = countFeedAttachments(feedDraft);
+  const locationOnly = isLocationOnlyDraft(draft, feedDraft);
+  const outboundPreview =
+    state.activeSessionId === null
+      ? null
+      : buildOutboundMessageFromDraft({
+          sessionId: state.activeSessionId,
+          text: draft,
+          draft: feedDraft,
+        });
+  const canSend = !disabled && outboundPreview?.hasPayload === true;
   const turnError = state.turnError;
   const failureNotice = state.latestFailure;
   // step0 只是降级、本轮仍会回复（暖金提示）；speech / ingress 都是本轮没有真实回复（陶土红）。
   const turnFailed = turnError !== null && turnError.stage !== "step0";
+  const activeInteractionId = state.pendingInteractions[0]?.interactionId;
+
+  // 强交互焦点卡片弹出时自动收起已展开的情景投喂栏，防止小视口挤压主聊天区。
+  useEffect(() => {
+    if (activeInteractionId !== undefined) {
+      setTrayOpen(false);
+    }
+  }, [activeInteractionId]);
 
   useEffect(() => {
     if (state.draftPrefill === null) return;
@@ -163,8 +182,19 @@ export function Composer() {
           onClose={() => setTrayOpen(false)}
         />
       )}
+      {locationOnly && (
+        <div
+          data-testid="location-only-hint"
+          className="mx-auto mb-2 flex max-w-[660px] items-center gap-1.5 rounded-chip border border-sage-border bg-sage-bg/70 px-3 py-1.5 text-[11px] text-sage-text"
+        >
+          <MapPin size={12} strokeWidth={2} className="shrink-0" />
+          <span>
+            已勾选位置参考（{feedDraft.locationLabel.trim()}
+            ），请再输入文字、添加媒体或聊天记录后发送。
+          </span>
+        </div>
+      )}
       <div className="mx-auto flex h-[52px] max-w-[660px] items-center gap-2.5 rounded-full border border-line-input bg-surface py-[6px] pl-4 pr-[10px] shadow-composer">
-        <Mic size={18} strokeWidth={1.8} className="shrink-0 text-metric-text" />
         <input
           ref={inputRef}
           value={draft}
@@ -205,16 +235,17 @@ export function Composer() {
           type="button"
           aria-expanded={trayOpen}
           onClick={() => setTrayOpen((prev) => !prev)}
-          className={`relative shrink-0 rounded-full p-1.5 transition-colors ${
+          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
             trayOpen || stagedCount > 0
-              ? "bg-aegean-bg text-aegean"
-              : "text-metric-text hover:text-soft"
+              ? "border-aegean-border bg-aegean-bg text-aegean"
+              : "border-line-input bg-chip-soft text-metric-text hover:border-aegean-border/70 hover:text-ink"
           }`}
           title="展开/收起情景与多模态投喂栏（thread_log / media / location / 角色卡）"
         >
-          <Paperclip size={18} strokeWidth={1.8} />
+          <Paperclip size={13} strokeWidth={1.8} />
+          <span>情景投喂</span>
           {stagedCount > 0 && (
-            <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-aegean px-1 text-[10px] font-semibold leading-none text-white">
+            <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-aegean px-1 font-mono text-[10px] font-semibold leading-none text-white">
               {stagedCount}
             </span>
           )}
@@ -232,9 +263,9 @@ export function Composer() {
         <button
           type="button"
           onClick={submit}
-          disabled={disabled}
+          disabled={!canSend}
           className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-send bg-aegean text-white transition-colors hover:bg-aegean-hover disabled:cursor-not-allowed disabled:opacity-40"
-          title="Send"
+          title={locationOnly ? "仅勾选环境位置无法发送，请先输入文字或添加媒体/聊天记录" : "Send"}
         >
           <Send size={16} strokeWidth={2} fill="currentColor" />
         </button>

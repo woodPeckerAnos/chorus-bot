@@ -280,3 +280,52 @@ export function extractEnvelopeBadges(
 
   return badges;
 }
+
+/**
+ * 判断当前草稿是否“仅勾选了 ambient.location 而无文本/媒体/聊天记录”。
+ * 位置信息属于低权重参考，不可作为空消息单独发送，供 Composer 禁用发送按钮并展示轻提示。
+ */
+export function isLocationOnlyDraft(text: string, draft: ContextFeedDraft): boolean {
+  if (text.trim().length > 0) return false;
+  const hasThread = draft.threadMessages.some(
+    (m) => m.sender.trim().length > 0 && m.text.trim().length > 0,
+  );
+  const hasMedia = draft.mediaItems.some((item) => item.assetId.trim().length > 0);
+  if (hasThread || hasMedia) return false;
+  return draft.locationEnabled && draft.locationLabel.trim().length > 0;
+}
+
+/**
+ * 推导用户消息气泡的正文展示文本：
+ * 当气泡上方已渲染 `thread_log` 情景徽章时，避免把后端审计拼接的原始 `thread_log` 标题重复渲染进正文。
+ */
+export function resolveUserBubbleDisplayText(input: {
+  readonly text: string;
+  readonly inputEnvelope?: InputEnvelope;
+}): { readonly text: string; readonly mutedFallback?: string } {
+  const envelope = input.inputEnvelope;
+  if (envelope === undefined) {
+    return { text: input.text };
+  }
+  const hasThreadLog = envelope.parts.some((part) => part.type === "thread_log");
+  if (!hasThreadLog) {
+    return { text: input.text };
+  }
+
+  const explicitTexts = envelope.parts
+    .filter((part): part is Extract<InputPart, { type: "text" }> => part.type === "text")
+    .map((part) => part.content.trim())
+    .filter((content) => content.length > 0);
+  if (explicitTexts.length > 0) {
+    return { text: explicitTexts.join("\n") };
+  }
+
+  const mediaLines = envelope.parts
+    .filter((part): part is MediaInputPart => part.type === "media")
+    .map((part) => part.fastSummary?.trim() || `[media:${part.kind} assetId=${part.assetId}]`);
+  if (mediaLines.length > 0) {
+    return { text: mediaLines.join("\n") };
+  }
+
+  return { text: "", mutedFallback: "已附带转发聊天记录（见上方情景徽章）" };
+}

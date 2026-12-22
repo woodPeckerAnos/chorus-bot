@@ -57,6 +57,8 @@ export function InteractionCard() {
   const activeId = active?.interactionId;
   useEffect(() => {
     if (activeId === undefined) return;
+    // activeId 切换时立刻对齐当前系统时钟，避免沿用组件首次挂载时的旧时间戳导致首帧倒计时虚高（如 120s 显示成 2m 9s）。
+    setNowMs(Date.now());
     setSubmitError(null);
     setFormValues({});
     const timer = setInterval(() => setNowMs(Date.now()), 1_000);
@@ -66,7 +68,10 @@ export function InteractionCard() {
   if (active === undefined) return null;
 
   const { payload } = active;
-  const expired = nowMs >= active.expiresAt;
+  const queueTotal = state.pendingInteractions.length;
+  // 首帧渲染早于 useEffect 触发时，以 active.createdAt 兜底下界，确保首帧倒计时绝不超出初始 TTL。
+  const effectiveNow = Math.max(nowMs, active.createdAt);
+  const expired = effectiveNow >= active.expiresAt;
   const formFields = payload.kind === "form" ? readSchemaProperties(payload.schema) : [];
 
   const submit = async (response: unknown) => {
@@ -95,13 +100,21 @@ export function InteractionCard() {
               <span className="rounded-chip bg-chip-soft px-1.5 py-0.5 font-mono text-[10px] uppercase text-soft">
                 {payload.kind}
               </span>
+              {queueTotal > 1 && (
+                <span
+                  data-testid="interaction-queue-count"
+                  className="rounded-chip border border-aegean-border bg-aegean-bg px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-aegean"
+                >
+                  1 / {queueTotal}
+                </span>
+              )}
               <span
                 className={`ml-auto inline-flex items-center gap-1 font-mono text-[11px] tabular-nums ${
                   expired ? "text-terra-text" : "text-muted"
                 }`}
               >
                 <Clock size={11} strokeWidth={2} />
-                {expired ? "已过期" : formatRemaining(active.expiresAt, nowMs)}
+                {expired ? "已过期" : formatRemaining(active.expiresAt, effectiveNow)}
               </span>
             </div>
             <p className="mt-1 whitespace-pre-wrap text-[13px] leading-[1.5] text-body">

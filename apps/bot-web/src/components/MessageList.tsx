@@ -1,6 +1,6 @@
 import { FileText, Image as ImageIcon, Info, MapPin, ShieldAlert } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { extractEnvelopeBadges } from "../lib/context-feed";
+import { extractEnvelopeBadges, resolveUserBubbleDisplayText } from "../lib/context-feed";
 import { findSilentSettledNotice } from "../store/messages";
 import { useStore } from "../store";
 import { ArtifactPreview } from "./ArtifactPreview";
@@ -60,6 +60,7 @@ export function MessageList() {
             const clock = formatClock(message.at);
             const quarantined = message.visibility === "quarantined";
             const contextBadges = extractEnvelopeBadges(message.inputEnvelope);
+            const bubbleDisplay = resolveUserBubbleDisplayText(message);
             return (
               <div key={message.id} className="flex justify-end">
                 <div className="flex max-w-[66%] flex-col items-end gap-1.5">
@@ -106,9 +107,15 @@ export function MessageList() {
                         已隔离（不再进入模型上下文）
                       </div>
                     )}
-                    <p className="whitespace-pre-wrap text-[14px] leading-[1.6] text-ink">
-                      {message.text}
-                    </p>
+                    {bubbleDisplay.text.length > 0 ? (
+                      <p className="whitespace-pre-wrap text-[14px] leading-[1.6] text-ink">
+                        {bubbleDisplay.text}
+                      </p>
+                    ) : (
+                      <p className="text-[13px] italic text-muted">
+                        {bubbleDisplay.mutedFallback ?? "已附带情景上下文"}
+                      </p>
+                    )}
                     {clock !== null && (
                       <p className="mt-2 text-right text-[11px] leading-[1.2] text-muted">
                         {clock}

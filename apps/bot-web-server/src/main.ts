@@ -51,7 +51,7 @@ function discoverBuiltExtensionSpecs(root: string): ExtensionProcessSpec[] {
     },
     {
       extensionId: "style-pipeline",
-      buildRef: "style-pipeline@1.0.0",
+      buildRef: "style-pipeline@2.0.0",
       entry: "extensions/style-pipeline/dist/cli.js",
     },
     {

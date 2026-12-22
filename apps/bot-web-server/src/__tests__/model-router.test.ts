@@ -15,6 +15,10 @@ const PROFILES: readonly ModelProfile[] = [
 const ENV_KEYS = [
   "CHORUS_LLM_API_KEY",
   "CHORUS_LLM_BASE_URL",
+  "CHORUS_EMBED_API_KEY",
+  "CHORUS_EMBED_BASE_URL",
+  "CHORUS_EMBED_MODEL",
+  "CHORUS_EMBED_DIMENSIONS",
   "OPENAI_API_KEY",
   "ANTHROPIC_API_KEY",
   "GEMINI_API_KEY",
@@ -225,5 +229,37 @@ describe("createModelRouter", () => {
     await expect(createModelRouter(await writeModels("providers: {}\n"))).rejects.toThrow(
       "models.yaml 必须包含 profiles 映射。",
     );
+  });
+
+  it("读取 CHORUS_EMBED_MODEL 覆盖 memory_embed 默认模型名，避免异构端点 404", async () => {
+    setEnvironment({
+      CHORUS_LLM_API_KEY: "sk-test-0123456789abcdef",
+      CHORUS_LLM_BASE_URL: "https://api.deepseek.com",
+      CHORUS_EMBED_API_KEY: "ark-embed-key-0123456789",
+      CHORUS_EMBED_BASE_URL: "https://ark.cn-beijing.volces.com/api/v3",
+      CHORUS_EMBED_MODEL: "doubao-embedding-text-240715",
+    });
+
+    const yamlWithEmbed = [
+      modelsYaml().trimEnd(),
+      "  memory_embed:",
+      "    provider: openai",
+      "    model: text-embedding-3-small",
+      "    baseUrlEnv: CHORUS_EMBED_BASE_URL",
+      "    apiKeyEnv: CHORUS_EMBED_API_KEY",
+      "    dimensions: 1536",
+      "",
+    ].join("\n");
+
+    const { router, profiles } = await createModelRouter(await writeModels(yamlWithEmbed));
+    expect(router.isEmbeddingConfigured()).toBe(true);
+    expect(profiles.find((entry) => entry.profile === "memory_embed")).toEqual({
+      profile: "memory_embed",
+      provider: "openai",
+      model: "doubao-embedding-text-240715",
+      apiKeyEnv: "CHORUS_EMBED_API_KEY",
+      baseUrlEnv: "CHORUS_EMBED_BASE_URL",
+      baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    });
   });
 });

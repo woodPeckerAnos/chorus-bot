@@ -167,6 +167,8 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
 
   // memory_embed 为可选档位：未配置 Key/URL 时静默跳过，不触发启动失败；
   // 记忆模块据此通过 router.isEmbeddingConfigured() 自动降级字面检索。
+  // 支持通过环境变量 CHORUS_EMBED_MODEL（或 YAML 中的 modelEnv）覆盖默认模型名，
+  // 避免火山方舟/自托管端点误用 OpenAI 默认模型名或不支持的 dimensions 参数触发 404/400 刷屏。
   const embedRaw = yamlProfiles["memory_embed"];
   if (
     isRecord(embedRaw) &&
@@ -174,16 +176,32 @@ export async function createModelRouter(modelsYamlPath: string): Promise<ModelRo
     typeof embedRaw["model"] === "string"
   ) {
     const provider = embedRaw["provider"];
-    const model = embedRaw["model"].trim();
+    const modelEnv =
+      typeof embedRaw["modelEnv"] === "string" ? embedRaw["modelEnv"] : "CHORUS_EMBED_MODEL";
+    const envEmbedModel = readEnvironment(modelEnv);
+    const model = envEmbedModel ?? embedRaw["model"].trim();
     const apiKeyEnv = typeof embedRaw["apiKeyEnv"] === "string" ? embedRaw["apiKeyEnv"] : undefined;
     const baseUrlEnv =
       typeof embedRaw["baseUrlEnv"] === "string" ? embedRaw["baseUrlEnv"] : undefined;
     const apiKey = readEnvironment(apiKeyEnv);
     const configuredBaseUrl = readEnvironment(baseUrlEnv);
-    const dimensions =
+    const yamlDimensions =
       typeof embedRaw["dimensions"] === "number" && Number.isFinite(embedRaw["dimensions"])
         ? embedRaw["dimensions"]
         : undefined;
+    const envDimensionsRaw = readEnvironment("CHORUS_EMBED_DIMENSIONS");
+    const envDimensionsParsed =
+      envDimensionsRaw === undefined ? undefined : Number(envDimensionsRaw);
+    const envDimensions =
+      envDimensionsParsed !== undefined &&
+      Number.isInteger(envDimensionsParsed) &&
+      envDimensionsParsed > 0
+        ? envDimensionsParsed
+        : undefined;
+    // 当通过 CHORUS_EMBED_MODEL 切换为异构嵌入模型时，除非显式设置了 CHORUS_EMBED_DIMENSIONS，
+    // 否则省略 models.yaml 针对 OpenAI 写的默认 dimensions，防止上游端点拒收该参数。
+    const dimensions =
+      envEmbedModel !== undefined ? envDimensions : (envDimensions ?? yamlDimensions);
     const timeoutMs =
       typeof embedRaw["timeoutMs"] === "number" && Number.isFinite(embedRaw["timeoutMs"])
         ? embedRaw["timeoutMs"]

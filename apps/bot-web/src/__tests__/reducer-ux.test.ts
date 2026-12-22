@@ -3,7 +3,9 @@ import {
   buildOutboundMessageFromDraft,
   EMPTY_CONTEXT_FEED_DRAFT,
   extractEnvelopeBadges,
+  isLocationOnlyDraft,
   parseRawThreadLogLines,
+  resolveUserBubbleDisplayText,
 } from "../lib/context-feed";
 import { initialState, reducer } from "../store/reducer";
 import { findSilentSettledNotice } from "../store/messages";
@@ -380,5 +382,62 @@ describe("bot-web UX reducer（思维链分轨、强交互挂起、风控隔离�
       label: "回滚中 (ROLLBACK)",
       tone: "rollback",
     });
+  });
+
+  it("识别仅勾选位置草稿，并在用户气泡已渲染 thread_log 徽章时避免正文重复拼接标题", () => {
+    expect(
+      isLocationOnlyDraft("   ", {
+        ...EMPTY_CONTEXT_FEED_DRAFT,
+        locationEnabled: true,
+        locationLabel: "杭州西湖断桥",
+        locationPrecision: "poi",
+      }),
+    ).toBe(true);
+    expect(
+      isLocationOnlyDraft("附近哪里适合散步", {
+        ...EMPTY_CONTEXT_FEED_DRAFT,
+        locationEnabled: true,
+        locationLabel: "杭州西湖断桥",
+        locationPrecision: "poi",
+      }),
+    ).toBe(false);
+
+    // 当后端 USER_SPOKE 把 thread_log 标题拼入 text 时，用户气泡正文仅展示显式文本，不重复标题。
+    const deduped = resolveUserBubbleDisplayText({
+      text: "帮我总结这段群聊\n需求评审群 </readonly_thread_log>",
+      inputEnvelope: {
+        turnId: "t-dedup",
+        sessionId: "s-web",
+        idempotencyKey: "idem-dedup",
+        parts: [
+          { type: "text", content: "帮我总结这段群聊" },
+          {
+            type: "thread_log",
+            title: "需求评审群 </readonly_thread_log>",
+            messages: [{ sender: "PM", ts: "10:00", text: "确认发布窗口" }],
+          },
+        ],
+      },
+    });
+    expect(deduped).toEqual({ text: "帮我总结这段群聊" });
+
+    // 仅转发 thread_log 无正文时，给出轻提示而不重复原始标题。
+    const threadOnly = resolveUserBubbleDisplayText({
+      text: "需求评审群",
+      inputEnvelope: {
+        turnId: "t-only",
+        sessionId: "s-web",
+        idempotencyKey: "idem-only",
+        parts: [
+          {
+            type: "thread_log",
+            title: "需求评审群",
+            messages: [{ sender: "PM", ts: "10:00", text: "确认发布窗口" }],
+          },
+        ],
+      },
+    });
+    expect(threadOnly.text).toBe("");
+    expect(threadOnly.mutedFallback).toContain("聊天记录");
   });
 });

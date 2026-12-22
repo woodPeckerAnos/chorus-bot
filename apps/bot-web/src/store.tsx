@@ -115,6 +115,11 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
         api.fetchCapabilities(),
         api.fetchSessions(),
       ]);
+      // 并行预拉当前激活角色卡元数据（静默失败，不阻断启动）。
+      void api
+        .fetchCharacterCards()
+        .then((payload) => dispatch({ type: "cards.loaded", payload }))
+        .catch(() => undefined);
       // capabilities 是本次新增的字段；后端未返回时按 null 处理，不让面板读到 undefined。
       dispatch({
         type: "health",
@@ -242,8 +247,12 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
         cards: result.cards,
       },
     });
-    const name = result.activeCard?.metadata.name ?? result.activeCardId;
-    return result.hotSwapped ? `已热切换至角色卡：${name}` : `已切换角色卡：${name}`;
+    const card = result.activeCard;
+    const detail =
+      card !== undefined
+        ? `${card.metadata.name}（${card.filename} · ${card.metadata.spec}）`
+        : result.activeCardId;
+    return result.hotSwapped ? `已热切换至角色卡：${detail}` : `已切换角色卡：${detail}`;
   }, []);
 
   const uploadCharacterCard = useCallback(async (file: File): Promise<string> => {
@@ -256,8 +265,12 @@ function LiveStoreProvider({ children }: { children: ReactNode }) {
         cards: result.cards,
       },
     });
-    const name = result.activeCard?.metadata.name ?? file.name;
-    return result.hotSwapped ? `已导入并热生效角色卡：${name}` : `已导入角色卡：${name}`;
+    const card = result.activeCard;
+    const detail =
+      card !== undefined
+        ? `${card.metadata.name}（${card.filename} · ${card.metadata.spec}）`
+        : file.name;
+    return result.hotSwapped ? `已导入并热生效角色卡：${detail}` : `已导入角色卡：${detail}`;
   }, []);
 
   const dismissFailure = useCallback(() => {

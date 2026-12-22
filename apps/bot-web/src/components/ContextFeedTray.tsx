@@ -56,6 +56,11 @@ export function ContextFeedTray({ draft, onChange, onFillPrompt, onClose }: Cont
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // 组件挂载时即预拉一次真实激活角色卡，避免尚未点击切换器前显示硬编码占位名。
+  useEffect(() => {
+    void refreshCharacterCards().catch(() => undefined);
+  }, [refreshCharacterCards]);
+
   useEffect(() => {
     if (!cardPickerOpen) return;
     void refreshCharacterCards().catch(() => undefined);
@@ -177,10 +182,11 @@ export function ContextFeedTray({ draft, onChange, onFillPrompt, onClose }: Cont
     }
   };
 
+  const activeCard = state.characterCards?.activeCard ?? null;
   const activeCardLabel =
-    state.characterCards?.activeCard?.metadata.name ??
-    state.characterCards?.activeCardId ??
-    "default.v2.json";
+    activeCard !== null
+      ? `${activeCard.metadata.name} · ${activeCard.filename}`
+      : (state.characterCards?.activeCardId ?? "加载中…");
 
   return (
     <div className="mx-auto mb-2.5 max-w-[660px] rounded-card border border-line-card bg-surface p-3.5 text-[12px] shadow-card">
