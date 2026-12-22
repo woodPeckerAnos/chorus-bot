@@ -166,11 +166,32 @@ export function parseUsage(value: unknown): LlmUsage | undefined {
 }
 
 function toWireMessage(message: LlmMessage): JsonObject {
-  return {
+  const wire: JsonObject = {
     role: message.role,
     content: message.content,
     ...(message.toolCallId !== undefined ? { tool_call_id: message.toolCallId } : {}),
   };
+  if (message.role === "assistant") {
+    // 交错思考模型（DeepSeek / Kimi / GLM）要求工具调用轮次原样回传 reasoning_content；
+    // 仅在消息携带该字段时下发，避免向不支持未知字段的通用网关发送多余键。
+    if (message.reasoningContent !== undefined) {
+      wire.reasoning_content = message.reasoningContent;
+    }
+    if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
+      wire.tool_calls = message.toolCalls.map((call) => ({
+        id: call.id,
+        type: "function",
+        function: {
+          name: call.name,
+          arguments: JSON.stringify(call.arguments),
+        },
+      }));
+      if (wire.content === null || wire.content === undefined) {
+        wire.content = "";
+      }
+    }
+  }
+  return wire;
 }
 
 function toSystemMessage(content: string, metadata?: LlmProviderMetadata): JsonObject {
@@ -244,9 +265,13 @@ export function parseCompletion(payload: unknown): LlmCompletionResponse {
   }
   const finishReason = parseFinishReason(choice.finish_reason);
   const usage = parseUsage(root?.usage);
+  const reasoningContent = parseContent(message.reasoning_content);
+  const reasoning =
+    reasoningContent.length > 0 ? reasoningContent : parseContent(message.reasoning);
   return {
     content: parseContent(message.content),
     toolCalls: parseToolCalls(message.tool_calls),
+    ...(reasoning.length > 0 ? { reasoningContent: reasoning } : {}),
     ...(finishReason !== undefined ? { finishReason } : {}),
     ...(usage !== undefined ? { usage } : {}),
   };

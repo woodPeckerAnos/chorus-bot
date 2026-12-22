@@ -89,6 +89,55 @@ export class ReloadableModelRouter implements LlmClient {
     })();
   };
 
+  public complete: NonNullable<LlmClient["complete"]> = async (request) => {
+    const client = this.#current;
+    if (client.complete !== undefined) {
+      return await client.complete(request);
+    }
+    const planned = await client.planToolCalls({
+      profile: request.profile,
+      messages: request.messages,
+      systemPrompt: request.systemPrompt ?? request.cacheableSystemPrefix ?? "",
+      tools: request.tools ?? [],
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
+    });
+    return {
+      content: planned.finalSummary ?? "",
+      toolCalls: planned.toolCalls,
+      finishReason: planned.toolCalls.length > 0 ? "tool_calls" : "stop",
+    };
+  };
+
+  public streamCompletion: NonNullable<LlmClient["streamCompletion"]> = (request) => {
+    const client = this.#current;
+    if (client.streamCompletion !== undefined) {
+      return client.streamCompletion(request);
+    }
+    return (async function* () {
+      const response = await client.planToolCalls({
+        profile: request.profile,
+        messages: request.messages,
+        systemPrompt: request.systemPrompt ?? request.cacheableSystemPrefix ?? "",
+        tools: request.tools ?? [],
+        ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      });
+      if (response.finalSummary && response.finalSummary.length > 0) {
+        yield { type: "text" as const, text: response.finalSummary };
+      }
+      for (const toolCall of response.toolCalls) {
+        yield { type: "tool_call" as const, toolCall };
+      }
+      yield {
+        type: "done" as const,
+        response: {
+          content: response.finalSummary ?? "",
+          toolCalls: response.toolCalls,
+          finishReason: response.toolCalls.length > 0 ? "tool_calls" : "stop",
+        },
+      };
+    })();
+  };
+
   public isEmbeddingConfigured = (): boolean => this.#current.isEmbeddingConfigured?.() ?? false;
 
   public embed: NonNullable<LlmClient["embed"]> = async (request) => {

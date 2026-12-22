@@ -16,3 +16,4 @@ export * from "./egress-stream.js";
 export * from "./interaction-manager.js";
 export * from "./extension-supervisor/index.js";
 export * from "./ring0-gateway.js";
+export * from "./executive/index.js";

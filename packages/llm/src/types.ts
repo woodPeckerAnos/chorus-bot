@@ -10,6 +10,10 @@ export interface LlmMessage {
   readonly role: LlmMessageRole;
   readonly content: string;
   readonly toolCallId?: string;
+  /** Assistant 发起的工具调用列表（原生 Chat Completions 协议，用于 append-only transcript 精确回放）。 */
+  readonly toolCalls?: readonly LlmToolCall[];
+  /** 交错推理（DeepSeek / Kimi / GLM）回传的思维链正文；工具调用轮次按原样回传以防 HTTP 400。 */
+  readonly reasoningContent?: string;
 }
 
 export interface LlmToolDefinition {
@@ -28,6 +32,10 @@ interface RequestBase {
   readonly profile: ModelProfile;
   readonly messages: readonly LlmMessage[];
   readonly signal?: AbortSignal;
+  /** 会话级前缀缓存路由键（随请求头 `prompt_cache_key` 发送，供网关与上游复用同一热缓存分片）。 */
+  readonly promptCacheKey?: string;
+  /** 会话级亲和标识（随请求头 `session_id` / `x-session-id` 发送，对齐 Freehand 会话缓存路由）。 */
+  readonly sessionId?: string;
   /** 可选单次请求级 Token 遥测回调（含上游真实返回的 cachedPromptTokens）。 */
   readonly onUsage?: (usage: LlmUsage) => void;
 }
@@ -104,6 +112,10 @@ export interface LlmClient {
   streamChat(request: StreamChatRequest): AsyncIterable<string>;
   /** 可选分轨文本流：严格区分思考增量（thought）与正文增量（speech）。 */
   streamChatEvents?(request: StreamChatRequest): AsyncIterable<LlmStreamDelta>;
+  /** 可选底层完整响应接口（支持保留 toolCalls 与 reasoningContent）。 */
+  complete?(request: LlmCompletionRequest): Promise<LlmCompletionResponse>;
+  /** 可选底层完整事件流接口（同时输出 thought / text / tool_call / done，供常驻执行循环消费）。 */
+  streamCompletion?(request: LlmCompletionRequest): AsyncIterable<LlmCompletionStreamEvent>;
   /** 在线向量化（可选能力）；未配置或不支持时由调用方平滑降级。 */
   embed?(request: EmbedRequest): Promise<EmbedResponse>;
   /** 判断当前客户端是否已配置可用的在线 Embedding。 */
@@ -118,6 +130,16 @@ export interface RawRequestPayloadEvent {
   readonly messages: readonly Readonly<Record<string, unknown>>[];
   readonly tools: readonly Readonly<Record<string, unknown>>[];
   readonly bodyJson: string;
+  /** 脱敏后的 HTTP 请求头快照（绝不含 authorization / api-key），用于缓存路由头与契约校验。 */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** 本次请求携带的 promptCacheKey（透出供测试验证）。 */
+  readonly promptCacheKey?: string;
+  /** 本次请求携带的 sessionId（透出供测试验证）。 */
+  readonly sessionId?: string;
+  /** 本次请求最终生效的 disableReasoning 开关（供变体 A 热缓存契约断言）。 */
+  readonly disableReasoning?: boolean;
+  /** 本次请求发往上游的 tool_choice 字段（供校验严禁传递 "none"）。 */
+  readonly toolChoice?: string;
 }
 
 /** 只读原始请求载荷观察钩子：用于 Prefix-Cache 字节级契约校验与诊断，绝不改写请求。 */
@@ -190,6 +212,10 @@ export interface LlmCompletionRequest {
   readonly maxOutputTokens?: number;
   readonly disableReasoning?: boolean;
   readonly signal?: AbortSignal;
+  /** 会话级前缀缓存路由键（随请求头 `prompt_cache_key` 发送）。 */
+  readonly promptCacheKey?: string;
+  /** 会话级亲和标识（随请求头 `session_id` / `x-session-id` 发送）。 */
+  readonly sessionId?: string;
   /** 可选单次请求级 Token 遥测回调，便于非流式/流式调用直接读取 cachedPromptTokens。 */
   readonly onUsage?: (usage: LlmUsage) => void;
 }
@@ -197,6 +223,8 @@ export interface LlmCompletionRequest {
 export interface LlmCompletionResponse {
   readonly content: string;
   readonly toolCalls: readonly LlmToolCall[];
+  /** 上游模型返回的思考链正文（DeepSeek / Kimi / GLM 等交错思考模型），供原样回填 transcript。 */
+  readonly reasoningContent?: string;
   readonly finishReason?: LlmFinishReason;
   readonly usage?: LlmUsage;
 }

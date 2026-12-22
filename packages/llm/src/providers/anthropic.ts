@@ -76,6 +76,21 @@ function anthropicMessages(request: LlmCompletionRequest): JsonObject[] {
           ],
         };
       }
+      if (message.role === "assistant" && message.toolCalls && message.toolCalls.length > 0) {
+        const blocks: JsonObject[] = [];
+        if (message.content.length > 0) {
+          blocks.push({ type: "text", text: message.content });
+        }
+        for (const call of message.toolCalls) {
+          blocks.push({
+            type: "tool_use",
+            id: call.id,
+            name: call.name,
+            input: call.arguments,
+          });
+        }
+        return { role: "assistant", content: blocks };
+      }
       return {
         role: message.role === "assistant" ? "assistant" : "user",
         content: message.content,

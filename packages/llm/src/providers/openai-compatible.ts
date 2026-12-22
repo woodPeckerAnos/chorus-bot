@@ -101,12 +101,25 @@ export class OpenAICompatibleClient extends BaseLlmClient {
   ): Promise<Response> {
     throwIfAborted(request.signal);
     const baseUrl = (this.configuration.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+    const sessionCacheKey = request.promptCacheKey ?? request.sessionId;
+    const sessionAffinityId = request.sessionId ?? request.promptCacheKey;
+    const cacheRoutingHeaders: Record<string, string> = {};
+    if (sessionAffinityId !== undefined && sessionAffinityId.trim().length > 0) {
+      // 对齐 Freehand 缓存亲和头：session_id（OpenAI/代理网关）+ x-session-id（OpenRouter 等兼容端点）。
+      cacheRoutingHeaders["session_id"] = sessionAffinityId.trim();
+      cacheRoutingHeaders["x-session-id"] = sessionAffinityId.trim();
+    }
+    if (sessionCacheKey !== undefined && sessionCacheKey.trim().length > 0) {
+      cacheRoutingHeaders["prompt_cache_key"] = sessionCacheKey.trim();
+    }
+
     const headers: Record<string, string> = {
       "content-type": "application/json",
       ...(stream ? { accept: "text/event-stream" } : {}),
       ...(this.configuration.apiKey !== undefined
         ? { authorization: `Bearer ${this.configuration.apiKey}` }
         : {}),
+      ...cacheRoutingHeaders,
       ...this.configuration.headers,
     };
 
@@ -114,6 +127,14 @@ export class OpenAICompatibleClient extends BaseLlmClient {
     const bodyJson = JSON.stringify(payload);
     if (this.configuration.onRawRequestPayload !== undefined) {
       try {
+        const sanitizedHeaders: Record<string, string> = {};
+        for (const [key, value] of Object.entries(headers)) {
+          const lower = key.toLowerCase();
+          if (lower === "authorization" || lower === "x-api-key" || lower === "api-key") continue;
+          sanitizedHeaders[lower] = value;
+        }
+        const effectiveDisableReasoning =
+          request.disableReasoning ?? this.configuration.disableReasoning;
         this.configuration.onRawRequestPayload({
           profile: request.profile,
           provider: this.configuration.provider ?? "openai-compatible",
@@ -122,6 +143,15 @@ export class OpenAICompatibleClient extends BaseLlmClient {
           messages: Array.isArray(payload.messages) ? (payload.messages as JsonObject[]) : [],
           tools: Array.isArray(payload.tools) ? (payload.tools as JsonObject[]) : [],
           bodyJson,
+          headers: sanitizedHeaders,
+          ...(request.promptCacheKey !== undefined
+            ? { promptCacheKey: request.promptCacheKey }
+            : {}),
+          ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
+          ...(effectiveDisableReasoning !== undefined
+            ? { disableReasoning: effectiveDisableReasoning }
+            : {}),
+          ...(typeof payload.tool_choice === "string" ? { toolChoice: payload.tool_choice } : {}),
         });
       } catch {
         // 只读观察钩子绝不阻断生产请求。
@@ -201,6 +231,7 @@ export class OpenAICompatibleClient extends BaseLlmClient {
     }
 
     let content = "";
+    let accumulatedReasoning = "";
     let finishReason: LlmFinishReason | undefined;
     let usage: LlmUsage | undefined;
     const pendingToolCalls = new Map<number, PendingToolCall>();
@@ -232,6 +263,7 @@ export class OpenAICompatibleClient extends BaseLlmClient {
       const reasoning =
         reasoningContent.length > 0 ? reasoningContent : parseContent(delta.reasoning);
       if (reasoning.length > 0) {
+        accumulatedReasoning += reasoning;
         if (suppressReasoning) {
           recordDroppedReasoning(reasoning);
         } else {
@@ -243,6 +275,7 @@ export class OpenAICompatibleClient extends BaseLlmClient {
         // 兼容正文内嵌 `<think>...</think>` 标签的推理模型，跨 chunk 边界实时分轨为 thought / text。
         for (const segment of thinkSplitter.push(text)) {
           if (segment.type === "thought") {
+            accumulatedReasoning += segment.text;
             if (suppressReasoning) {
               recordDroppedReasoning(segment.text);
             } else {
@@ -287,6 +320,7 @@ export class OpenAICompatibleClient extends BaseLlmClient {
     // 冲刷流末尾可能暂存的半截 `<think` / `</think` 缓冲，确保普通字符（如末尾 `<`）绝不丢失。
     for (const segment of thinkSplitter.flush()) {
       if (segment.type === "thought") {
+        accumulatedReasoning += segment.text;
         if (suppressReasoning) {
           recordDroppedReasoning(segment.text);
         } else {
@@ -318,6 +352,7 @@ export class OpenAICompatibleClient extends BaseLlmClient {
     const completion: LlmCompletionResponse = {
       content,
       toolCalls,
+      ...(accumulatedReasoning.length > 0 ? { reasoningContent: accumulatedReasoning } : {}),
       ...(finishReason !== undefined ? { finishReason } : {}),
       ...(usage !== undefined ? { usage } : {}),
     };

@@ -4,6 +4,9 @@ import type {
   EmbedRequest,
   EmbedResponse,
   LlmClient,
+  LlmCompletionRequest,
+  LlmCompletionResponse,
+  LlmCompletionStreamEvent,
   LlmProviderFactory,
   LlmStreamDelta,
   LlmUsageObserver,
@@ -153,6 +156,49 @@ export class ModelRouter implements LlmClient {
         yield { type: "speech", text: chunk };
       }
     }
+  }
+
+  public async complete(request: LlmCompletionRequest): Promise<LlmCompletionResponse> {
+    const client = this.getClient(request.profile);
+    if (client.complete !== undefined) {
+      return await client.complete(request);
+    }
+    const planned = await client.planToolCalls({
+      profile: request.profile,
+      messages: request.messages,
+      systemPrompt: request.systemPrompt ?? request.cacheableSystemPrefix ?? "",
+      tools: request.tools ?? [],
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      ...(request.promptCacheKey !== undefined ? { promptCacheKey: request.promptCacheKey } : {}),
+      ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
+      ...(request.onUsage !== undefined ? { onUsage: request.onUsage } : {}),
+    });
+    return {
+      content: planned.finalSummary ?? "",
+      toolCalls: planned.toolCalls,
+      finishReason: planned.toolCalls.length > 0 ? "tool_calls" : "stop",
+    };
+  }
+
+  public async *streamCompletion(
+    request: LlmCompletionRequest,
+  ): AsyncIterable<LlmCompletionStreamEvent> {
+    const client = this.getClient(request.profile);
+    if (client.streamCompletion !== undefined) {
+      yield* client.streamCompletion(request);
+      return;
+    }
+    const response = await this.complete(request);
+    if (response.reasoningContent && response.reasoningContent.length > 0) {
+      yield { type: "thought", text: response.reasoningContent };
+    }
+    if (response.content.length > 0) {
+      yield { type: "text", text: response.content };
+    }
+    for (const toolCall of response.toolCalls) {
+      yield { type: "tool_call", toolCall };
+    }
+    yield { type: "done", response };
   }
 
   /** 检查 memory_embed 档位是否已注册且具备可用配置（缺 Key 时返回 false）。 */

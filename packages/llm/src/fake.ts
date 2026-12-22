@@ -9,6 +9,9 @@ import type {
   EmbedResponse,
   LlmClient,
   LlmCompletionRequest,
+  LlmCompletionResponse,
+  LlmCompletionStreamEvent,
+  LlmToolCall,
   LlmUsage,
   LlmUsageObserver,
   RawRequestPayloadObserver,
@@ -32,17 +35,35 @@ export type FakeStreamEntry = FakeStreamValue | FakeStreamHandler;
 export type FakeEmbedValue = EmbedResponse | readonly (readonly number[])[];
 export type FakeEmbedHandler = (request: EmbedRequest) => FakeEmbedValue | Promise<FakeEmbedValue>;
 export type FakeEmbedEntry = FakeEmbedValue | FakeEmbedHandler;
+export interface FakeStreamCompletionValue {
+  readonly content?: string;
+  readonly toolCalls?: readonly LlmToolCall[];
+  readonly reasoningContent?: string;
+  readonly thoughtChunks?: readonly string[];
+  readonly textChunks?: readonly string[];
+  readonly finishReason?: LlmCompletionResponse["finishReason"];
+  readonly usage?: LlmUsage;
+}
+export type FakeStreamCompletionHandler = (
+  request: LlmCompletionRequest,
+) =>
+  | FakeStreamCompletionValue
+  | AsyncIterable<LlmCompletionStreamEvent>
+  | Promise<FakeStreamCompletionValue | AsyncIterable<LlmCompletionStreamEvent>>;
+export type FakeStreamCompletionEntry = FakeStreamCompletionValue | FakeStreamCompletionHandler;
 
 export interface FakeLlmClientOptions {
   /** 元素可以是固定结构化值，或根据请求返回值的回调。 */
   readonly structured?: readonly unknown[];
   readonly toolPlan?: readonly FakeToolPlanEntry[];
   readonly streamChat?: readonly FakeStreamEntry[];
+  readonly streamCompletion?: readonly FakeStreamCompletionEntry[];
   readonly embeddings?: readonly FakeEmbedEntry[];
   /** 队列耗尽后的可选默认回调。 */
   readonly onStructured?: FakeStructuredHandler;
   readonly onToolPlan?: FakeToolPlanHandler;
   readonly onStreamChat?: FakeStreamHandler;
+  readonly onStreamCompletion?: FakeStreamCompletionHandler;
   readonly onEmbed?: FakeEmbedHandler;
   /** Fake embed 默认模型名，便于测试同模型/跨模型隔离。 */
   readonly embedModel?: string;
@@ -106,12 +127,14 @@ export class FakeLlmClient implements LlmClient {
   private readonly structuredQueue: unknown[];
   private readonly toolPlanQueue: FakeToolPlanEntry[];
   private readonly streamQueue: FakeStreamEntry[];
+  private readonly streamCompletionQueue: FakeStreamCompletionEntry[];
   private readonly embedQueue: FakeEmbedEntry[];
   private readonly delayMs: number;
   private readonly embedModel: string;
   private readonly onStructured: FakeStructuredHandler | undefined;
   private readonly onToolPlan: FakeToolPlanHandler | undefined;
   private readonly onStreamChat: FakeStreamHandler | undefined;
+  private readonly onStreamCompletion: FakeStreamCompletionHandler | undefined;
   private readonly onEmbed: FakeEmbedHandler | undefined;
   private readonly onRawRequestPayload: RawRequestPayloadObserver | undefined;
   private readonly onUsage: LlmUsageObserver | undefined;
@@ -122,12 +145,14 @@ export class FakeLlmClient implements LlmClient {
   readonly structuredRequests: AnyStructuredRequest[] = [];
   readonly toolPlanRequests: ToolPlanRequest[] = [];
   readonly streamChatRequests: StreamChatRequest[] = [];
+  readonly completionRequests: LlmCompletionRequest[] = [];
   readonly embedRequests: EmbedRequest[] = [];
 
   public constructor(options: FakeLlmClientOptions = {}) {
     this.structuredQueue = [...(options.structured ?? [])];
     this.toolPlanQueue = [...(options.toolPlan ?? [])];
     this.streamQueue = [...(options.streamChat ?? [])];
+    this.streamCompletionQueue = [...(options.streamCompletion ?? [])];
     this.embedQueue = [...(options.embeddings ?? [])];
     this.delayMs = options.delayMs ?? 0;
     this.embedModel = options.embedModel ?? "fake-embed-v1";
@@ -137,14 +162,19 @@ export class FakeLlmClient implements LlmClient {
     this.onStructured = options.onStructured;
     this.onToolPlan = options.onToolPlan;
     this.onStreamChat = options.onStreamChat;
+    this.onStreamCompletion = options.onStreamCompletion;
     this.onEmbed = options.onEmbed;
     this.onRawRequestPayload = options.onRawRequestPayload;
     this.onUsage = options.onUsage;
     this.usageResolver = options.usageResolver;
   }
 
-  private emitUsage(request: LlmCompletionRequest, stream: boolean): void {
-    const usage = this.usageResolver?.(request);
+  private emitUsage(
+    request: LlmCompletionRequest,
+    stream: boolean,
+    explicitUsage?: LlmUsage,
+  ): void {
+    const usage = explicitUsage ?? this.usageResolver?.(request);
     if (usage === undefined) {
       return;
     }
@@ -176,11 +206,22 @@ export class FakeLlmClient implements LlmClient {
     }
     const messages = toOpenAIWireMessages(request);
     const tools = toOpenAIWireTools(request.tools);
+    const sessionAffinityId = request.sessionId ?? request.promptCacheKey;
+    const sessionCacheKey = request.promptCacheKey ?? request.sessionId;
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      ...(stream ? { accept: "text/event-stream" } : {}),
+      ...(sessionAffinityId !== undefined
+        ? { session_id: sessionAffinityId, "x-session-id": sessionAffinityId }
+        : {}),
+      ...(sessionCacheKey !== undefined ? { prompt_cache_key: sessionCacheKey } : {}),
+    };
     const body = {
       model: `fake:${request.profile}`,
       messages,
       stream,
       ...(tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
+      ...(request.disableReasoning === true ? { reasoning_effort: "none" } : {}),
     };
     try {
       this.onRawRequestPayload({
@@ -191,6 +232,15 @@ export class FakeLlmClient implements LlmClient {
         messages,
         tools,
         bodyJson: JSON.stringify(body),
+        headers,
+        ...(request.promptCacheKey !== undefined
+          ? { promptCacheKey: request.promptCacheKey }
+          : {}),
+        ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
+        ...(request.disableReasoning !== undefined
+          ? { disableReasoning: request.disableReasoning }
+          : {}),
+        ...(tools.length > 0 ? { toolChoice: "auto" } : {}),
       });
     } catch {
       // 只读观察钩子绝不干扰测试替身主流程。
@@ -207,6 +257,10 @@ export class FakeLlmClient implements LlmClient {
 
   public enqueueStreamChat(response: FakeStreamEntry): void {
     this.streamQueue.push(response);
+  }
+
+  public enqueueStreamCompletion(response: FakeStreamCompletionEntry): void {
+    this.streamCompletionQueue.push(response);
   }
 
   public enqueueEmbed(response: FakeEmbedEntry): void {
@@ -317,6 +371,100 @@ export class FakeLlmClient implements LlmClient {
       markFakeContentChunk(result.value);
       yield result.value;
     }
+  }
+
+  public async complete(request: LlmCompletionRequest): Promise<LlmCompletionResponse> {
+    let finalResponse: LlmCompletionResponse | undefined;
+    for await (const event of this.streamCompletion(request)) {
+      if (event.type === "done") {
+        finalResponse = event.response;
+      }
+    }
+    if (finalResponse === undefined) {
+      throw new LlmError("FakeLlmClient streamCompletion ended without done event.");
+    }
+    return finalResponse;
+  }
+
+  public async *streamCompletion(
+    request: LlmCompletionRequest,
+  ): AsyncIterable<LlmCompletionStreamEvent> {
+    throwIfAborted(request.signal);
+    this.completionRequests.push(request);
+    this.emitRawPayload(request, true);
+    await abortableDelay(this.delayMs, request.signal);
+
+    let entry: FakeStreamCompletionEntry;
+    if (this.streamCompletionQueue.length > 0) {
+      entry = this.streamCompletionQueue.shift() as FakeStreamCompletionEntry;
+    } else if (this.onStreamCompletion !== undefined) {
+      entry = this.onStreamCompletion;
+    } else if (this.toolPlanQueue.length > 0 || this.onToolPlan !== undefined) {
+      // 兼容仅配置了 onToolPlan 的旧测试替身：将其平滑投影为单步 completion 事件流。
+      const planned = await this.planToolCalls({
+        profile: request.profile,
+        messages: request.messages,
+        systemPrompt: request.systemPrompt ?? request.cacheableSystemPrefix ?? "",
+        tools: request.tools ?? [],
+        ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      });
+      const response: LlmCompletionResponse = {
+        content: planned.finalSummary ?? "",
+        toolCalls: planned.toolCalls,
+        finishReason: planned.toolCalls.length > 0 ? "tool_calls" : "stop",
+      };
+      if (response.content.length > 0) yield { type: "text", text: response.content };
+      for (const toolCall of response.toolCalls) yield { type: "tool_call", toolCall };
+      yield { type: "done", response };
+      return;
+    } else {
+      throw new LlmError("FakeLlmClient has no queued streamCompletion response.");
+    }
+
+    const resolved = typeof entry === "function" ? await entry(request) : entry;
+    throwIfAborted(request.signal);
+
+    if (Symbol.asyncIterator in resolved) {
+      for await (const event of resolved) {
+        throwIfAborted(request.signal);
+        if (event.type === "done") {
+          this.emitUsage(request, true, event.response.usage);
+        }
+        yield event;
+      }
+      return;
+    }
+
+    const thoughtChunks =
+      resolved.thoughtChunks ?? (resolved.reasoningContent ? [resolved.reasoningContent] : []);
+    for (const chunk of thoughtChunks) {
+      throwIfAborted(request.signal);
+      await abortableDelay(this.delayMs, request.signal);
+      yield { type: "thought", text: chunk };
+    }
+    const textChunks = resolved.textChunks ?? (resolved.content ? [resolved.content] : []);
+    for (const chunk of textChunks) {
+      throwIfAborted(request.signal);
+      await abortableDelay(this.delayMs, request.signal);
+      markFakeContentChunk(chunk);
+      yield { type: "text", text: chunk };
+    }
+    const toolCalls = resolved.toolCalls ?? [];
+    for (const toolCall of toolCalls) {
+      yield { type: "tool_call", toolCall };
+    }
+    const content = resolved.content ?? textChunks.join("");
+    const reasoningContent = resolved.reasoningContent ?? thoughtChunks.join("");
+    const usage = resolved.usage ?? this.usageResolver?.(request);
+    const response: LlmCompletionResponse = {
+      content,
+      toolCalls,
+      ...(reasoningContent.length > 0 ? { reasoningContent } : {}),
+      finishReason: resolved.finishReason ?? (toolCalls.length > 0 ? "tool_calls" : "stop"),
+      ...(usage !== undefined ? { usage } : {}),
+    };
+    this.emitUsage(request, true, usage);
+    yield { type: "done", response };
   }
 
   public isEmbeddingConfigured(): boolean {
