@@ -7,6 +7,7 @@ export * from "./default-projector.js";
 export * from "./worker-pool.js";
 export * from "./mcp-adapter.js";
 export * from "./mcp-client-pool.js";
+export * from "./mcp-client-pool/tombstone-transport.js";
 export * from "./mcp-result.js";
 export * from "./env-placeholder.js";
 export * from "./local-executor.js";

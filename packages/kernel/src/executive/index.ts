@@ -7,4 +7,5 @@ export * from "./event-inbox.js";
 export * from "./transcript-store.js";
 export * from "./bash-tool.js";
 export * from "./bash-runner.js";
+export * from "./background-job-registry.js";
 export * from "./executive-loop.js";

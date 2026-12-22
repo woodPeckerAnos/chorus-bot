@@ -35,6 +35,11 @@ import {
   raceWithAbort,
 } from "./mcp-client-pool/support.js";
 import { readMcpResult } from "./mcp-result.js";
+import {
+  DEFAULT_MCP_TOMBSTONE_TTL_MS,
+  LateResponseTombstoneTracker,
+  wrapTransportWithLateResponseTombstone,
+} from "./mcp-client-pool/tombstone-transport.js";
 
 export interface McpClientPoolOptions {
   readonly clientFactory?: () => McpClientLike;
@@ -45,6 +50,10 @@ export interface McpClientPoolOptions {
   readonly onConnectionLost?: (capId: string, reason: string) => void;
   /** 单个连接 close 的兜底限时；超时后对仍存活的 stdio 子进程发 SIGKILL。 */
   readonly closeTimeoutMs?: number;
+  /** 超时/取消后 MCP 迟到响应墓碑表 TTL（毫秒，默认 60_000ms）。 */
+  readonly lateResponseTombstoneTtlMs?: number;
+  /** 可注入时钟，便于单测确定性验证 60s 墓碑窗口。 */
+  readonly now?: () => number;
   /** 远端图片转存用；默认全局 fetch。 */
   readonly fetchImpl?: typeof fetch;
   /** 父作用域；缺省时自建独立作用域，既有调用方无需改动。 */
@@ -57,6 +66,8 @@ interface PooledConnection {
   readonly generation: number;
   readonly client: McpClientLike;
   readonly transport: unknown;
+  /** 该连接的在途 JSON-RPC requestId 追踪器与 60s 迟到响应墓碑表。 */
+  readonly tombstones: LateResponseTombstoneTracker;
   /** 该连接独占的子域：连接、探活信号与清理项全部挂在它下面。 */
   readonly scope: EffectScope;
   tools: readonly ToolJsonSchema[] | undefined;
@@ -81,6 +92,8 @@ export class McpClientPool implements CapabilityExecutor {
   readonly #diagnostics: (capId: string, message: string) => void;
   readonly #onConnectionLost: ((capId: string, reason: string) => void) | undefined;
   readonly #closeTimeoutMs: number;
+  readonly #lateResponseTombstoneTtlMs: number;
+  readonly #now: () => number;
   readonly #fetchImpl: typeof fetch | undefined;
   /** 连接池自身的作用域；每个 capId 的连接是它的 `cap:<capId>` 子域。 */
   readonly #scope: EffectScope;
@@ -97,6 +110,9 @@ export class McpClientPool implements CapabilityExecutor {
       ((capId, message) => console.error(`[mcp:${capId}] ${redactSecrets(message)}`));
     this.#onConnectionLost = options.onConnectionLost;
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
+    this.#lateResponseTombstoneTtlMs =
+      options.lateResponseTombstoneTtlMs ?? DEFAULT_MCP_TOMBSTONE_TTL_MS;
+    this.#now = options.now ?? (() => Date.now());
     this.#fetchImpl = options.fetchImpl;
     this.#scope = options.parentScope?.fork("mcp-pool") ?? new EffectScope("mcp-pool");
   }
@@ -176,17 +192,37 @@ export class McpClientPool implements CapabilityExecutor {
         transport,
         resolveProbeTimeoutMs(input.spec),
         input.signal,
-        (connection) =>
+        async (connection) => {
+          // 记录本次调用前已在途的 requestId 快照；若本次调用被超时或取消，
+          // 将本调用新发出的 requestId 全部移入 60s 墓碑表，安全吸收远端迟到响应。
+          const beforeKeys = connection.tombstones.snapshotInFlightKeys();
+          const onAbort = (): void => {
+            const currentKeys = connection.tombstones.snapshotInFlightKeys();
+            const addedKeys: string[] = [];
+            for (const key of currentKeys) {
+              if (!beforeKeys.has(key)) addedKeys.push(key);
+            }
+            connection.tombstones.markKeysCancelled(addedKeys);
+          };
+          input.signal.addEventListener("abort", onAbort, { once: true });
           // SDK 在 abort 时会尽力发送 notifications/cancelled；race 保证本地立即返回，
           // 远端滞回结果一律丢弃。
-          raceWithAbort(
-            connection.client.callTool(
-              { name: input.toolName, arguments: structuredClone(input.args) },
-              undefined,
-              { signal: input.signal },
-            ),
-            input.signal,
-          ),
+          try {
+            return await raceWithAbort(
+              connection.client.callTool(
+                { name: input.toolName, arguments: structuredClone(input.args) },
+                undefined,
+                { signal: input.signal },
+              ),
+              input.signal,
+            );
+          } finally {
+            input.signal.removeEventListener("abort", onAbort);
+            if (input.signal.aborted) {
+              onAbort();
+            }
+          }
+        },
       );
     } catch (error) {
       if (isAbortError(error) || input.signal.aborted) {
@@ -348,13 +384,19 @@ export class McpClientPool implements CapabilityExecutor {
   ): Promise<PooledConnection> {
     const capScope = this.#scope.fork(`cap:${capId}`);
     const client = this.#clientFactory();
-    const transportInstance = this.#transportFactory(transport);
+    const rawTransport = this.#transportFactory(transport);
+    const tombstones = new LateResponseTombstoneTracker({
+      ttlMs: this.#lateResponseTombstoneTtlMs,
+      now: this.#now,
+    });
+    const transportInstance = wrapTransportWithLateResponseTombstone(rawTransport, tombstones);
     const connection: PooledConnection = {
       capId,
       signature,
       generation: this.#generation,
       client,
       transport: transportInstance,
+      tombstones,
       scope: capScope,
       tools: undefined,
       closed: false,
@@ -433,6 +475,8 @@ export class McpClientPool implements CapabilityExecutor {
     client.onerror = (error) => {
       // 主动关闭时传输层会再报一次 AbortError；那不是连接故障，不写诊断。
       if (connection.closed) return;
+      // 已写入 60s 墓碑表的超时/取消请求若迟到返回，安全吸收而不记录误导性 unknown message ID 报错。
+      if (connection.tombstones.shouldAbsorbUnknownIdError(error)) return;
       this.#diagnostics(capId, `连接错误：${describe(error)}`);
     };
     const stderr = (transport as { stderr?: unknown } | null)?.stderr;

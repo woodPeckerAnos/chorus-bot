@@ -44,10 +44,10 @@ capabilities:
         - tavily_search
         - tavily_extract
     executionPolicy:
-      timeoutMs: 12000
+      timeoutMs: 20000
       probeTimeoutMs: 8000
       cancellable: true
-      maxRetries: 1
+      maxRetries: 0
       stepCheckpoint: false
     projectionRule:
       targetSlot: verified_facts
@@ -69,7 +69,7 @@ capabilities:
       allowedTools:
         - fetch
     executionPolicy:
-      timeoutMs: 12000
+      timeoutMs: 15000
       probeTimeoutMs: 12000
       cancellable: true
       maxRetries: 0

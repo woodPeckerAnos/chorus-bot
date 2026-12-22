@@ -1,4 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -53,11 +55,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function processEnvironment(): Record<string, string> {
-  return Object.fromEntries(
+  const env = Object.fromEntries(
     Object.entries(process.env).filter(
       (entry): entry is [string, string] => entry[1] !== undefined,
     ),
   );
+  // 确保非登录子 Shell 启动时也能解析常见用户级工具目录（例如 ~/.local/bin 下的 uvx 与 /opt/homebrew/bin）。
+  const currentPath = env["PATH"] ?? "";
+  const segments = currentPath.split(delimiter).filter((item) => item.length > 0);
+  const extraDirs = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  for (const dir of extraDirs) {
+    if (!segments.includes(dir)) {
+      segments.push(dir);
+    }
+  }
+  env["PATH"] = segments.join(delimiter);
+  return env;
 }
 
 function defaultTransport(spec: McpTransportConfig): unknown {
